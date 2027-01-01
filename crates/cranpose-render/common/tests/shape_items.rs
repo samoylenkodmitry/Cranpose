@@ -16,14 +16,15 @@ const STAYS_EVERY: u32 = 16;
 
 fn solid(index: u32, recorder: &mut ShapeRecorder) {
     let at = index as f32;
+    let rect = Rect {
+        x: at,
+        y: at,
+        width: 10.0,
+        height: 8.0,
+    };
     recorder.push_rect(
-        Rect {
-            x: at,
-            y: at,
-            width: 10.0,
-            height: 8.0,
-        },
-        &Brush::solid(Color(at / 4096.0, 0.5, 0.0, 1.0)),
+        rect,
+        Brush::solid(Color(at / 4096.0, 0.5, 0.0, 1.0)).in_scope(rect),
         None,
         BlendMode::SrcOver,
     );
@@ -49,11 +50,11 @@ fn record(index: u32, recorder: &mut ShapeRecorder) {
             y: 8.0,
         },
     );
-    recorder.push_rect(rect, &gradient, None, BlendMode::SrcOver);
+    recorder.push_rect(rect, gradient.in_scope(rect), None, BlendMode::SrcOver);
     recorder.push_arc(
         rect,
         &ArcRecordArgs {
-            brush: &gradient,
+            brush: gradient.in_scope(rect),
             center: Point {
                 x: at + 5.0,
                 y: 4.0,

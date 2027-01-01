@@ -27,7 +27,7 @@
 //! style that asks for no line height gets the font's own ascent + descent, as
 //! Compose's does, so a single line of it is exactly as tall as its font.
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use crate::{
     line_text::LineEdges,
@@ -179,12 +179,8 @@ impl LinePixels {
 }
 
 // Device pixels per layout pixel, `1.0` for a grid that names none.
-fn pixel_grid(grid: f32) -> f32 {
-    if grid.is_finite() && grid > 0.0 {
-        grid
-    } else {
-        1.0
-    }
+pub(crate) fn pixel_grid(grid: f32) -> f32 {
+    if is_finite_positive(grid) { grid } else { 1.0 }
 }
 
 // What a line box follows from: the line height rules a paragraph's style
@@ -235,7 +231,7 @@ impl LineBoxInputs {
 
     // Out of line: the layouter takes most line boxes from `LastLineBox`.
     #[inline(never)]
-    fn pixels(self) -> LinePixels {
+    pub(crate) fn pixels(self) -> LinePixels {
         aosp_line_pixels(self.style, self.extent, self.asked, self.padding, self.grid)
     }
 
@@ -298,7 +294,7 @@ fn font_padding_asked(style: &ParagraphStyle) -> bool {
 }
 
 fn font_padding(style: &ParagraphStyle, extent: FontExtent) -> f32 {
-    if font_padding_asked(style) && extent.line_gap.is_finite() && extent.line_gap > 0.0 {
+    if font_padding_asked(style) && is_finite_positive(extent.line_gap) {
         extent.line_gap
     } else {
         0.0

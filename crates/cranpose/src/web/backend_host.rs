@@ -337,6 +337,7 @@ pub(super) async fn start_backend(
             match wgpu_host::start(canvas, settings, preference, &resolved, &metrics).await {
                 Ok(wgpu) => Ok(BackendStart::Wgpu(wgpu)),
                 Err(error) => {
+                    super::first_screen_webgpu::failed();
                     let ctx = WgpuRecoveryContext {
                         settings,
                         metrics: &metrics,

@@ -90,8 +90,29 @@ fn the_resident_set_is_a_whole_number_of_pages() {
 #[test]
 fn releasing_free_memory_reports_whether_the_platform_has_the_call() {
     let info = wrapping(None);
-    assert_eq!(info.release_free_memory(), cfg!(target_os = "android"));
-    assert_eq!(info.release_free_memory(), cfg!(target_os = "android"));
+    let has_the_call = !cfg!(target_os = "linux") || cfg!(target_env = "gnu");
+    assert_eq!(info.release_free_memory(), has_the_call);
+    assert_eq!(info.release_free_memory(), has_the_call);
+}
+
+// The last block stands behind the free ones, so the allocator keeps them.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn releasing_free_memory_lowers_what_the_process_holds() {
+    const FREED: usize = 32 << 20;
+    let info = wrapping(None);
+    let mut blocks: Vec<Box<[u8; 1024]>> = (0..FREED / 1024).map(|_| Box::new([1; 1024])).collect();
+    let last = blocks.pop();
+    drop(blocks);
+    let resident = || info.resident_memory_bytes().expect("a resident set");
+    let before = resident();
+    assert!(info.release_free_memory());
+    let after = resident();
+    assert!(
+        after + FREED as u64 / 2 < before,
+        "the process held {before} bytes and holds {after}"
+    );
+    drop(last);
 }
 
 #[test]

@@ -119,11 +119,9 @@ impl<T: 'static> Owned<T> {
         self.inner
     }
 
-    pub(crate) fn from_any_rc(rc: &Rc<dyn Any>) -> Option<Self> {
-        Rc::clone(rc)
-            .downcast::<OwnedInner<T>>()
-            .ok()
-            .map(|inner| Self { inner })
+    pub(crate) fn from_any_rc(rc: Rc<dyn Any>) -> Option<Self> {
+        let inner = rc.downcast::<OwnedInner<T>>().ok()?;
+        Some(Self { inner })
     }
 
     pub(crate) fn with_any_rc<R>(

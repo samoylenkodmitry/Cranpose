@@ -12,7 +12,7 @@ import { chromePath } from "../chrome.mjs";
 
 const REPO = fileURLToPath(new URL("../../..", import.meta.url));
 const PAGE = `<!DOCTYPE html><meta name="viewport" content="width=device-width"><script>
-globalThis.__cranposeFirstScreenPipelines = new TextEncoder().encode(innerWidth + location.search + ";");
+globalThis.__cranposeFirstScreenPipelines = new TextEncoder().encode(innerWidth + "@" + devicePixelRatio + location.search + ";");
 </script>`;
 
 const stage = mkdtempSync(join(tmpdir(), "first-screen-recording-"));
@@ -45,7 +45,7 @@ exec ${JSON.stringify(chromePath())} "$@"`);
     assert.equal(again.status, 0, again.printed);
     assert.equal(
         readFileSync(join(recorded, "first_screen_pipelines.bin"), "utf8"),
-        "412?backend=gl;412;1280?backend=gl;1280;",
+        "412@2.625?backend=gl;412@2.625;1280@2?backend=gl;1280@2;1366@1.5?backend=gl;1366@1.5;",
         "each viewport and backend is recorded once",
     );
     console.log("ok   a recording starts Chrome again after a failure");

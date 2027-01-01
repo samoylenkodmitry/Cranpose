@@ -20,6 +20,24 @@ pub trait RevealHost {
     fn lay_out(&mut self);
 }
 
+impl<H: RevealHost + ?Sized> RevealHost for &mut H {
+    fn window_count(&self) -> usize {
+        (**self).window_count()
+    }
+
+    fn window(&self, index: usize) -> Option<(NodeId, f32)> {
+        (**self).window(index)
+    }
+
+    fn applier(&self) -> ApplierHandle<MemoryApplier> {
+        (**self).applier()
+    }
+
+    fn lay_out(&mut self) {
+        (**self).lay_out();
+    }
+}
+
 /// A scroll of one container.
 pub struct ScrollRequest {
     /// The container's semantics action that scrolls it.

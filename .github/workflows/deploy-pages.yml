@@ -80,6 +80,13 @@ jobs:
         run: cargo install wasm-pack --version 0.15.0 --locked
 
       - name: Build WASM demo (optimized for size)
+        # Fat LTO of one codegen unit: the GPU module has 16.5 MB in place of
+        # 17.9, a later start on a Mate 20 X comes 45 ms sooner and a frame takes
+        # 4 % less of the page's thread. The build takes twice the memory and
+        # some minutes more, so a pull request builds with thin LTO.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
         run: |
           set -e
           cd apps/desktop-demo

@@ -54,24 +54,12 @@ pub(super) struct DrawnSegment {
     pub(super) arc_trig: ArcTrig,
 }
 
-impl DrawnSegment {
-    pub(super) fn of(
-        key: ShapePipelineKey,
-        band_class: u8,
-        (records, sides): (std::ops::Range<u32>, std::ops::Range<u32>),
-        segment: &RecordSegment,
-        arc_trig: ArcTrig,
-    ) -> Self {
-        Self {
-            key,
-            band_class,
-            records,
-            sides,
-            occluders: segment.occluders,
-            kinds: segment.kinds,
-            arc_trig,
-        }
-    }
+// Whether a draw that took a segment needs a pipeline that it did not need
+// before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Paints {
+    AsBefore,
+    Anew,
 }
 
 // How many instances a draw takes: the sides of its path fills, or its records.
@@ -115,16 +103,42 @@ impl RunDrawCall {
     // Takes `segment`, whose records come right after the draw's, if one
     // pipeline draws both over the draw's strip.
     #[inline]
-    pub(super) fn absorb(&mut self, segment: &DrawnSegment) -> bool {
-        let taken = self.records.end == segment.records.start
-            && self.draws_strip_of(segment)
-            && (self.key == segment.key || self.join_key(segment));
-        if taken {
-            self.records.end = segment.records.end;
-            self.sides.end = segment.sides.end;
-            self.occluders |= segment.occluders;
+    pub(super) fn absorb(&mut self, segment: &DrawnSegment) -> Option<Paints> {
+        if self.records.end != segment.records.start || !self.draws_strip_of(segment) {
+            return None;
         }
-        taken
+        let paints = if self.key == segment.key {
+            self.paint_occluders(segment)
+        } else if self.join_key(segment) {
+            self.occluders |= segment.occluders;
+            Paints::Anew
+        } else {
+            return None;
+        };
+        self.records.end = segment.records.end;
+        self.sides.end = segment.sides.end;
+        Some(paints)
+    }
+
+    #[inline]
+    fn paint_occluders(&mut self, segment: &DrawnSegment) -> Paints {
+        if self.occluders || !segment.occluders {
+            return Paints::AsBefore;
+        }
+        self.occluders = true;
+        Paints::Anew
+    }
+
+    // Whether a single non-occluding solid fill record appended right after
+    // this draw can extend it directly without joining older draws or
+    // demanding a new pipeline.
+    #[inline]
+    pub(super) fn can_absorb_small_solid(&self, key: ShapePipelineKey, records_start: u32) -> bool {
+        self.records.end == records_start
+            && self.key == key
+            && self.arc_trig == ArcTrig::Written
+            && (self.band_class == 0 || self.band_class == record_frame::FRAME_CLASS)
+            && self.older_kinds & key.variant.kinds() == 0
     }
 
     // Whether `segment` may join the draw out of order: it draws with the
@@ -152,10 +166,10 @@ impl RunDrawCall {
     // Takes `segment`, whose records come after others than the draw's. Until
     // the chunk's next cut the ends of `records` and of `sides` count them
     // alone (see `RecordOrder`).
-    pub(super) fn take(&mut self, segment: &DrawnSegment) {
+    pub(super) fn take(&mut self, segment: &DrawnSegment) -> Paints {
         self.records.end += segment.records.end - segment.records.start;
         self.sides.end += segment.sides.end - segment.sides.start;
-        self.occluders |= segment.occluders;
+        self.paint_occluders(segment)
     }
 
     // Moves the draw to a pipeline that draws `segment`, of another key, too,

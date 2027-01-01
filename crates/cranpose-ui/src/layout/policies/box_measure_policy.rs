@@ -43,6 +43,28 @@ impl BoxMeasurePolicy {
         }
     }
 
+    #[inline]
+    fn write_box_hold(
+        &self,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        size: crate::modifier::Size,
+        largest: crate::modifier::Size,
+        hold: Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+    ) {
+        if let Some(out_hold) = hold {
+            *out_hold = if size == largest {
+                self.measure_hold(measurables, constraints, size)
+            } else {
+                debug_assert!(
+                    self.measure_hold(measurables, constraints, size).is_none(),
+                    "BoxMeasurePolicy skipped a non-None measure_hold"
+                );
+                None
+            };
+        }
+    }
+
     #[inline(never)]
     fn measure_many_into(
         &self,
@@ -50,7 +72,10 @@ impl BoxMeasurePolicy {
         measurables: Measurables<'_>,
         constraints: Constraints,
         child_constraints: Constraints,
-        placements: &mut Vec<Placement>,
+        (placements, hold): (
+            &mut Vec<Placement>,
+            Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+        ),
     ) -> cranpose_ui_layout::Measurement {
         let mut max_width = 0.0_f32;
         let mut max_height = 0.0_f32;
@@ -86,7 +111,90 @@ impl BoxMeasurePolicy {
             placements.push(Placement::new(node_id, x, y, 0.0));
         }
 
-        crate::modifier::Size { width, height }.into()
+        let size = crate::modifier::Size { width, height };
+        self.write_box_hold(
+            measurables,
+            constraints,
+            size,
+            crate::modifier::Size {
+                width: max_width,
+                height: max_height,
+            },
+            hold,
+        );
+        size.into()
+    }
+
+    fn measure_box_into(
+        &self,
+        scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+    ) -> cranpose_ui_layout::Measurement {
+        placements.clear();
+        let count = measurables.len();
+        if count == 0 {
+            let (width, height) = constraints.constrain(0.0, 0.0);
+            let size = crate::modifier::Size { width, height };
+            if let Some(out_hold) = hold {
+                *out_hold = empty_layout_hold(constraints, size);
+            }
+            return size.into();
+        }
+        let child_constraints = if self.propagate_min_constraints {
+            constraints
+        } else {
+            Constraints {
+                min_width: 0.0,
+                max_width: constraints.max_width,
+                min_height: 0.0,
+                max_height: constraints.max_height,
+            }
+        };
+        if count == 1 {
+            let child = measurables.at(0);
+            let placeable = child.measure(child_constraints);
+            let child_width = placeable.width();
+            let child_height = placeable.height();
+            let largest_width = 0.0_f32.max(child_width);
+            let largest_height = 0.0_f32.max(child_height);
+            let width = largest_width.clamp(constraints.min_width, constraints.max_width);
+            let height = largest_height.clamp(constraints.min_height, constraints.max_height);
+            let alignment = child
+                .parent_data()
+                .box_alignment
+                .unwrap_or(self.content_alignment);
+            let (x, y) = place_in_box(
+                alignment,
+                self.layout_direction,
+                scope.density(),
+                (width, height),
+                (child_width, child_height),
+            );
+            placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
+            let size = crate::modifier::Size { width, height };
+            self.write_box_hold(
+                measurables,
+                constraints,
+                size,
+                crate::modifier::Size {
+                    width: largest_width,
+                    height: largest_height,
+                },
+                hold,
+            );
+            return size.into();
+        }
+
+        self.measure_many_into(
+            scope,
+            measurables,
+            constraints,
+            child_constraints,
+            (placements, hold),
+        )
     }
 }
 
@@ -164,55 +272,18 @@ impl MeasurePolicy for BoxMeasurePolicy {
         constraints: Constraints,
         placements: &mut Vec<Placement>,
     ) -> cranpose_ui_layout::Measurement {
-        placements.clear();
-        let count = measurables.len();
-        if count == 0 {
-            let (width, height) = constraints.constrain(0.0, 0.0);
-            return crate::modifier::Size { width, height }.into();
-        }
-        let child_constraints = if self.propagate_min_constraints {
-            constraints
-        } else {
-            Constraints {
-                min_width: 0.0,
-                max_width: constraints.max_width,
-                min_height: 0.0,
-                max_height: constraints.max_height,
-            }
-        };
-        if count == 1 {
-            let child = measurables.at(0);
-            let placeable = child.measure(child_constraints);
-            let child_width = placeable.width();
-            let child_height = placeable.height();
-            let width = 0.0_f32
-                .max(child_width)
-                .clamp(constraints.min_width, constraints.max_width);
-            let height = 0.0_f32
-                .max(child_height)
-                .clamp(constraints.min_height, constraints.max_height);
-            let alignment = child
-                .parent_data()
-                .box_alignment
-                .unwrap_or(self.content_alignment);
-            let (x, y) = place_in_box(
-                alignment,
-                self.layout_direction,
-                scope.density(),
-                (width, height),
-                (child_width, child_height),
-            );
-            placements.push(Placement::new(placeable.node_id(), x, y, 0.0));
-            return crate::modifier::Size { width, height }.into();
-        }
+        self.measure_box_into(scope, measurables, constraints, placements, None)
+    }
 
-        self.measure_many_into(
-            scope,
-            measurables,
-            constraints,
-            child_constraints,
-            placements,
-        )
+    fn measure_into_with_hold(
+        &self,
+        scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: &mut Option<cranpose_ui_layout::ConstraintsHold>,
+    ) -> cranpose_ui_layout::Measurement {
+        self.measure_box_into(scope, measurables, constraints, placements, Some(hold))
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
@@ -241,5 +312,27 @@ impl MeasurePolicy for BoxMeasurePolicy {
             .iter()
             .map(|m| m.max_intrinsic_height(width))
             .fold(0.0, f32::max)
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurables: Measurables<'_>,
+        kind: cranpose_ui_layout::IntrinsicKind,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        use cranpose_ui_layout::{BoundRange, HeldIntrinsic};
+        if measurables.is_empty() {
+            return HeldIntrinsic::any(0.0);
+        }
+        let mut best = 0.0_f32;
+        let mut range = Some(BoundRange::ANY);
+        for child in measurables {
+            let held = child.intrinsic_range(kind);
+            best = best.max(held.size);
+            range = range.and_then(|current| current.intersect(held.range));
+        }
+        let range = range
+            .filter(|r| r.contains(kind.cross()))
+            .unwrap_or_else(|| BoundRange::exactly(kind.cross()));
+        HeldIntrinsic { size: best, range }
     }
 }

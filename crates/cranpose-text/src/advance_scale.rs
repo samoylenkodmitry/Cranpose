@@ -2,6 +2,8 @@ use cranpose_ui_graphics::whole;
 use harfrust::{Scale, font::Font};
 use read_fonts::types::GlyphId as FontGlyphId;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use crate::layout_input::AdvanceRounding;
 use crate::{
     glyph_id::GlyphId, layout_input::LayoutInput, shaped_glyphs::ShapedGlyph, shaper::MovedBy,
     text_layout::font_units, typeface::Typeface,
@@ -41,6 +43,29 @@ impl AdvanceScale {
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn of_parts(
+        asked: f32,
+        grid: f32,
+        advances: AdvanceRounding,
+        face: &Typeface,
+    ) -> Self {
+        let size =
+            if measured_size_parts(advances, grid, asked).is_some() && face.takes_whole_sizes() {
+                whole::round(asked * grid) / grid
+            } else {
+                asked
+            };
+        let units = f32::from(face.units_per_em());
+        Self {
+            size,
+            scale: size / units,
+            #[cfg(feature = "whole-advances")]
+            asked: asked / units,
+        }
+    }
+
     // The scale a line takes the extent of the text's font at: the one of the
     // size the text asks for, whatever size its glyphs draw at.
     #[inline]
@@ -68,6 +93,16 @@ fn measured_size(input: &LayoutInput<'_>, size: f32) -> Option<f32> {
         return None;
     }
     let measured = whole::floor(size * input.lengths.grid + SIZE_ERROR);
+    (measured >= 1.0).then_some(measured)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn measured_size_parts(advances: AdvanceRounding, grid: f32, size: f32) -> Option<f32> {
+    if !advances.rounds_glyphs() {
+        return None;
+    }
+    let measured = whole::floor(size * grid + SIZE_ERROR);
     (measured >= 1.0).then_some(measured)
 }
 
@@ -147,5 +182,76 @@ pub(crate) fn round_advances(
         let advance = units >> (PIXELS + PER_PIXEL);
         units -= advance << (PIXELS + PER_PIXEL);
         glyph.advance = i32::try_from(advance).unwrap_or(i32::MAX);
+    }
+}
+
+// Precomputed fixed-point rounding parameters for the short ASCII fast path,
+// matching `round_advances` bit-for-bit on `whole-advances` builds.
+#[cfg(all(
+    feature = "whole-advances",
+    not(any(target_arch = "wasm32", target_os = "espidf"))
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShortRounding {
+    per_unit: i64,
+    per_pixel: i64,
+    whole_kerning: bool,
+    space: Option<GlyphId>,
+}
+
+#[cfg(all(
+    feature = "whole-advances",
+    not(any(target_arch = "wasm32", target_os = "espidf"))
+))]
+impl ShortRounding {
+    pub(crate) fn of(
+        (size, grid, advances): (f32, f32, AdvanceRounding),
+        typeface: &Typeface,
+        scale: AdvanceScale,
+    ) -> Option<Self> {
+        let measured = measured_size_parts(advances, grid, size)?;
+        let per_unit =
+            (i64::from(whole::to_i32(measured)) << PER_UNIT) / i64::from(typeface.units_per_em());
+        let per_pixel = f32::from(1_u16 << PER_PIXEL) / (scale.scale * grid);
+        let per_pixel = i64::from(whole::to_i32(whole::round(per_pixel)));
+        Some(Self {
+            per_unit,
+            per_pixel,
+            whole_kerning: advances.rounds_spacing(),
+            space: typeface.space(),
+        })
+    }
+
+    pub(crate) fn round_inline(
+        self,
+        len: usize,
+        glyph_ids: &[u16],
+        own: &[i32],
+        kerns: &[i32],
+        out: &mut [i32],
+    ) {
+        let half = |bits: u32| 1_i64 << (bits - 1);
+        let mut units = half(PIXELS + PER_PIXEL);
+        for index in 0..len {
+            let own_advance = own[index];
+            let kern = kerns[index];
+            if own_advance + kern != 0 {
+                let id = GlyphId(u32::from(glyph_ids[index]));
+                let next_id = glyph_ids.get(index + 1).map(|&gid| GlyphId(u32::from(gid)));
+                let mut pixels =
+                    ((i64::from(own_advance) * self.per_unit + HALF_UP) >> PER_UNIT) << PIXELS;
+                let by_space = |space| id == space || next_id == Some(space);
+                if kern != 0 && !self.space.is_some_and(by_space) {
+                    pixels += (i64::from(kern) * self.per_unit) >> (PER_UNIT - PIXELS);
+                    if self.whole_kerning {
+                        pixels = ((pixels + half(PIXELS)) >> PIXELS) << PIXELS;
+                    }
+                }
+                units += pixels * self.per_pixel;
+            }
+            let advance = units >> (PIXELS + PER_PIXEL);
+            units -= advance << (PIXELS + PER_PIXEL);
+            out[index] = i32::try_from(advance).unwrap_or(i32::MAX);
+        }
     }
 }

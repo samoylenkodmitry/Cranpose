@@ -3,7 +3,9 @@
 // reads the page beneath it again, which must be drawn again then too.
 
 use cranpose_render_common::{geometry::align_capture_to_blur_grid, graph::ProjectiveTransform};
-use cranpose_ui_graphics::{Rect, RenderEffect, effect_capture_rect, expand_rect};
+use cranpose_ui_graphics::{
+    Rect, RenderEffect, effect_capture_rect, expand_rect, float::is_finite_positive,
+};
 use smallvec::SmallVec;
 
 use super::{
@@ -92,7 +94,7 @@ fn logical_capture_rect(
     layer_rect: Rect,
     scale: f32,
 ) -> Rect {
-    let scale = if scale.is_finite() && scale > 0.0 {
+    let scale = if is_finite_positive(scale) {
         scale
     } else {
         1.0
@@ -242,7 +244,7 @@ fn child(
         return true;
     }
     let extras = parent.extras(child);
-    if extras.is_some_and(|extras| !extras.mesh.is_empty()) {
+    if extras.is_some_and(|extras| extras.mesh.is_some()) {
         return false;
     }
     let Some(clip) = child.clip.map_or(Some(place.clip), |clip| {

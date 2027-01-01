@@ -104,7 +104,7 @@ fn push_text_style_draws_for_test(
 /// Every recorded shape of the scene with the placement it draws
 /// under, the open loose run closed first.
 fn shape_records(
-    scene: &mut SceneWriter<'_>,
+    scene: &mut SceneWriter<'_, '_>,
 ) -> Vec<(cranpose_ui_graphics::ShapeRecord, Placement)> {
     scene.bank().flush_loose();
     scene
@@ -619,7 +619,7 @@ fn push_text_style_draws_baseline_shift_offsets_decoration_y_position() {
     // of superscript text sits higher above its line's baseline.
     let below_baseline = |records: &[(cranpose_ui_graphics::ShapeRecord, Placement)],
                           node: &TextPrimitiveNode| {
-        record_rect(&records[0]).y - node.layout.line_baseline(0)
+        record_rect(&records[0]).y - node.layout().line_baseline(0)
     };
     assert!(
         below_baseline(&shifted, &shifted_node) < below_baseline(&base, &base_node),
@@ -1438,7 +1438,8 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
         14.0,
         options,
     );
-    text.layout = prepared.layout.clone();
+    let clip = text.clip();
+    text.set_layout_rect_and_clip(prepared.layout.clone(), rect, clip);
     push_text_style_draws_for_test(
         scene.bank(),
         &text,

@@ -4,11 +4,10 @@ use cranpose_ui_graphics::{Rect, expand_rect};
 
 use crate::{
     frame_graph::FrameCommandRecorder,
-    geometry::SegmentTransform,
+    geometry::{SegmentTransform, SnapScale},
     idle_pool::FrameScratch,
     render::{
-        ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
-        text_draw_geometry_in_rect,
+        ArenaPlacement, GpuRenderer, PassDepth, ShapeVariants, TargetRect, ViewportUniformParams,
     },
     run_store::{RunDrawCall, run_has_shapes},
     scene::{DrawOpKind, clip_holds},
@@ -30,25 +29,30 @@ mod tracked_pass;
 pub(crate) use tracked_pass::TrackedPass;
 mod op_items;
 pub(crate) use op_items::segment_draws_anything;
-use op_items::{
-    OpItems, PassItems, Texts, merge_items, segment_viewport_rect, visible_run_bounds,
-    visible_solid_fill_bounds,
-};
+use op_items::{OpCulling, PassItems, Texts, merge_items, segment_viewport_rect};
 mod op_bounds;
 use op_bounds::placed_snapped_bounds;
-pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use op_bounds::text_draw_geometry_in_box;
+pub(crate) use op_bounds::{op_draw_bounds, rect_box};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
 pub(crate) mod pass_segment;
+use pass_segment::OpsScope;
 pub(crate) use pass_segment::{FirstRun, PassSegment, PassSegments, SegmentLayout};
 mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
 mod encode_pass;
 mod interiors_first;
+mod members;
 mod mixed_turns;
 mod overlay_batches;
 mod overlay_items;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod parallel_plain_ops;
+mod part_order;
 mod pass_buffers;
+mod pass_parts;
 mod pass_scratch;
 mod retained;
 mod segment_run;
@@ -59,6 +63,8 @@ mod window_cut;
 pub(crate) use interiors_first::lays_interiors_first;
 pub(crate) use pass_scratch::{EncodeScratch, PassScratch, PassWindowScratch};
 use segment_run::{ArenaClip, ClipHold, SegmentBinding, SegmentRun};
+#[cfg(not(target_arch = "wasm32"))]
+use shape_reach::ReachCache;
 use shape_reach::{RunReach, unclipped_reach};
 pub(crate) use target_space::mask_in_target;
 use unpainted::Unpainted;
@@ -74,11 +80,14 @@ struct PassPrep<'a, 's, C> {
     /// The arena chunk shapes are being appended to, kept open across held
     /// draws.
     chunk: Option<usize>,
+    // Held draws can fail during the final flush of the pass.
+    oversized_record: Option<u32>,
     held: HeldDraws,
     // The runs held behind the held glyphs and images, drawn after them.
     held_runs: Vec<HeldRun<'s>>,
     /// Whether the pass has a depth buffer its opaque interiors fill first.
     depth: PassDepth,
+    shape_variants: ShapeVariants,
     /// Whether the pass's flat and turned segments alternate often enough
     /// that its shapes draw with the pipeline telling them apart per record.
     mixed_turns: bool,
@@ -102,6 +111,8 @@ struct PassPrep<'a, 's, C> {
     chunk_clip: Option<TargetRect>,
     chunk_scissor: Option<TargetRect>,
     clip_scissor: crate::render::clip_scissor::Last,
+    #[cfg(not(target_arch = "wasm32"))]
+    reach_cache: ReachCache,
     // Remaining shape records expected from the current full-scene segment.
     remaining_shape_records: usize,
     // What the open chunk's records since its last cut can colour.
@@ -123,9 +134,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             load_op,
             batches: std::mem::take(&mut scratch.batches),
             chunk: None,
+            oversized_record: None,
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
             depth,
+            shape_variants: ShapeVariants::current(),
             mixed_turns,
             overlay_glyphs: None,
             overlay_images: None,
@@ -141,6 +154,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             chunk_clip: None,
             chunk_scissor: None,
             clip_scissor: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reach_cache: ReachCache::default(),
             remaining_shape_records: 0,
             unpainted: Unpainted::reusing(std::mem::take(&mut scratch.unpainted)),
         }
@@ -234,7 +249,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         );
         let viewport = self.viewport_of(segment);
         let bound = ViewportUniformParams {
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             ..viewport
         };
         let binding = self.bind((renderer, scratch), bound, segment.scissor);
@@ -248,8 +263,28 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
         }
         self.remaining_shape_records = 0;
+        let plain_ops_only = segment.composites.is_empty()
+            && match segment.ops_scope {
+                OpsScope::CutPlain(_) => true,
+                OpsScope::CutMixed(_) => false,
+                OpsScope::Whole => {
+                    segment.scene.shadow_draws().is_empty()
+                        && segment.scene.rrect_shadows().is_empty()
+                        && segment.scene.images().is_empty()
+                }
+            };
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        let parallel_plan = (segment.ops.len() >= parallel_plain_ops::MIN_PARALLEL_OPS
+            && plain_ops_only)
+            .then(|| self.parallel_plain_ops_plan(renderer, &(0..segment.ops.len()), &run))
+            .flatten();
         if segment.ops.len() == segment.scene.draw_ops().len() {
-            if segment.transform.is_identity()
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            let reserve_plain = parallel_plan.is_none();
+            #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+            let reserve_plain = true;
+            if reserve_plain
+                && segment.transform.is_identity()
                 && !renderer.ablation.text
                 && scratch.glyph_instances.needs_plain_reserve()
             {
@@ -261,12 +296,33 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 self.remaining_shape_records = segment.scene.shape_record_count();
             }
         }
-        if segment.composites.is_empty()
-            && segment.scene.shadow_draws().is_empty()
-            && segment.scene.rrect_shadows().is_empty()
-            && segment.scene.images().is_empty()
-        {
-            return self.plain_ops(renderer, segment, viewport_rect, &run, scratch);
+        if plain_ops_only {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            if let Some(plan) = parallel_plan {
+                return self.plain_ops_parallel(
+                    (renderer, scratch),
+                    plan,
+                    0..segment.ops.len(),
+                    viewport_rect,
+                    &run,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let OpCulling::Cut(cut_rects) = OpCulling::of(segment) {
+                return self.plain_ops_cut(
+                    (renderer, scratch),
+                    0..segment.ops.len(),
+                    viewport_rect,
+                    &run,
+                    cut_rects,
+                );
+            }
+            return self.plain_ops(
+                (renderer, scratch),
+                0..segment.ops.len(),
+                viewport_rect,
+                &run,
+            );
         }
         let mut items = merge_items(
             segment,
@@ -278,24 +334,70 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.items(renderer, &mut items, &run, scratch)
     }
 
+    // Draws the ops `range` of the run's segment, none of them an image or a
+    // shadow. On native targets, uncut segments compile without per-op culling
+    // branches while identity-transform cut segments specialize in `plain_ops_cut`.
     #[inline(never)]
     fn plain_ops(
         &mut self,
-        renderer: &mut GpuRenderer,
-        segment: &PassSegment<'s>,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
         viewport_rect: Rect,
         run: &SegmentRun<'s, '_>,
-        scratch: &mut PassScratch,
     ) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        let culling = OpCulling::of(run.segment);
+        #[cfg(not(target_arch = "wasm32"))]
+        let culling = OpCulling::Whole;
+        self.plain_ops_with_culling((renderer, scratch), range, viewport_rect, run, culling)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn plain_ops_cut(
+        &mut self,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
+        viewport_rect: Rect,
+        run: &SegmentRun<'s, '_>,
+        cut_rects: &'s [[f32; 4]],
+    ) -> Result<(), String> {
+        self.plain_ops_with_culling(
+            (renderer, scratch),
+            range,
+            viewport_rect,
+            run,
+            OpCulling::Cut(cut_rects),
+        )
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "constant-folds `culling` in `plain_ops` and `plain_ops_cut` so uncut frames take zero extra branches"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn plain_ops_with_culling(
+        &mut self,
+        (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
+        range: std::ops::Range<usize>,
+        viewport_rect: Rect,
+        run: &SegmentRun<'s, '_>,
+        culling: OpCulling<'s>,
+    ) -> Result<(), String> {
+        let segment = run.segment;
         let scene = segment.scene;
-        let scale = segment.scale;
+        let snap = SnapScale::of(segment.scale);
+        let viewport_box = rect_box(viewport_rect);
         let draw_texts = Texts::under(&renderer.ablation) == Texts::Drawn;
-        for (op_index, &op) in segment.ops.iter().enumerate() {
+        for (op_index, op) in range.clone().zip(&segment.ops[range]) {
             match op.kind() {
                 DrawOpKind::Run(index) => {
                     let draw = scene.run(index);
                     if run_has_shapes(draw)
-                        && let Some(bounds) = visible_run_bounds(draw, viewport_rect, scale)
+                        && let Some(bounds) = culling.run_bounds(draw, op_index, viewport_box, snap)
                     {
                         let window = (op_index == 0)
                             .then(|| segment.first_run_window.clone())
@@ -309,7 +411,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 }
                 DrawOpKind::SolidFill(index) => {
                     let fill = scene.solid_fill(index);
-                    if let Some(bounds) = visible_solid_fill_bounds(fill, viewport_rect, scale) {
+                    if let Some(bounds) =
+                        culling.solid_fill_bounds(fill, op_index, viewport_box, snap)
+                    {
                         let window = (op_index == 0)
                             .then(|| segment.first_run_window.clone())
                             .flatten();
@@ -324,7 +428,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     if draw_texts {
                         let text = scene.text(index);
                         if let Some(geometry) =
-                            text_draw_geometry_in_rect(text, viewport_rect, scale)
+                            culling.text_geometry(text, op_index, viewport_box, snap)
                         {
                             self.text_item(renderer, (text, geometry), run, scratch)?;
                         }
@@ -332,7 +436,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 }
                 DrawOpKind::RetainedChunk(index) => {
                     let chunk_ref = scene.retained_chunk(index);
-                    if chunk_ref.bounds.intersect(viewport_rect).is_some() {
+                    if culling.retained_chunk_visible(chunk_ref.bounds, viewport_box) {
                         self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
                         if scratch.retained_miss {
                             return Ok(());
@@ -340,57 +444,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     }
                 }
                 DrawOpKind::Image(_) | DrawOpKind::Shadow(_) | DrawOpKind::RRectShadow(_) => {
-                    debug_assert!(
-                        false,
-                        "plain_ops runs only when images and shadows are empty"
-                    );
+                    debug_assert!(false, "plain_ops draws no image and no shadow");
                 }
-            }
-        }
-        Ok(())
-    }
-
-    // Draws side-by-side atlas members in lockstep under one shared binding.
-    #[inline(never)]
-    fn members(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        members: PassSegments<'s>,
-        scratch: &mut PassScratch,
-    ) -> Result<(), String> {
-        let Some(first) = members.first() else {
-            return Ok(());
-        };
-        self.remaining_shape_records = 0;
-        let bound = ViewportUniformParams {
-            offset: [0.0; 2],
-            ..self.viewport_of(&first)
-        };
-        let binding = self.bind((renderer, scratch), bound, None);
-        let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
-        let ops = members.max_ops();
-        for op_index in 0..ops {
-            for segment in members.iter() {
-                let Some(op) = segment.ops.get(op_index) else {
-                    continue;
-                };
-                let run = SegmentRun::member(&segment, self.viewport_of(&segment), binding, turns);
-                let window = (op_index == 0)
-                    .then(|| segment.first_run_window.clone())
-                    .flatten();
-                let viewport_rect = segment_viewport_rect(self.target, &segment);
-                let mut items = PassItems::single_op(
-                    segment.scene,
-                    *op,
-                    window,
-                    (
-                        viewport_rect,
-                        segment.scale,
-                        Texts::under(&renderer.ablation),
-                    ),
-                )
-                .peekable();
-                self.items(renderer, &mut items, &run, scratch)?;
             }
         }
         Ok(())
@@ -422,8 +477,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     continue;
                 }
                 Item::Composite(composite) => {
-                    let held = self.prepare_composite_lane(renderer, composite, run, scratch);
-                    self.composite_item(renderer, (composite, held), run, scratch)?;
+                    self.composite_item(renderer, composite, run, scratch)?;
                 }
                 Item::RetainedChunk(chunk_ref) => {
                     self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
@@ -629,24 +683,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    // Viewport a text draws its glyphs under, placed at the open chunk's
-    // current depth offset so later records do not touch held text.
-    #[inline]
-    fn text_viewport(
-        &self,
-        renderer: &GpuRenderer,
-        run: &SegmentRun<'s, '_>,
-    ) -> ViewportUniformParams {
-        if !self.depth.is_on() {
-            return run.viewport;
-        }
-        let open = self.chunk.map_or(0, |_| renderer.open_arena_records());
-        ViewportUniformParams {
-            depth_base: self.depth_seq.saturating_add(open) as f32,
-            ..run.viewport
-        }
-    }
-
     /// Reserves the pass-order indices of the records of the run draws in
     /// `draws`, which are instanced from their table's start.
     fn take_depth_range(&mut self, draws: std::ops::Range<usize>) {
@@ -685,9 +721,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn arena_clip(&mut self, reach: &mut RunReach<'_, 's, '_>) -> ArenaClip {
         let (draw, run) = (reach.draw, reach.run);
         let placement = draw.placement();
-        let clip = self
-            .clip_scissor
-            .arena(placement, run.segment.scale, &run.viewport);
+        let clip_scissor = &mut self.clip_scissor;
+        let clip = || clip_scissor.arena(placement, run.segment.scale, &run.viewport);
         let Some(slot) = run.slot else {
             let paint = ArenaClip::unslotted_paint(placement, clip);
             let hold = if paint.is_some_and(|scissor| self.clip_holds_run(draw, run, scissor)) {
@@ -697,15 +732,22 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             };
             return ArenaClip::from_unslotted(placement, paint, hold, run.binding.scissor);
         };
-        let paint = clip.filter(|_| placement.clip_rounded());
-        let reach = reach.get().and_then(|reach| match clip {
+        #[cfg(not(target_arch = "wasm32"))]
+        let reach = reach.cached(&mut self.reach_cache);
+        #[cfg(target_arch = "wasm32")]
+        let reach = reach.get();
+        let past = reach.filter(|&reach| !target_rect_within(reach, slot));
+        let rounded = placement.clip_rounded();
+        let clip = (rounded || past.is_some()).then(clip).flatten();
+        let past = past.and_then(|reach| match clip {
             Some(clip) => intersect_target_rects(reach, clip),
             None => Some(reach),
         });
+        let paint = clip.filter(|_| rounded);
         ArenaClip {
             paint,
             tested: crate::render::SegmentClip::of(placement, paint.is_some()),
-            chunk: reach
+            chunk: past
                 .is_some_and(|reach| !target_rect_within(reach, slot))
                 .then_some(slot),
         }
@@ -761,7 +803,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let lane = if self.held.is_empty() {
             ShapeLane::Chunk
         } else {
-            self.held.place_shapes(reach.get())
+            #[cfg(not(target_arch = "wasm32"))]
+            let reach = reach.cached(&mut self.reach_cache);
+            #[cfg(target_arch = "wasm32")]
+            let reach = reach.get();
+            self.held.place_shapes(reach)
         };
         match lane {
             ShapeLane::Chunk => {}
@@ -819,6 +865,16 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         });
     }
 
+    fn retry_or_reject(&mut self, renderer: &mut GpuRenderer, open: usize, record: u32) -> bool {
+        if renderer.open_arena_records() != 0 {
+            return true;
+        }
+        renderer.run_store.discard_open_arena(open);
+        self.chunk = None;
+        self.oversized_record.get_or_insert(record);
+        false
+    }
+
     // Appends the records of `draw` in `window` to the open chunk, opening
     // and closing chunks as its clip and the chunk's room ask.
     fn append_run(
@@ -846,13 +902,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.chunk_clip = clip.paint;
         let segment_clip = clip.tested;
         let mut newest = 0;
-        let at = ArenaPlacement {
-            space: run.space(),
-            shift: run.shift,
-            turns: run.turns,
-            snap: run.snap,
-            depth: self.depth,
-        };
         while from < total {
             if self
                 .chunk
@@ -863,27 +912,44 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let open = self.chunk.unwrap_or_else(|| self.open_chunk(renderer));
             let depth_skip = self.depth_seq - self.chunk_base;
             let taken = match draw {
-                ShapeItem::Run(run_draw) => renderer.append_arena_run(
-                    open,
-                    run_draw,
-                    from..total,
-                    (at, depth_skip),
-                    segment_clip,
-                    (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
-                        self.unpainted.oldest_draw(reach)
-                    }),
-                ),
+                ShapeItem::Run(run_draw) => {
+                    let at = ArenaPlacement {
+                        space: run.space(),
+                        shift: run.shift,
+                        turns: run.turns,
+                        snap: run.snap,
+                        depth: self.depth,
+                    };
+                    renderer.append_arena_run(
+                        open,
+                        run_draw,
+                        from..total,
+                        (at, depth_skip),
+                        segment_clip,
+                        (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
+                            self.unpainted.oldest_draw(reach)
+                        }),
+                    )
+                }
                 ShapeItem::Solid(solid) => renderer.append_arena_solid(
                     open,
                     solid,
-                    (at, depth_skip),
-                    segment_clip,
+                    (
+                        run.segment.scale,
+                        &run.viewport.transform,
+                        run.shift,
+                        depth_skip,
+                    ),
+                    (self.shape_variants, run.turns, self.depth, segment_clip),
                     (&mut self.pipelines, self.depth_keys.as_mut(), &mut || {
                         self.unpainted.oldest_draw(reach)
                     }),
                 ),
             };
             if taken.records == 0 {
+                if !self.retry_or_reject(renderer, open, from) {
+                    return;
+                }
                 self.close_chunk(renderer, run.binding);
                 continue;
             }

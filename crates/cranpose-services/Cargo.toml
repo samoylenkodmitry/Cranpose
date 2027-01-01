@@ -28,13 +28,16 @@ log = "0.4"
 parking_lot = "0.12.5"
 portable-atomic.workspace = true
 sha2 = "0.11.3"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 web-time.workspace = true
 futures-util = { version = "0.3.34", optional = true }
 # The version the demo apps already decode with.
+# The lock files hold `zune-jpeg`, which decodes JPEG for `image`, at 0.5.15:
+# 0.5.19 adds 100 KB to the web demo's module.
 image = { version = "0.25.10", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 roxmltree = "0.21"
 url = "2.5"
+rqrr = { version = "0.11.0", default-features = false, optional = true }
 
 [features]
 localization = []
@@ -90,6 +93,8 @@ file-picker-web = [
 ]
 # WebCodecs hardware video decoder and zero-copy browser video frames.
 video-web = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+# Pure-Rust QR code encoding and live camera frame scanning (`qr` module).
+qr = ["dep:rqrr"]
 # Android (SAF) and iOS (UIDocumentPicker) pickers are provided by the cranpose
 # crate's platform backends, which register into `set_platform_file_picker`.
 
@@ -107,9 +112,9 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"],
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
-js-sys = { version = "0.3.107", optional = true }
+js-sys = { version = "0.3.108", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
-wasm-bindgen-futures = { version = "0.4.80", optional = true }
+wasm-bindgen-futures = { version = "0.4.81", optional = true }
 rfd = { version = "0.18.0", default-features = false, optional = true, features = ["file-handle-inner"] }
 web-sys = { version = "0.3", features = [
     "AnalyserNode",
@@ -180,28 +185,28 @@ tempfile = "3.27.0"
 # This also avoids bundling a separate cryptographic implementation in store apps.
 # Other native platforms use rustls with aws-lc.
 [target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "macos"))))'.dependencies]
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"], optional = true }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"], optional = true }
+reqwest = { version = "0.13.6", default-features = false, features = ["blocking", "rustls"], optional = true }
 tower-layer = { version = "0.3.3", optional = true }
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls"], optional = true }
+reqwest = { version = "0.13.6", default-features = false, features = ["blocking", "native-tls"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
 ndk = { version = "0.9.0", default-features = false, features = ["media"] }
 ndk-sys = { version = "0.6.0", features = ["media"] }
-webbrowser = { version = "1.2.8", optional = true }
+webbrowser = { version = "1.2.9", optional = true }
 webpki-root-certs = { version = "1.0.12", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CFArray", "CFCalendar", "CFDictionary", "CFNumber", "CFString", "CFBase", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CFArray", "CFCalendar", "CFDate", "CFDictionary", "CFNumber", "CFString", "CFTimeZone", "CFBase", "CFCGTypes"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMFormatDescription", "CMSampleBuffer", "CMBlockBuffer", "CMTime"] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
-objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-media", "objc2-core-video", "VTDecompressionSession", "VTDecompressionProperties", "VTSession", "VTErrors"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-media", "objc2-core-video", "VTCompressionProperties", "VTCompressionSession", "VTDecompressionSession", "VTDecompressionProperties", "VTSession", "VTErrors"] }
 
 [target.'cfg(target_os = "watchos")'.dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCalendar", "CFBase"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCalendar", "CFDate", "CFTimeZone", "CFBase"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

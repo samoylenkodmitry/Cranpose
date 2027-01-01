@@ -1,5 +1,7 @@
 //! Layout constraints system
 
+use cranpose_ui_graphics::float::at_least;
+
 /// Constraints used during layout measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Constraints {
@@ -116,10 +118,10 @@ impl Constraints {
     /// This is useful for applying padding before measuring children.
     pub fn deflate(self, horizontal: f32, vertical: f32) -> Self {
         Self {
-            min_width: (self.min_width - horizontal).max(0.0),
-            max_width: (self.max_width - horizontal).max(0.0),
-            min_height: (self.min_height - vertical).max(0.0),
-            max_height: (self.max_height - vertical).max(0.0),
+            min_width: at_least(self.min_width - horizontal, 0.0),
+            max_width: at_least(self.max_width - horizontal, 0.0),
+            min_height: at_least(self.min_height - vertical, 0.0),
+            max_height: at_least(self.max_height - vertical, 0.0),
         }
     }
 
@@ -194,26 +196,56 @@ impl BoundRange {
     }
 
     /// The values both ranges hold; `None` when they share none.
+    #[inline]
     pub fn intersect(self, other: Self) -> Option<Self> {
-        let range = Self {
-            low: self.low.max(other.low),
-            high: self.high.min(other.high),
+        let low = if self.low > other.low {
+            self.low
+        } else {
+            other.low
         };
-        (range.low <= range.high).then_some(range)
+        let high = if self.high < other.high {
+            self.high
+        } else {
+            other.high
+        };
+        (low <= high).then_some(Self { low, high })
     }
 
     /// The range of a bound that reaches content `inset` less, floored at
     /// zero, as padding hands its content: the range content held, in the
     /// bound around it.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn outset(self, inset: f32) -> Self {
-        Self {
-            low: if self.low <= 0.0 {
+        if inset.to_bits() == 0 {
+            let low = if self.low <= 0.0 {
                 f32::NEG_INFINITY
             } else {
-                self.low + inset
-            },
-            high: self.high + inset,
+                self.low
+            };
+            return Self {
+                low,
+                high: self.high + 0.0,
+            };
         }
+        let low = if self.low <= 0.0 {
+            f32::NEG_INFINITY
+        } else {
+            let shifted = self.low + inset;
+            if (shifted - inset) < self.low && shifted.is_finite() {
+                shifted.next_up()
+            } else {
+                shifted
+            }
+        };
+        let high = {
+            let shifted = self.high + inset;
+            if (shifted - inset) > self.high && shifted.is_finite() {
+                shifted.next_down()
+            } else {
+                shifted
+            }
+        };
+        Self { low, high }
     }
 }
 

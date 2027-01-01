@@ -61,7 +61,19 @@ where
         self.run_layout_phase_in_context();
     }
 
+    // Lays out what asks for it. A pass can change what a node it did not
+    // measure had read: one more pass measures those nodes in this frame, and
+    // what that one leaves waits for the next frame.
     pub(crate) fn run_layout_phase_in_context(&mut self) {
+        for _ in 0..2 {
+            self.run_layout_pass_in_context();
+            if !self.app.app_context.take_measure_outran() {
+                break;
+            }
+        }
+    }
+
+    fn run_layout_pass_in_context(&mut self) {
         let context = &self.app.app_context;
         let has_scoped_repasses =
             context.has_pending_layout_repasses() || context.has_pending_measure_repasses();
@@ -230,6 +242,11 @@ where
     )]
     pub(super) fn lay_out(&mut self, composed: Composed, stages: &mut FrameStages) -> LaidOut {
         self.run_layout_phase_in_context();
+        #[cfg(feature = "installed-fonts")]
+        while self.apply_installed_fonts() {
+            self.app.request_layout_pass();
+            self.run_layout_phase_in_context();
+        }
         stages.reached();
         let recomposed = composed.recomposed || self.run_post_layout_recomposition();
         // What the layout wrote reaches the draws that read it in this frame,
@@ -261,6 +278,7 @@ where
                 if !changed {
                     return false;
                 }
+                self.app.semantics_changed = true;
                 self.app.fps_monitor.record_recomposition();
                 self.sync_window_roots_in_context();
                 if self.app.composition_tree_needs_layout() {

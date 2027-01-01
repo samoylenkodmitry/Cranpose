@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{Color, Rect, whole};
 
 use crate::geometry::SegmentTransform;
 
@@ -11,7 +11,7 @@ pub(super) const GLYPH_QUAD_CORNERS: u32 = 4;
 // the top in the next 14, then the power of two that is the side of the atlas,
 // so a glyph queued before the atlas grew still finds its texels.
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct AtlasTexels(u32);
 
 impl AtlasTexels {
@@ -40,6 +40,64 @@ impl AtlasTexels {
     }
 }
 
+// An ink of 8 bits a channel, as a shape's colour has them. The product with the
+// alpha of a layer rounds here too.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GlyphColor([u8; 4]);
+
+impl GlyphColor {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn of(Color(red, green, blue, alpha): Color) -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            // Pure-float rounding auto-vectorizes all four channels in SSE2
+            // without per-channel saturating float-to-int guards.
+            const WHOLE_FROM: f32 = whole::WHOLE_FROM;
+            const WHOLE_FROM_LESS_HALF: f32 = WHOLE_FROM - 0.5;
+            Self([red, green, blue, alpha].map(|channel| {
+                #[expect(
+                    clippy::manual_clamp,
+                    reason = "f32::max/min maps NaN to 0.0 and vectorizes as SSE2 maxps/minps without clamp's NaN propagation"
+                )]
+                let scaled = channel.max(0.0).min(1.0) * 255.0;
+                let magic = scaled + WHOLE_FROM;
+                let half_up = magic - WHOLE_FROM_LESS_HALF;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "scaled is in 0..=255 so magic.to_bits() - WHOLE_FROM.to_bits() is in 0..=255"
+                )]
+                let whole = (magic.to_bits() - WHOLE_FROM.to_bits()) as u8;
+                whole + u8::from(scaled >= half_up)
+            }))
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            const HALF_DOWN: f32 = 0.5_f32.next_down();
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the cast holds what lies outside 0 to 255 to its ends"
+            )]
+            Self([red, green, blue, alpha].map(|channel| (channel * 255.0 + HALF_DOWN) as u8))
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn rgb(self) -> [u8; 3] {
+        [self.0[0], self.0[1], self.0[2]]
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn is_transparent(self) -> bool {
+        self.0[3] == 0
+    }
+
+    fn channels(self) -> [f32; 4] {
+        self.0.map(|level| f32::from(level) / 255.0)
+    }
+}
+
 // One upright glyph as the glyph pipeline draws it: an instance whose four
 // corners the vertex stage makes, one pixel for each texel.
 #[repr(C)]
@@ -50,7 +108,7 @@ pub(crate) struct GlyphInstance {
     pub(super) texels: AtlasTexels,
     // The width and height of the quad, in pixels and in texels.
     pub(super) size: [u16; 2],
-    pub(super) color: [f32; 4],
+    pub(super) color: GlyphColor,
 }
 
 impl GlyphInstance {
@@ -98,7 +156,7 @@ impl GlyphInstance {
             rect: self.rect(),
             uv: uv.map(|at| at * texel),
             uv_bounds: centers.map(|at| at * texel),
-            color: self.color,
+            color: self.color.channels(),
         }
     }
 
@@ -106,7 +164,7 @@ impl GlyphInstance {
     // vertex stage takes apart: a Mali loads each attribute in a cycle of its own.
     const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         0 => Uint32x4,
-        1 => Float32x4
+        1 => Unorm8x4
     ];
 
     pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {

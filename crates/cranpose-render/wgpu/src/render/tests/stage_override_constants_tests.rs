@@ -194,7 +194,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                             let key = ShapePipelineKey {
                                 blend_mode: BlendMode::SrcOver,
                                 tier: RunTier::Store,
-                                variant: ShapeVariant {
+                                variant: ShapeVariant::from_parts(super::ShapeVariantParts {
                                     kinds,
                                     brush: None,
                                     solid,
@@ -202,7 +202,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                                     interior: true,
                                     dither,
                                     ablation: ShapeAblation::default(),
-                                },
+                                }),
                                 turns,
                                 depth,
                             };
@@ -277,11 +277,20 @@ fn shape_stage_constants_match_reachable_overrides_for_every_entry_point() {
 fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() {
     let cases: &[(&str, &str, &str, &[&str])] = &[
         ("BLIT", wgsl::BLIT_WGSL, "blit_vs", &[]),
+        ("BLIT", wgsl::BLIT_WGSL, "blit_fs", &[]),
+        ("TEXEL_BLIT", wgsl::TEXEL_BLIT_WGSL, "texel_blit_vs", &[]),
+        ("TEXEL_BLIT", wgsl::TEXEL_BLIT_WGSL, "texel_blit_fs", &[]),
         (
-            "BLIT",
-            wgsl::BLIT_WGSL,
-            "blit_fs",
-            &["BLIT_UNMASKED_NEAREST"],
+            "TEXEL_BLIT",
+            wgsl::TEXEL_BLIT_WGSL,
+            "rounded_texel_blit_vs",
+            &[],
+        ),
+        (
+            "TEXEL_BLIT",
+            wgsl::TEXEL_BLIT_WGSL,
+            "rounded_texel_blit_fs",
+            &[],
         ),
         ("BLUR", wgsl::BLUR_WGSL, "fullscreen_vs", &[]),
         ("BLUR", wgsl::BLUR_WGSL, "blur_fs", &["BLUR_TILE_MODE"]),

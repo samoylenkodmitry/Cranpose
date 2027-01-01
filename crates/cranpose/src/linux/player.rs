@@ -18,8 +18,8 @@ use crate::{
         open_adaptive_first_segment, probe_decoder_capabilities, register_demuxed_player,
     },
     player_stream::{
-        AdaptiveStream, FetchCancel, HttpRangeReader, detect_manifest_kind, is_http_uri,
-        local_path_from_uri,
+        AdaptiveStream, FetchCancel, HttpRangeReader, RangeReader, detect_manifest_kind,
+        is_http_uri, local_path_from_uri,
     },
 };
 
@@ -186,6 +186,12 @@ fn open_demuxer(
         let demuxer = Demuxer::from_bytes(Arc::clone(bytes)).map_err(PlayerError::Source)?;
         return Ok((demuxer, None, Duration::ZERO));
     }
+    if let Some(source) = item.source.clone() {
+        let cancel = cancel.clone();
+        let reader = RangeReader::Source { source, cancel };
+        let demuxer = Demuxer::from_ranges(reader).map_err(PlayerError::Source)?;
+        return Ok((demuxer, None, Duration::ZERO));
+    }
     if let Some(path) = local_path_from_uri(&item.uri) {
         let demuxer = Demuxer::from_file(&path).map_err(PlayerError::Source)?;
         return Ok((demuxer, None, Duration::ZERO));
@@ -199,7 +205,8 @@ fn open_demuxer(
         }
         let reader = HttpRangeReader::open(&item.uri, item.headers.clone(), cancel.clone())
             .map_err(PlayerError::Network)?;
-        let demuxer = Demuxer::from_http(reader).map_err(PlayerError::Network)?;
+        let demuxer = Demuxer::from_ranges(RangeReader::Http(Box::new(reader)))
+            .map_err(PlayerError::Network)?;
         return Ok((demuxer, None, Duration::ZERO));
     }
     Err(PlayerError::Unsupported(format!(

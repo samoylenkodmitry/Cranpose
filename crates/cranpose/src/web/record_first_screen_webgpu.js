@@ -1,8 +1,9 @@
 // Records the WebGPU objects of a web app's first screen for the page's
 // snippet (`first_screen_webgpu.rs`), which makes them before the app's wasm
 // runs. A release build, once the page holds its recorded pipelines, runs this
-// before the page's own scripts. A start creates the recorded first screen on
-// its device before it first takes the canvas's texture. A format that is the
+// before the page's own scripts. The record holds the pipelines that the first
+// picture draws with, those of the app's own shaders too. A pipeline that a later
+// picture needs would keep the first one waiting. A format that is the
 // browser's own for a canvas is written "canvas", as phones and desktops
 // differ there.
 //
@@ -13,6 +14,8 @@
 globalThis.__cranposeFirstScreenRecorder = (() => {
     const KINDS = { createShaderModule: "modules", createBindGroupLayout: "groups", createPipelineLayout: "layouts", createRenderPipelineAsync: "pipelines" };
     const record = { modules: [], groups: [], layouts: [], pipelines: [] };
+    const drawn = new Set();
+    let showed = false;
     function watch() {
         const index = new WeakMap();
         const format = navigator.gpu.getPreferredCanvasFormat();
@@ -21,11 +24,19 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
             const own = GPUDevice.prototype[create];
             GPUDevice.prototype[create] = function (asked) {
                 const made = own.call(this, asked);
-                if (!record.canvas) {
-                    index.set(made, record[kind].length);
-                    record[kind].push(plain(asked));
+                if (!showed) {
+                    const at = record[kind].push(plain(asked)) - 1;
+                    if (kind === "pipelines") made.then(pipeline => index.set(pipeline, at), () => {});
+                    else index.set(made, at);
                 }
                 return made;
+            };
+        }
+        for (const pass of [GPURenderPassEncoder, GPURenderBundleEncoder]) {
+            const own = pass.prototype.setPipeline;
+            pass.prototype.setPipeline = function (pipeline) {
+                if (!showed) drawn.add(index.get(pipeline));
+                return own.call(this, pipeline);
             };
         }
         const open = GPUAdapter.prototype.requestDevice;
@@ -37,19 +48,22 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
         GPUCanvasContext.prototype.getCurrentTexture = function () {
             const { id, width, height } = this.canvas;
             const logical = pixels => Math.round(pixels / devicePixelRatio);
-            record.canvas ??= { id, width: logical(width), height: logical(height) };
+            record.canvas ??= { id, width: logical(width), height: logical(height), density: devicePixelRatio };
             return take.call(this);
         };
     }
     if (typeof GPUDevice !== "undefined") watch();
     return {
+        // The page's snippet calls this once the first picture shows.
+        showed() { showed = true; },
         async recorded() {
-            if (!record.canvas || record.pipelines.length === 0) return null;
+            const pipelines = record.pipelines.filter((_, at) => drawn.has(at));
+            if (!record.canvas || pipelines.length === 0) return null;
             // The limits that the app asked for beyond a device's own ones.
             const plain = await (await navigator.gpu.requestAdapter()).requestDevice();
             const limits = Object.keys(record.asked.limits).filter(name => record.asked.limits[name] !== plain.limits[name]);
             plain.destroy();
-            return { ...record, asked: { features: record.asked.features, limits } };
+            return { ...record, pipelines, asked: { features: record.asked.features, limits } };
         },
         async joined(records) {
             const screens = { canvas: records[0].canvas.id, screens: [], pipelines: [], layouts: [], groups: [], modules: [] };
@@ -59,11 +73,11 @@ globalThis.__cranposeFirstScreenRecorder = (() => {
                 if (!written.has(key)) written.set(key, screens[kind].push(asked) - 1);
                 return written.get(key);
             };
-            for (const { canvas: { width, height }, modules, groups, layouts, pipelines } of records) {
+            for (const { canvas: { width, height, density }, modules, groups, layouts, pipelines } of records) {
                 const layout = asked => put("layouts", { ...asked, bindGroupLayouts: asked.bindGroupLayouts.map(at => put("groups", groups[at])) });
                 const stage = asked => ({ ...asked, module: put("modules", modules[asked.module]) });
                 const pipeline = asked => put("pipelines", { ...asked, layout: layout(layouts[asked.layout]), vertex: stage(asked.vertex), fragment: stage(asked.fragment) });
-                screens.screens.push({ width, height, pipelines: pipelines.map(pipeline) });
+                screens.screens.push({ width, height, density, pipelines: pipelines.map(pipeline) });
             }
             const text = JSON.stringify(screens);
             const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));

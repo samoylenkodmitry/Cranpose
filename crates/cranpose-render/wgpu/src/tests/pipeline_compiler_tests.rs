@@ -482,6 +482,19 @@ fn a_moving_scene_gets_its_demanded_builds_after_a_bounded_wait() {
     assert!(!landing.waited_out(true));
 }
 
+// Nobody sees the scene of a page that records its first screen move: each
+// moving frame lets a demanded build run, and none runs that no draw asks for.
+#[test]
+fn a_recording_page_gets_its_demanded_builds_while_its_scene_moves() {
+    let landing = PacedLanding::default();
+    landing.begin_recording();
+    for _ in 0..3 {
+        assert!(!landing.waited_out(false));
+        assert!(landing.waited_out(true));
+        landing.built();
+    }
+}
+
 #[test]
 fn single_worker_role_prioritizes_demanded_over_warm_up_without_spread() {
     let mut queues = super::Queues::default();

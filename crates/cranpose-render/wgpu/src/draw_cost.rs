@@ -16,6 +16,8 @@ struct NotedShader {
     // of as many pixels stays on that way: what the GPU's pace turns out to
     // be moves no kept picture.
     fewest_pixels: u64,
+    // When a frame last asked for a whole draw.
+    asked: Option<Instant>,
 }
 
 pub(crate) struct HeavyDraws {
@@ -52,6 +54,7 @@ impl HeavyDraws {
         self.noted.push(NotedShader {
             source,
             fewest_pixels: u64::MAX,
+            asked: None,
         });
         let Some(operations) = operations else {
             return;
@@ -89,6 +92,21 @@ impl HeavyDraws {
             noted.fewest_pixels = pixels;
         }
         pixels >= noted.fewest_pixels
+    }
+
+    // For how long a whole draw of `source` over `size` pixels keeps the GPU, if
+    // the frame has room for it beside draws that take `before`.
+    pub(crate) fn whole_draw(
+        &mut self,
+        source: u64,
+        size: (u32, u32),
+        before: Duration,
+    ) -> Option<Duration> {
+        let mut shaders = self.noted.iter_mut();
+        let noted = shaders.find(|noted| noted.source == source)?;
+        let now = Instant::now();
+        let since = now - noted.asked.replace(now).unwrap_or(now);
+        self.costs.as_ref()?.whole_draw(source, size, since, before)
     }
 
     // The bands in which `source` paints a picture of `size` pixels.

@@ -10,10 +10,9 @@ use std::{rc::Rc, sync::Arc};
 use cranpose_core::{MutableState, NodeId, State};
 
 use crate::{
-    density::Density,
     modifier::Modifier,
     text::{SharedTextStyle, TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
-    text_modifier_node::{TextModifierElement, shared_text_style},
+    text_modifier_node::{TextModifierElement, shared_text_style_owned},
     widgets::{
         layout::{ModifierApply, NodeModifier},
         nodes::LayoutNode,
@@ -65,13 +64,7 @@ impl TextSource {
 
 // The most bytes past its text that an owned string keeps in its room once a
 // text shows it: what `format!` and `to_string` leave past a short number.
-const SPARE_ROOM_KEPT: usize = 8;
-
-#[derive(Clone, Copy)]
-enum PlainTextMode {
-    Initial,
-    Updated,
-}
+pub(crate) const SPARE_ROOM_KEPT: usize = 8;
 
 /// A fixed text as a widget was given it, which the widget compares with the
 /// text its node shows without making a copy, and gives the node when the
@@ -143,29 +136,26 @@ impl StaticText {
     // up when the app context keeps one. An owned string keeps its room for
     // as long as the text shows it, so a room with more than
     // `SPARE_ROOM_KEPT` bytes past the text gives the rest back first.
-    fn into_annotated_with(self, mode: PlainTextMode) -> crate::text::AnnotatedString {
-        let context = crate::render_state::current_app_context();
-        self.into_annotated_in(mode, context.as_deref())
+    #[inline]
+    pub(crate) fn into_annotated_in_initial(
+        self,
+        context: Option<&crate::render_state::AppContext>,
+    ) -> crate::text::AnnotatedString {
+        match self {
+            Self::Borrowed(text) => match context {
+                Some(context) => context.text.plain_text_initial(text),
+                None => text.into(),
+            },
+            Self::Owned(text) => match context {
+                Some(context) => context.text.plain_string_initial(text),
+                None => into_owned_without_context(text),
+            },
+            Self::Annotated(text) => text,
+        }
     }
 
     pub(crate) fn into_annotated_in_updated(
         self,
-        context: Option<&crate::render_state::AppContext>,
-    ) -> crate::text::AnnotatedString {
-        self.into_annotated_in(PlainTextMode::Updated, context)
-    }
-
-    pub(crate) fn into_plain_render(
-        self,
-        context: Option<&crate::render_state::AppContext>,
-    ) -> Arc<crate::text::RenderString> {
-        self.into_annotated_in(PlainTextMode::Updated, context)
-            .into_render_string()
-    }
-
-    fn into_annotated_in(
-        self,
-        mode: PlainTextMode,
         context: Option<&crate::render_state::AppContext>,
     ) -> crate::text::AnnotatedString {
         match self {
@@ -173,30 +163,48 @@ impl StaticText {
                 if text.capacity() - text.len() > SPARE_ROOM_KEPT {
                     text.shrink_to_fit();
                 }
-                match (context, mode) {
-                    (Some(context), PlainTextMode::Initial) => {
-                        context.text.plain_string_initial(text)
-                    }
-                    (Some(context), PlainTextMode::Updated) => context.text.plain_string(text),
-                    (None, _) => crate::text::AnnotatedString::new(text),
+                match context {
+                    Some(context) => context.text.plain_string(text),
+                    None => crate::text::AnnotatedString::new(text),
                 }
             }
-            Self::Borrowed(text) => match (context, mode) {
-                (Some(context), PlainTextMode::Initial) => context.text.plain_text_initial(text),
-                (Some(context), PlainTextMode::Updated) => context.text.plain_text(text),
-                (None, _) => text.into(),
+            Self::Borrowed(text) => match context {
+                Some(context) => context.text.plain_text(text),
+                None => text.into(),
             },
             Self::Annotated(text) => text,
         }
     }
 
-    fn into_annotated(self) -> crate::text::AnnotatedString {
-        self.into_annotated_with(PlainTextMode::Updated)
+    pub(crate) fn into_plain_render(
+        self,
+        context: Option<&crate::render_state::AppContext>,
+    ) -> Arc<crate::text::RenderString> {
+        self.into_annotated_in_updated(context).into_render_string()
     }
 
-    fn into_annotated_initial(self) -> crate::text::AnnotatedString {
-        self.into_annotated_with(PlainTextMode::Initial)
+    fn into_annotated(self) -> crate::text::AnnotatedString {
+        crate::thread_state::with(|state| {
+            let stack = state.app_context_stack.borrow();
+            self.into_annotated_in_updated(stack.last().map(Rc::as_ref))
+        })
     }
+
+    pub(crate) fn into_annotated_initial(self) -> crate::text::AnnotatedString {
+        crate::thread_state::with(|state| {
+            let stack = state.app_context_stack.borrow();
+            self.into_annotated_in_initial(stack.last().map(Rc::as_ref))
+        })
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn into_owned_without_context(mut text: String) -> crate::text::AnnotatedString {
+    if text.capacity() - text.len() > SPARE_ROOM_KEPT {
+        text.shrink_to_fit();
+    }
+    crate::text::AnnotatedString::new(text)
 }
 
 #[doc(hidden)]
@@ -312,19 +320,16 @@ impl IntoTextSource for DynamicTextSource {
     }
 }
 
-// The style and options a text lays out with: the style in the locale in
-// force, where the app localizes, and the options normalized.
-fn text_layout_inputs(
-    style: SharedTextStyle,
-    options: TextLayoutOptions,
-) -> (SharedTextStyle, TextLayoutOptions) {
+// The style in the locale in force, where the app localizes.
+fn localize_text_style(style: SharedTextStyle) -> SharedTextStyle {
     #[cfg(feature = "localization")]
     let style = crate::localization::apply_shared_text_locale(style);
-    (style, options.normalized())
+    style
 }
 
-// Composes a text widget: a fixed text outside a selection container
-// composes in its caller's group; any other in a group of its own.
+// Composes a text widget with already-normalized `options`: a fixed text
+// outside a selection container composes in its caller's group; any other in a
+// group of its own.
 #[track_caller]
 fn compose_text<S>(
     text: S,
@@ -353,9 +358,9 @@ struct TextNodeModifier {
     modifier: Modifier,
     // The text as the widget has it, until a node takes it.
     text: StaticText,
-    style: SharedTextStyle,
+    style: Option<SharedTextStyle>,
     options: TextLayoutOptions,
-    density: Density,
+    density_id: u16,
 }
 
 impl TextNodeModifier {
@@ -363,10 +368,17 @@ impl TextNodeModifier {
     fn take_element(&mut self) -> TextModifierElement {
         TextModifierElement::with_shared_style(
             std::mem::take(&mut self.text).into_annotated_initial(),
-            self.style.clone(),
+            self.style.take().unwrap_or_default(),
             self.options,
-            self.density,
+            crate::density::density_by_id(self.density_id),
         )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fill_modifier_slow(&mut self, node: &mut LayoutNode) {
+        let mut element = Some(self.take_element());
+        node.apply_modifier(&self.modifier, Some(&mut element), ModifierApply::Fill);
     }
 
     // Shows the text in the text node after the caller's modifier in
@@ -376,19 +388,23 @@ impl TextNodeModifier {
     // through the modifier. The node takes the text: the modifier compares
     // it no more.
     fn show_in(&mut self, node: &LayoutNode) -> Option<bool> {
+        let style = self.style.as_ref()?;
+        let text = &mut self.text;
+        let options = self.options;
+        let density = crate::density::density_by_id(self.density_id);
         node.with_text_node_after(&self.modifier, |text_node| {
-            let same_look = text_node.looks(&self.style, self.options, self.density);
-            if same_look && text_node.reads(&self.text) {
+            let same_look = text_node.looks(style, options, density);
+            if same_look && text_node.reads(text) {
                 return Some(false);
             }
             if cfg!(feature = "inspection") {
                 return None;
             }
             if same_look {
-                text_node.show_static_text(std::mem::take(&mut self.text), &self.style);
+                text_node.show_static_text(std::mem::take(text), style);
             } else {
-                let shown = std::mem::take(&mut self.text).into_annotated();
-                text_node.show(shown, &self.style, self.options, self.density);
+                let shown = std::mem::take(text).into_annotated();
+                text_node.show(shown, style, options, density);
             }
             Some(true)
         })?
@@ -396,13 +412,44 @@ impl TextNodeModifier {
 }
 
 impl NodeModifier for TextNodeModifier {
+    #[inline]
+    fn has_provided_locals(&self) -> bool {
+        self.modifier.has_provided_locals()
+    }
+
+    #[inline]
+    fn is_trivial_to_drop(&self) -> bool {
+        const {
+            assert!(
+                !std::mem::needs_drop::<TextLayoutOptions>(),
+                "TextLayoutOptions has no drop glue"
+            );
+        }
+        let Self {
+            modifier,
+            text,
+            style,
+            options: _,
+            density_id: _,
+        } = self;
+        modifier.is_trivial_to_drop() && matches!(text, StaticText::Borrowed(_)) && style.is_none()
+    }
+
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue> {
         self.modifier.provided_composition_locals()
     }
 
     fn fill_modifier(&mut self, node: &mut LayoutNode) {
-        let mut element = Some(self.take_element());
-        node.apply_modifier(&self.modifier, Some(&mut element), ModifierApply::Fill);
+        if self.modifier.is_empty()
+            && node.can_fill_fresh_text_node()
+            && let Some(style) = self.style.take()
+        {
+            let text = std::mem::take(&mut self.text);
+            let options = self.options;
+            node.fill_fresh_text_node(text, style, options);
+            return;
+        }
+        self.fill_modifier_slow(node);
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -424,7 +471,7 @@ impl NodeModifier for TextNodeModifier {
 mod static_text {
     use cranpose_core::NodeId;
 
-    use super::{StaticText, TextNodeModifier, text_layout_inputs};
+    use super::{StaticText, TextNodeModifier, localize_text_style};
     use crate::{
         modifier::Modifier,
         text::{SharedTextStyle, TextLayoutOptions},
@@ -449,15 +496,15 @@ mod static_text {
             line!(),
             env!("CARGO_MANIFEST_DIR"),
         );
-        let (style, options) = text_layout_inputs(style, options);
+        let style = localize_text_style(style);
         let environment = LayoutEnvironment::current();
         compose_empty_layout(
             TextNodeModifier {
                 modifier,
                 text,
-                style,
+                style: Some(style),
                 options,
-                density: environment.density,
+                density_id: environment.density_id,
             },
             environment,
         )
@@ -471,7 +518,7 @@ mod static_text {
 mod text_group {
     use cranpose_core::NodeId;
 
-    use super::{IntoTextSource, StaticText, TextNodeModifier, text_layout_inputs};
+    use super::{IntoTextSource, StaticText, TextNodeModifier, localize_text_style};
     use crate::{
         composable,
         modifier::Modifier,
@@ -504,7 +551,7 @@ mod text_group {
         style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId {
-        let (style, options) = text_layout_inputs(style, options);
+        let style = localize_text_style(style);
         let environment = LayoutEnvironment::current();
         let modifier = match crate::widgets::selection_container::current_selection_registrar() {
             Some(registrar) => {
@@ -516,9 +563,9 @@ mod text_group {
             TextNodeModifier {
                 modifier,
                 text: StaticText::Annotated(text),
-                style,
+                style: Some(style),
                 options,
-                density: environment.density,
+                density_id: environment.density_id,
             },
             environment,
         )
@@ -528,10 +575,6 @@ mod text_group {
 /// Displays `text` in `style` with the given layout `options`. Compose's `BasicText`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn BasicTextWithOptions<S>(
     text: S,
     modifier: Modifier,
@@ -541,17 +584,18 @@ pub fn BasicTextWithOptions<S>(
 where
     S: IntoTextSource + Clone + PartialEq + 'static,
 {
-    compose_text(text, modifier, shared_text_style(&style), options)
+    compose_text(
+        text,
+        modifier,
+        shared_text_style_owned(style),
+        options.normalized(),
+    )
 }
 
 /// Displays `text` in `style` with the given overflow, wrapping and line limits. Compose's
 /// `BasicText`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn BasicText<S>(
     text: S,
     modifier: Modifier,
@@ -567,23 +611,20 @@ where
     compose_text(
         text,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         TextLayoutOptions {
             overflow,
             soft_wrap,
             max_lines,
             min_lines,
-        },
+        }
+        .normalized(),
     )
 }
 
 /// Displays `value` in `style` with the given text `options`. Compose's `Text`.
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn TextWithOptions<S>(
     value: S,
     modifier: Modifier,
@@ -596,7 +637,7 @@ where
     compose_text(
         value,
         modifier,
-        shared_text_style(&style),
+        shared_text_style_owned(style),
         TextLayoutOptions::from(options),
     )
 }
@@ -620,10 +661,6 @@ where
 /// ```
 #[track_caller]
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Compose's Text takes its style by value; the function shares it without a copy"
-)]
 pub fn Text<S>(value: S, modifier: Modifier, style: TextStyle) -> NodeId
 where
     S: IntoTextSource + Clone + PartialEq + 'static,
@@ -631,8 +668,8 @@ where
     compose_text(
         value,
         modifier,
-        shared_text_style(&style),
-        TextLayoutOptions::from(TextOptions::default()),
+        shared_text_style_owned(style),
+        TextLayoutOptions::default(),
     )
 }
 

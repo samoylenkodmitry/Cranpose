@@ -146,6 +146,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         surfaces: &mut Vec<(usize, SurfaceRender)>,
         blur_batch: &mut super::surface_sources::BlurBatchScratch,
     ) -> Result<(), String> {
+        surfaces.reserve(batch.len());
         let mut standalone_len = 0;
         for i in 0..batch.len() {
             if batch[i].storage == SurfaceStorage::Standalone {
@@ -241,14 +242,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let content = layer.content(child);
         let ops = z_ordered_ops(content.draw_ops());
         let segment = PassSegment {
-            scene: content,
             ops: &ops,
             composites,
-            offset: [plan.surface_rect.x, plan.surface_rect.y],
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale: plan.surface_scale,
+            ..PassSegment::plain(
+                content,
+                [plan.surface_rect.x, plan.surface_rect.y],
+                plan.surface_scale,
+            )
         };
         let target = PassTarget {
             view: &texture.view,
@@ -557,7 +557,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 offset: [0.0, 0.0],
                 scissor: Some((placement.x, placement.y, fill.size.0, fill.size.1)),
                 first_run_window: None,
-                transform: SegmentTransform::IDENTITY,
+                transform: SegmentTransform::Identity,
                 scale: 1.0,
             });
             drawn = drawn.saturating_add(1);
@@ -670,7 +670,7 @@ fn surface_segment_spec(
         ],
         scissor: Some((placement.x, placement.y, plan.width, plan.height)),
         first_run_window: None,
-        transform: SegmentTransform::IDENTITY,
+        transform: SegmentTransform::Identity,
         scale: plan.surface_scale,
     }
 }

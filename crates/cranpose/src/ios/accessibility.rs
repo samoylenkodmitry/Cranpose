@@ -357,13 +357,12 @@ impl IosAccessibilityBridge {
         if hosted_changed || input_moved {
             self.watch.forget();
         }
-        let next = self.watch.elements_due(
-            shell,
-            &mut self.policy,
-            now,
-            input_moved,
-            &mut self.snapshot,
-        );
+        if input_moved {
+            self.watch.look_at_once();
+        }
+        let next = self
+            .watch
+            .elements_due(shell, &mut self.policy, now, &mut self.snapshot);
         if next.is_some() {
             self.seen_input = input_active;
             #[cfg(feature = "webview")]

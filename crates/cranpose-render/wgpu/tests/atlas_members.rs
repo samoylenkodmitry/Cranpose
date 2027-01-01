@@ -44,6 +44,12 @@ fn checker() -> ImageBitmap {
     ImageBitmap::from_rgba8(side, side, pixels).expect("checker image")
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Content {
+    Labels,
+    LabelsAndImage,
+}
+
 /// The cards in `shown`, each in its column at a fraction of a point from
 /// the column's edge: a background to its edges, a 0.75 point border on
 /// odd eighths, an image, a clipped box whose content reaches past its
@@ -52,7 +58,7 @@ fn checker() -> ImageBitmap {
 /// centre, where a nearest sample drawn at another place in a target
 /// rounds either way.
 #[composable]
-fn Cards(shown: [bool; CARDS], label: MutableState<u32>) {
+fn Cards(shown: [bool; CARDS], label: MutableState<u32>, content: Content) {
     Box(
         Modifier::empty()
             .size_points(WIDTH_POINTS, HEIGHT_POINTS)
@@ -70,6 +76,10 @@ fn Cards(shown: [bool; CARDS], label: MutableState<u32>) {
                             ..Default::default()
                         })
                         .draw_behind(move |scope| {
+                            if content == Content::Labels {
+                                scope.draw_rect(Brush::solid(PAGE));
+                                return;
+                            }
                             let size = scope.size();
                             scope.draw_rect(Brush::solid(Color(shade, 0.5, 0.7, 1.0)));
                             scope.draw_round_rect_at_stroked(
@@ -124,15 +134,19 @@ fn Cards(shown: [bool; CARDS], label: MutableState<u32>) {
                             BoxSpec::default(),
                             || {},
                         );
-                        Text(
-                            format!("{}{}", index, label.get()),
-                            Modifier::empty().offset(4.0, 5.0),
-                            TextStyle::from_span_style(SpanStyle {
-                                color: Some(Color(0.05, 0.05, 0.1, 1.0)),
-                                font_size: TextUnit::Sp(11.0),
-                                ..Default::default()
-                            }),
-                        );
+                        // The last label crosses the edge of its atlas slot.
+                        // A shared draw must preserve that label's clip.
+                        for x in [4.0, 28.0] {
+                            Text(
+                                format!("{}{}", index, label.get()),
+                                Modifier::empty().offset(x, 5.0),
+                                TextStyle::from_span_style(SpanStyle {
+                                    color: Some(Color(0.05, 0.05, 0.1, 1.0)),
+                                    font_size: TextUnit::Sp(11.0),
+                                    ..Default::default()
+                                }),
+                            );
+                        }
                     },
                 );
             }
@@ -145,6 +159,7 @@ fn Cards(shown: [bool; CARDS], label: MutableState<u32>) {
 fn relabeled_frame(
     renderer: WgpuRenderer,
     shown: [bool; CARDS],
+    content: Content,
 ) -> (RenderStatsSnapshot, CapturedFrame) {
     let label: Rc<RefCell<Option<MutableState<u32>>>> = Rc::new(RefCell::new(None));
     let label_for_app = Rc::clone(&label);
@@ -154,7 +169,7 @@ fn relabeled_frame(
         move || {
             let state = cranpose_core::rememberMutableStateOf(|| 0u32);
             *label_for_app.borrow_mut() = Some(state);
-            Cards(shown, state);
+            Cards(shown, state, content);
         },
         (WIDTH, HEIGHT),
         (WIDTH_POINTS, HEIGHT_POINTS),
@@ -182,24 +197,40 @@ fn column(frame: &CapturedFrame, index: usize) -> Vec<u8> {
 
 #[test]
 fn cards_side_by_side_in_an_atlas_batch_together_and_draw_as_they_do_alone() {
+    compare_cards(Content::LabelsAndImage);
+}
+
+#[test]
+fn adjacent_labels_keep_their_positions_and_clips_across_atlas_slots() {
+    compare_cards(Content::Labels);
+}
+
+fn compare_cards(content: Content) {
     let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
         eprintln!("skipping (headless WGPU init failed)");
         return;
     };
-    let (all_stats, all) = relabeled_frame(renderer, [true; CARDS]);
+    let (all_stats, all) = relabeled_frame(renderer, [true; CARDS], content);
     assert!(
         all_stats.pipelines_settled(),
         "the measured frame drew with stand-in pipelines: {all_stats:?}"
     );
-    assert_eq!(all_stats.isolated_layer_renders, CARDS as u32);
+    assert_eq!(
+        all_stats.isolated_layer_renders, CARDS as u32,
+        "each card needs a separate layer in the atlas"
+    );
     for index in 0..CARDS {
         let mut shown = [false; CARDS];
         shown[index] = true;
         let (alone_stats, alone) = relabeled_frame(
             support::headless_renderer_beside_locked().expect("reference renderer"),
             shown,
+            content,
         );
-        assert_eq!(alone_stats.isolated_layer_renders, 1);
+        assert_eq!(
+            alone_stats.isolated_layer_renders, 1,
+            "the reference frame must isolate only card {index}"
+        );
         assert!(
             all_stats.shape_passes <= alone_stats.shape_passes
                 && all_stats.text_passes <= alone_stats.text_passes,

@@ -679,6 +679,8 @@ pub fn request_focus(
         return;
     }
 
+    crate::selection_container::clear_active_selection();
+    crate::selection_press::hold_field_selection();
     let previous_field = focused_field_node();
     let gaining_field = handler.node_id();
     let show_keyboard = handler.show_keyboard_on_focus();

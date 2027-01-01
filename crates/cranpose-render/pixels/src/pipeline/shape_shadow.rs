@@ -10,8 +10,9 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
+    rounded_box::RoundedBox,
     scene::{DrawShape, RasterScene},
-    shadow::{RoundedBox, ShadowDraw, ShadowPart, ShadowShape},
+    shadow::{ShadowDraw, ShadowPart, ShadowShape},
 };
 
 // A blur of half a pixel ramps over the one pixel that an antialiased edge

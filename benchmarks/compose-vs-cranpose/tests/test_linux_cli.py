@@ -186,12 +186,14 @@ class LinuxCommandLineTest(unittest.TestCase):
                        'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst),
                        **({'FIXTURE_SILENT': '1'} if silent else {}), **(fixture or {})}
         output = scratch / 'output'
+        # These cases count first and second launches. Host CPU or I/O load
+        # must not add retries to the fixture.
         run = subprocess.run(
             [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', ','.join(pictures_of) or 'rune',
              '--pictures' if pictures_of else '--no-pictures',
              '--scenario', 'patchwork:11', '--run', str(run_s), '--presents', 'vsync', '--display', DISPLAY,
              '--xauthority', str(scratch / 'Xauthority'), '--no-host-lock', '--max-others', '1000',
-             '--max-idle-others', '1000'],
+             '--max-idle-others', '1000', '--max-io-percent', '100'],
             env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
         report = json.loads((output / 'report.json').read_text())

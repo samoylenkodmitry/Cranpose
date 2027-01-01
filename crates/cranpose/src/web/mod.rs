@@ -94,6 +94,8 @@ pub(crate) mod renderer;
 pub(crate) mod services;
 pub(crate) mod surface_scale;
 #[cfg(target_arch = "wasm32")]
+mod task;
+#[cfg(target_arch = "wasm32")]
 pub(crate) mod text_input;
 pub(crate) mod text_span;
 #[cfg(all(

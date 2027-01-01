@@ -52,9 +52,10 @@ pub(crate) struct BandDraw {
 struct Turns {
     draw: BandDraw,
     bands: Box<dyn DrawBands>,
-    // How many bands the GPU got, and how many it is done with as far as the
-    // last poll found.
+    // How many bands the GPU got. Then how many it began and is done with, as far
+    // as the last poll found.
     given: u32,
+    begun: Arc<AtomicU32>,
     done: Arc<AtomicU32>,
     turned: Instant,
     framed: Instant,
@@ -75,6 +76,7 @@ impl BandPainter {
             draw,
             bands,
             given: 0,
+            begun: Arc::default(),
             done: Arc::default(),
             turned: now,
             framed: now,
@@ -165,23 +167,35 @@ impl Turns {
 
     fn turn(&mut self, frame: Option<PageMotion>, look: &Arc<Look>) {
         let now = Instant::now();
+        let left = |of: &AtomicU32| (self.given - of.load(Ordering::Acquire)) as usize;
         self.bands.turn(BandTurn {
             frame,
-            at_work: (self.given - self.done.load(Ordering::Acquire)) as usize,
+            at_work: left(&self.done),
+            waiting: left(&self.begun),
             since: now - mem::replace(&mut self.turned, now),
         });
         while let Some(area) = self.bands.next() {
-            self.draw.paint(area, self.given == 0);
-            self.given += 1;
-            self.await_band(look);
+            self.paint(area, look);
         }
         self.look_again(look);
     }
 
-    fn await_band(&self, look: &Arc<Look>) {
-        let done = Arc::clone(&self.done);
+    // Gives the GPU a band. It begins once it is done with what came before.
+    fn paint(&mut self, area: TargetRect, look: &Arc<Look>) {
+        let queue = &self.draw.queue;
         let told = (self.draw.end == BandEnd::Told).then(|| Waker::from(Arc::clone(look)));
-        self.draw.queue.on_submitted_work_done(move || {
+        let (begun, begins) = (Arc::clone(&self.begun), told.clone());
+        queue.on_submitted_work_done(move || {
+            // The time until now is that of the work before.
+            if let Some(look) = begins {
+                look.wake();
+            }
+            begun.fetch_add(1, Ordering::Release);
+        });
+        self.draw.paint(area, self.given == 0);
+        self.given += 1;
+        let done = Arc::clone(&self.done);
+        queue.on_submitted_work_done(move || {
             done.fetch_add(1, Ordering::Release);
             if let Some(look) = told {
                 look.wake();

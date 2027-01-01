@@ -50,35 +50,58 @@ struct FirstScreen {
     /// phone and a desktop window with as many device pixels lay out
     /// otherwise.
     viewport: (u32, u32),
+    /// Whether each pipeline that it draws with for the first time starts its
+    /// span again: a run that records it for other launches may draw it slowly.
+    until_settled: bool,
+    // Whether the last frame drew a placeholder.
+    drew_placeholder: bool,
     over: bool,
 }
 
 impl FirstScreen {
-    /// Whether the first screen ended; once ended it stays so.
+    // Whether the first screen ended; once ended it stays so. In a run that
+    // records it for other launches it outlasts a placeholder, however long the
+    // next frame takes.
     fn over(&mut self) -> bool {
-        self.over |= self.started.is_some_and(|started| {
-            started.elapsed().saturating_add(clock_offset()) > FIRST_SCREEN_SPAN
-        });
+        let waits = self.until_settled && self.drew_placeholder;
+        self.over |= !waits
+            && self.started.is_some_and(|started| {
+                now().saturating_duration_since(started) > FIRST_SCREEN_SPAN
+            });
         self.over
+    }
+
+    // Starts its span again, unless it ended.
+    fn hold(&mut self) {
+        if !self.over() {
+            self.started = Some(now());
+        }
     }
 }
 
+// The time of an installed `FirstScreenClock`.
 #[cfg(feature = "test-support")]
-static CLOCK_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+static TEST_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[cfg(feature = "test-support")]
-fn clock_offset() -> Duration {
-    Duration::from_millis(CLOCK_OFFSET_MS.load(Ordering::Acquire))
+fn test_time() -> MutexGuard<'static, Option<Instant>> {
+    TEST_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(feature = "test-support")]
+fn now() -> Instant {
+    test_time().unwrap_or_else(Instant::now)
 }
 
 #[cfg(not(feature = "test-support"))]
-fn clock_offset() -> Duration {
-    Duration::ZERO
+fn now() -> Instant {
+    Instant::now()
 }
 
 /// A test clock for the first screen's recording window: the two seconds
 /// after a renderer's first frame, whose draws the renderer records as its
-/// first screen's. Integration tests advance it instead of waiting.
+/// first screen's. It stands still until a test advances it, so the speed of
+/// the machine does not end a first screen.
 #[cfg(feature = "test-support")]
 pub struct FirstScreenClock {
     _private: (),
@@ -86,23 +109,24 @@ pub struct FirstScreenClock {
 
 #[cfg(feature = "test-support")]
 impl FirstScreenClock {
-    /// Installs a deterministic first-screen clock offset until dropped.
+    /// Stops the first-screen clock at the present until dropped.
     pub fn install() -> Self {
-        CLOCK_OFFSET_MS.store(0, Ordering::Release);
+        *test_time() = Some(Instant::now());
         Self { _private: () }
     }
 
     /// Advances the first-screen recording clock by `delta`.
     pub fn advance(&self, delta: Duration) {
-        let ms = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
-        CLOCK_OFFSET_MS.fetch_add(ms, Ordering::AcqRel);
+        if let Some(time) = &mut *test_time() {
+            *time += delta;
+        }
     }
 }
 
 #[cfg(feature = "test-support")]
 impl Drop for FirstScreenClock {
     fn drop(&mut self) {
-        CLOCK_OFFSET_MS.store(0, Ordering::Release);
+        *test_time() = None;
     }
 }
 
@@ -121,9 +145,9 @@ fn logical_pixels(device: u32, scale: f32) -> u32 {
 
 impl PipelineRecorder {
     pub(crate) fn during_demand<T>(&self, build: impl FnOnce() -> T) -> T {
-        let started = Instant::now();
+        let started = now();
         let value = build();
-        self.extend_first_screen(started.elapsed());
+        self.extend_first_screen(now().saturating_duration_since(started));
         value
     }
 
@@ -133,8 +157,11 @@ impl PipelineRecorder {
     pub(crate) fn begin_frame(&self, (width, height): (u32, u32), scale: f32) {
         let mut first_screen = self.first_screen();
         if first_screen.started.is_none() {
-            first_screen.started = Some(Instant::now());
             first_screen.viewport = (logical_pixels(width, scale), logical_pixels(height, scale));
+            first_screen.started = Some(now());
+        } else if first_screen.drew_placeholder {
+            first_screen.hold();
+            first_screen.drew_placeholder = false;
         }
     }
 
@@ -142,9 +169,13 @@ impl PipelineRecorder {
     /// pipelines it waits for draw the first screen once they land.
     pub(crate) fn hold_first_screen(&self) {
         let mut first_screen = self.first_screen();
-        if !first_screen.over() {
-            first_screen.started = Some(Instant::now());
-        }
+        first_screen.hold();
+        first_screen.drew_placeholder = true;
+    }
+
+    /// Keeps the first screen open until no pipeline joined it for its span.
+    pub(crate) fn settle_first_screen(&self) {
+        self.first_screen().until_settled = true;
     }
 
     /// Whether a draw now is the first screen's.
@@ -193,17 +224,28 @@ impl PipelineRecorder {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    // Counts a pipeline that a draw noted for the first time.
+    fn drew_another(&self, first_screen: bool) {
+        if first_screen {
+            let mut screen = self.first_screen();
+            if screen.until_settled {
+                screen.hold();
+            }
+        }
+        self.changed();
+    }
+
     /// Notes a shape pipeline drawn with, by its key's bits.
     pub(crate) fn note_shape(&self, key: u64, first_screen: bool) {
         if note(&mut self.drawn().shapes, key, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 
     /// Notes a runtime shader pipeline drawn with.
     pub(crate) fn note_shader(&self, record: ShaderPipelineRecord, first_screen: bool) {
         if note(&mut self.drawn().shaders, record, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 
@@ -244,7 +286,7 @@ impl PipelineRecorder {
     /// Notes a fixed pipeline drawn with, by its label.
     pub(crate) fn note_fixed(&self, label: &'static str, first_screen: bool) {
         if note(&mut self.drawn().fixed, label, first_screen) {
-            self.changed();
+            self.drew_another(first_screen);
         }
     }
 

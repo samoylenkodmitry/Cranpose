@@ -286,36 +286,30 @@ fn is_node_id_return(ty: &Type) -> bool {
     )
 }
 
-fn core_crate_path() -> TokenStream2 {
-    let crate_name = crate_name("cranpose")
-        .ok()
-        .or_else(|| crate_name("cranpose-core").ok());
-
-    match crate_name {
-        Some(FoundCrate::Itself) => quote!(crate),
-        Some(FoundCrate::Name(name)) => {
-            let ident = Ident::new(&name, Span::call_site());
-            quote!(#ident)
-        }
-        None => quote!(cranpose_core),
-    }
-}
-
-/// The path of the crate that holds `Modifier`: the facade, which re-exports
-/// it, or cranpose-ui. `None` in a crate that has neither, where no chain is
-/// kept.
-fn ui_crate_path() -> Option<TokenStream2> {
-    let (package, found) = ["cranpose", "cranpose-ui"]
+// The path of the first of `packages` that the crate depends on or is itself.
+fn crate_path(packages: [&str; 2]) -> Option<TokenStream2> {
+    let (package, found) = packages
         .into_iter()
         .find_map(|package| crate_name(package).ok().map(|found| (package, found)))?;
-    // Both libraries take their own name with `extern crate self`, so the
-    // name serves in the library, its examples and its doctests alike.
+    // Each library takes its own name with `extern crate self`, so the name
+    // serves in the library, its examples and its doctests alike.
     let name = match found {
         FoundCrate::Itself => package.replace('-', "_"),
         FoundCrate::Name(name) => name,
     };
     let ident = Ident::new(&name, Span::call_site());
     Some(quote!(#ident))
+}
+
+fn core_crate_path() -> TokenStream2 {
+    crate_path(["cranpose", "cranpose-core"]).unwrap_or_else(|| quote!(cranpose_core))
+}
+
+// The path of the crate that holds `Modifier`: the facade, which re-exports
+// it, or cranpose-ui. `None` in a crate that has neither, where no chain is
+// kept.
+fn ui_crate_path() -> Option<TokenStream2> {
+    crate_path(["cranpose", "cranpose-ui"])
 }
 
 /// The key of a slot the expansion takes: a constant of the call site, or

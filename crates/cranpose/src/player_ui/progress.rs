@@ -17,7 +17,7 @@ const DEFAULT_FALLBACK_TICK: Duration = Duration::from_millis(250);
 ///
 /// Updates at `tick_interval` only while the player is actively playing. While paused or idle, no
 /// timers or frame callbacks run; explicit seeks and item transitions still update immediately.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ProgressStateWithTickInterval {
     player: Player,
     current_position: MutableState<Duration>,

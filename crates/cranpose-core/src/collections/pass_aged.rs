@@ -72,6 +72,11 @@ where
         self.slots.len()
     }
 
+    /// Returns the maximum number of entries the cache holds.
+    pub fn capacity(&self) -> usize {
+        self.cap.get()
+    }
+
     /// Returns `true` if the cache holds no entries.
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
@@ -87,6 +92,7 @@ where
 
     /// Returns the hash `self` indexes `key` by, for [`Self::find_mut_hashed`]
     /// and [`Self::push_hashed`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn hash_key<Q>(&self, key: &Q) -> KeyHash
     where
         K: Borrow<Q>,
@@ -116,6 +122,7 @@ where
 
     /// The value under `key`, whose hash from [`Self::hash_key`] is `hash`,
     /// marked used in the current pass.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn find_mut_hashed<Q>(&mut self, hash: KeyHash, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
@@ -127,15 +134,24 @@ where
 
     // Marks the entry of `slot` asked for again in the current pass, the
     // newest of those, and returns its value.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn use_again(&mut self, slot: u32) -> &mut V {
         let pass = self.pass;
         let used = &self.slots.slot(slot).value;
         if used.again && used.pass == pass {
-            self.slots.promote(slot, &mut self.again);
-        } else {
-            self.slots.unlink(slot, &mut self.once);
-            self.slots.link_newest(slot, &mut self.again);
+            if self.again.newest != Some(slot) {
+                self.slots.promote_non_newest(slot, &mut self.again);
+            }
+            return &mut self.slots.slot_mut(slot).value.value;
         }
+        self.promote_from_once(slot, pass)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote_from_once(&mut self, slot: u32, pass: u64) -> &mut V {
+        self.slots.unlink(slot, &mut self.once);
+        self.slots.link_newest(slot, &mut self.again);
         let used = &mut self.slots.slot_mut(slot).value;
         used.pass = pass;
         used.again = true;

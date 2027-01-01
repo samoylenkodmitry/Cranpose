@@ -11,15 +11,13 @@ mod blocking;
 mod bubble_passes;
 mod callbacks;
 mod child_place;
-mod child_positions;
 mod child_sync;
 pub(crate) use child_place::ChildPlace;
-pub(crate) use child_positions::{
-    build_child_positions, insert_child_into_diff_state, move_child_in_diff_state,
-};
+#[cfg(test)]
+pub(crate) use child_sync::insert_child_with_reparenting;
 pub(crate) use child_sync::{
     apply_remove_child, attach_child_at, cleanup_detached_child, detach_child_from_parent,
-    insert_child_with_reparenting, join_made_children, sync_or_settle_children,
+    join_made_children, sync_or_settle_children,
 };
 mod command;
 pub(crate) use command::{
@@ -27,10 +25,9 @@ pub(crate) use command::{
 };
 mod command_queue;
 pub(crate) use command_queue::{
-    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, CHILD_LIST_INLINE,
-    COMMAND_FLUSH_THRESHOLD, ChildList, CommandQueue, DisposalBatch, PassCommands,
-    SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
-    TeardownAnchorTarget, same_weak_applier_host,
+    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, COMMAND_FLUSH_THRESHOLD, ChildList,
+    CommandQueue, DisposalBatch, PassCommands, StagedRetainGuard, StagedRetainScope,
+    StagedRetainSubtree, TeardownAnchorTarget, same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};
@@ -193,10 +190,10 @@ pub use callbacks::{
 };
 pub use composer::{
     __branch_group_scope_advance, __branch_group_scope_deferred, BranchGroupGuard,
-    CapturedCompositionContext, ComposableGroup, Composer, ParameterChange, ScopedBranchGroupGuard,
-    ValueSlotHandle,
+    CapturedCompositionContext, ComposableGroup, ComposedScopes, Composer, ParameterChange,
+    ScopedBranchGroupGuard, ValueSlotHandle,
 };
-pub(crate) use composer::{ComposerCore, ParentAttachMode, ParentFrame};
+pub(crate) use composer::{ComposerCore, ParentAttachMode};
 #[cfg(any(test, feature = "leak-debug"))]
 pub use composition::CompositionPassDebugStats;
 pub use composition::{Composition, LayoutBudget, ROOT_RENDER_REPLAY_LIMIT};

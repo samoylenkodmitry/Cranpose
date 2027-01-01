@@ -4,6 +4,7 @@
 // when every element fits in [`Packed`], turning a thread-local table lookup
 // into a 32-byte copy from read-only data.
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::Alignment;
 
 use super::{
@@ -258,7 +259,7 @@ const fn clamp_fraction(fraction: f32) -> f32 {
 }
 
 const fn const_bound(value: f32) -> Option<f32> {
-    if value.is_finite() && value > 0.0 {
+    if is_finite_positive(value) {
         Some(value)
     } else {
         None

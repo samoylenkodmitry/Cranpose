@@ -101,10 +101,10 @@ impl SliceSide {
 // Lays the sides of `slices` out in `sides`. A slice shares the side before it
 // where it goes on from there.
 pub(crate) fn lay_sides(sides: &mut Vec<SliceSide>, slices: &[Trapezoid]) {
-    sides.clear();
+    let from = sides.len();
     sides.reserve(slices.len() + 1);
     for [near, far] in slices.iter().map(SliceSide::pair_of) {
-        match sides.last_mut() {
+        match sides[from..].last_mut() {
             Some(last) if last.meets(near) => *last = near,
             _ => sides.push(near),
         }
@@ -112,19 +112,51 @@ pub(crate) fn lay_sides(sides: &mut Vec<SliceSide>, slices: &[Trapezoid]) {
     }
 }
 
+// A side from which a slice goes on, until its word tells of an end or an opening.
+#[inline]
+pub(crate) fn side_at([x, top, bottom]: [f32; 3]) -> SliceSide {
+    SliceSide {
+        x,
+        top,
+        bottom,
+        word: 0,
+    }
+}
+
 // The box of the slices that `sides` bound.
 pub(crate) fn bounds_of(sides: &[SliceSide]) -> Rect {
-    let mut min = [f32::INFINITY; 2];
-    let mut max = [f32::NEG_INFINITY; 2];
-    for side in sides {
-        min = [at_most(min[0], side.x), at_most(min[1], side.top)];
-        max = [at_least(max[0], side.x), at_least(max[1], side.bottom)];
+    let mut bounds = SideBounds::EMPTY;
+    sides.iter().for_each(|side| bounds.include(side));
+    bounds.rect()
+}
+
+// The box of the sides included so far.
+pub(crate) struct SideBounds {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl SideBounds {
+    pub(crate) const EMPTY: Self = Self {
+        min: [f32::INFINITY; 2],
+        max: [f32::NEG_INFINITY; 2],
+    };
+
+    #[inline]
+    pub(crate) fn include(&mut self, side: &SliceSide) {
+        let Self { min, max } = self;
+        *min = [at_most(min[0], side.x), at_most(min[1], side.top)];
+        *max = [at_least(max[0], side.x), at_least(max[1], side.bottom)];
     }
-    Rect {
-        x: min[0],
-        y: min[1],
-        width: max[0] - min[0],
-        height: max[1] - min[1],
+
+    pub(crate) fn rect(self) -> Rect {
+        let Self { min, max } = self;
+        Rect {
+            x: min[0],
+            y: min[1],
+            width: max[0] - min[0],
+            height: max[1] - min[1],
+        }
     }
 }
 

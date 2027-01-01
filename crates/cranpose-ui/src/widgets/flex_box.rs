@@ -345,7 +345,7 @@ where
     let policy = FlexBoxMeasurePolicy {
         config,
         layout_direction: environment.direction,
-        density: environment.density.density(),
+        density: environment.density_px(),
     };
     compose_layout(modifier, &policy, environment, content)
 }

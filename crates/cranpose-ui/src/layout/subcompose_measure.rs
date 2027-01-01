@@ -246,7 +246,8 @@ impl LayoutBuilderState {
         if let Some(err) = measure_error.borrow_mut().take() {
             return Err(err);
         }
-        let mut measure = DirectMeasure::of_policy(result.size, result.alignment_lines, None);
+        let mut hold = crate::widgets::nodes::MeasuredHold::None;
+        let mut measure = DirectMeasure::of_policy(result.size, result.alignment_lines, &mut hold);
         measure.center_on(entry.inner, density);
         let (content_offset, moved_coordinators) = {
             let runtime_state = parts.runtime_state().borrow();
@@ -899,4 +900,25 @@ fn subcompose_placement(placement: &Placement, child: &MeasuredNode) -> ChildPla
         y: placement.y + child.offset.y,
     };
     ChildPlacement::new(position, placement.z_index)
+}
+
+type MeasureSubcomposeFn =
+    fn(&Rc<LayoutBuilderState>, NodeId, Constraints) -> Result<MeasuredNode, NodeError>;
+
+static MEASURE_SUBCOMPOSE: std::sync::OnceLock<MeasureSubcomposeFn> = std::sync::OnceLock::new();
+
+pub(crate) fn register() {
+    MEASURE_SUBCOMPOSE.get_or_init(|| LayoutBuilderState::measure_subcompose_node);
+}
+
+#[inline]
+pub(super) fn measure_if_registered(
+    state: &Rc<LayoutBuilderState>,
+    node_id: NodeId,
+    constraints: Constraints,
+) -> Result<MeasuredNode, NodeError> {
+    match MEASURE_SUBCOMPOSE.get() {
+        Some(measure) => measure(state, node_id, constraints),
+        None => Ok(MeasuredNode::default()),
+    }
 }

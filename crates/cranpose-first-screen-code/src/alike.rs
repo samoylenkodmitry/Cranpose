@@ -4,9 +4,12 @@
 //! stand in two halves first. Pairs of texts change their halves while that
 //! brings the same runs together. Each half is split the same way then. LLVM
 //! orders the functions of a phone's app by this method
-//! (`BalancedPartitioning.cpp`).
+//! (`BalancedPartitioning.cpp`). The blocks of the order then move beside the
+//! ones they share the most with.
 
 use std::{iter, mem, thread};
+
+use crate::neighbors::Shared;
 
 // How often the texts of a split change halves at most.
 const ROUNDS: usize = 60;
@@ -19,12 +22,17 @@ const SITS_OUT: usize = 10;
 // do. A few false meetings do no harm.
 const MOST_BITS: u32 = 24;
 
+// The bytes of a block at least. gzip looks back on four of them.
+const BLOCK: usize = 8 * 1024;
+
 // How many texts of each half hold a run.
 type Held = [u32; 2];
 
 /// The runs of bytes that texts share.
 pub(crate) struct Runs<'a> {
     calls: &'a [usize],
+    // How long each text is.
+    sizes: Vec<usize>,
     // The numbers of the runs that each text shares with others.
     of: Vec<Vec<u32>>,
     // How many numbers there are.
@@ -36,7 +44,8 @@ pub(crate) struct Runs<'a> {
 impl<'a> Runs<'a> {
     /// The runs of `texts`. `calls` tells how often each text is named.
     pub(crate) fn read(texts: &[&[u8]], calls: &'a [usize]) -> Self {
-        let bytes: usize = texts.iter().map(|text| text.len()).sum();
+        let sizes: Vec<usize> = texts.iter().map(|text| text.len()).collect();
+        let bytes: usize = sizes.iter().sum();
         let bits = (bytes * 2).next_power_of_two().ilog2().min(MOST_BITS);
         let mut of: Vec<Vec<u32>> = texts.iter().map(|text| hashes(text, bits)).collect();
         let mut texts_with = vec![0usize; 1 << bits];
@@ -64,6 +73,7 @@ impl<'a> Runs<'a> {
         }
         Self {
             calls,
+            sizes,
             of,
             count: count as usize,
             saved: (0..=texts.len())
@@ -81,7 +91,36 @@ impl<'a> Runs<'a> {
             order.sort_by_key(|&text| mixed(text, start as usize));
         }
         self.split(&mut order, &mut self.nowhere(), threads);
-        order
+        self.blocks_beside_alike_ones(&order)
+    }
+
+    fn blocks_beside_alike_ones(&self, order: &[usize]) -> Vec<usize> {
+        let mut size = 0;
+        let blocks: Vec<&[usize]> = order
+            .chunk_by(|&text, _| {
+                size += self.sizes[text];
+                let goes_on = size < BLOCK;
+                size *= usize::from(goes_on);
+                goes_on
+            })
+            .collect();
+        let runs_of = |block: &&[usize]| {
+            let mut runs: Vec<u32> = block
+                .iter()
+                .flat_map(|&text| &self.of[text])
+                .copied()
+                .collect();
+            runs.sort_unstable();
+            runs.dedup();
+            runs
+        };
+        let runs: Vec<Vec<u32>> = blocks.iter().map(runs_of).collect();
+        let places = Shared::read(&runs, self.count).order();
+        places
+            .into_iter()
+            .flat_map(|place| blocks[place])
+            .copied()
+            .collect()
     }
 
     fn nowhere(&self) -> Vec<Held> {

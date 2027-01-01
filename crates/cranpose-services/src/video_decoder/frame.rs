@@ -25,12 +25,12 @@ use super::pixel_buffer::Image;
     all(feature = "video-web", target_arch = "wasm32", target_os = "unknown")
 )))]
 use super::unavailable::Image;
+use super::{ChromaLocation, VideoColorInfo, VideoRotation};
 #[cfg(all(feature = "video-web", target_arch = "wasm32", target_os = "unknown"))]
 use super::{
     DecoderError,
     web_frame::{Image, WebVideoSource},
 };
-use super::{VideoColorInfo, VideoRotation};
 
 /// What the decoder reports about one decoded picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub struct VideoFrame {
     size: (u32, u32),
     crop: CropRect,
     color: VideoColorInfo,
+    chroma_location: ChromaLocation,
     rotation: VideoRotation,
     image: Image,
 }
@@ -86,6 +87,7 @@ impl VideoFrame {
         size: (u32, u32),
         crop: CropRect,
         color: VideoColorInfo,
+        chroma_location: ChromaLocation,
         rotation: VideoRotation,
         image: Image,
     ) -> Self {
@@ -94,6 +96,7 @@ impl VideoFrame {
             size,
             crop,
             color,
+            chroma_location,
             rotation,
             image,
         }
@@ -119,9 +122,23 @@ impl VideoFrame {
         self.color
     }
 
+    /// The sample position of subsampled chroma planes relative to the luma grid.
+    pub fn chroma_location(&self) -> ChromaLocation {
+        self.chroma_location
+    }
+
     /// The clockwise rotation to apply when displaying the picture.
     pub fn rotation(&self) -> VideoRotation {
         self.rotation
+    }
+
+    /// Returns this picture with its clockwise display rotation replaced by `rotation`.
+    ///
+    /// Useful for live streams (such as WebRTC with RTP Coordination of Video Orientation) whose
+    /// per-frame rotation is carried out-of-band rather than in a container header.
+    pub const fn with_rotation(mut self, rotation: VideoRotation) -> Self {
+        self.rotation = rotation;
+        self
     }
 
     /// The visible width and height of the picture after applying [`crop`](Self::crop) and
@@ -241,7 +258,15 @@ impl VideoFrame {
             width: size.0,
             height: size.1,
         });
-        Self::new(info, size, crop, color, rotation, image)
+        Self::new(
+            info,
+            size,
+            crop,
+            color,
+            ChromaLocation::default(),
+            rotation,
+            image,
+        )
     }
 
     /// The browser video source (`VideoFrame` or `HTMLVideoElement`) for zero-copy WebGPU/WebGL2

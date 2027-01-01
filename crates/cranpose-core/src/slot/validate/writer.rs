@@ -182,11 +182,6 @@ impl SlotWriteSessionState {
     }
 
     pub(crate) fn validate(&self, table: &SlotTable) -> Result<(), SlotInvariantError> {
-        if self.has_pending_payload_location_refreshes() {
-            return Err(SlotInvariantError::WriterPendingPayloadLocationRefreshes {
-                count: self.pending_payload_location_refresh_count(),
-            });
-        }
         let effective_owned = self.effective_groups_for_validation(table);
         let effective_groups = effective_owned.as_deref().unwrap_or(&table.groups);
         if crate::slot::slot_validation_diagnostics_enabled() {

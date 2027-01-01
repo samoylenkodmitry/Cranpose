@@ -5,14 +5,15 @@
 //! [`BiPlanarConverter`], which runs one render pass into Cranpose's [`ExternalFrames`] ring.
 
 use cranpose_services::{
-    ColorPrimaries, ColorRange, ColorTransfer, CropRect, VideoColorInfo, VideoRotation,
+    ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, CropRect, VideoColorInfo,
+    VideoRotation,
 };
 use cranpose_ui::ImageBitmap;
 
 use crate::{ExternalFrames, FrameWriter, GpuContext, video_transform::VideoSampleTransform};
 
-// Five vec4<f32> uniforms (80 bytes).
-const UNIFORM_SIZE: usize = 80;
+// Six vec4<f32> uniforms (96 bytes).
+const UNIFORM_SIZE: usize = 96;
 
 // Sample bit depth of a bi-planar YUV buffer (8-bit NV12 or 10-bit P010 in upper 10 bits of u16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,18 +22,34 @@ pub(crate) enum YuvBitDepth {
     Bit10,
 }
 
-// Pipeline specialization key: SDR BT.601/709 compiles out all HDR and gamut math.
+// Which chroma samples a picture has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChromaSampling {
+    // One for four luma samples (4:2:0), at a place among them.
+    Quarter(ChromaLocation),
+    // One for each luma sample (4:4:4).
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "ios")),
+        expect(dead_code, reason = "VideoToolbox alone outputs 4:4:4 pictures")
+    )]
+    Full,
+}
+
+// Pipeline specialization key: SDR BT.601/709 compiles out all HDR and gamut math, and 4:4:4 the
+// filtering of the chroma plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PipelineKey {
     transfer: ColorTransfer,
     gamut_2020: bool,
+    full_chroma: bool,
 }
 
 impl PipelineKey {
-    const fn of(color: VideoColorInfo) -> Self {
+    const fn of(color: VideoColorInfo, chroma: ChromaSampling) -> Self {
         Self {
             transfer: color.transfer,
             gamut_2020: matches!(color.primaries, ColorPrimaries::Bt2020),
+            full_chroma: matches!(chroma, ChromaSampling::Full),
         }
     }
 }
@@ -48,7 +65,7 @@ pub(crate) struct BiPlanarConverter {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
-    // Cached specialized pipeline for the active transfer/gamut pair.
+    // The pipeline of the last picture's key.
     pipeline: Option<(PipelineKey, wgpu::RenderPipeline)>,
 }
 
@@ -58,6 +75,7 @@ pub(crate) struct BiPlanarFrameMeta {
     pub(crate) buffer_size: (u32, u32),
     pub(crate) crop: CropRect,
     pub(crate) color: VideoColorInfo,
+    pub(crate) chroma: ChromaSampling,
     pub(crate) rotation: VideoRotation,
     pub(crate) bit_depth: YuvBitDepth,
 }
@@ -154,8 +172,14 @@ impl BiPlanarConverter {
         }
         let transform = VideoSampleTransform::new(meta.crop, meta.buffer_size, meta.rotation);
         let target = self.writer.begin()?;
-        let uniform = ConversionUniform::new(meta.color, meta.bit_depth, transform);
-        self.ensure_pipeline(PipelineKey::of(meta.color));
+        let uniform = ConversionUniform::new(
+            meta.color,
+            meta.chroma,
+            meta.buffer_size,
+            meta.bit_depth,
+            transform,
+        );
+        self.ensure_pipeline(PipelineKey::of(meta.color, meta.chroma));
         let device = &self.gpu.device;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video yuv to rgb"),
@@ -218,7 +242,12 @@ impl BiPlanarConverter {
                 ColorTransfer::Hlg => 2.0,
             };
             let gamut_id = if key.gamut_2020 { 1.0 } else { 0.0 };
-            let constants = [("TRANSFER", transfer_id), ("GAMUT_2020", gamut_id)];
+            let full_chroma = if key.full_chroma { 1.0 } else { 0.0 };
+            let constants = [
+                ("TRANSFER", transfer_id),
+                ("GAMUT_2020", gamut_id),
+                ("FULL_CHROMA", full_chroma),
+            ];
             let pipeline =
                 self.gpu
                     .device
@@ -257,10 +286,17 @@ struct ConversionUniform {
     origin_du: [f32; 4],
     dv_inv_target: [f32; 4],
     inside: [f32; 4],
+    chroma_shift: [f32; 4],
 }
 
 impl ConversionUniform {
-    fn new(color: VideoColorInfo, bit_depth: YuvBitDepth, transform: VideoSampleTransform) -> Self {
+    fn new(
+        color: VideoColorInfo,
+        chroma: ChromaSampling,
+        buffer_size: (u32, u32),
+        bit_depth: YuvBitDepth,
+        transform: VideoSampleTransform,
+    ) -> Self {
         let (kr, kb) = match color.primaries {
             ColorPrimaries::Bt601 => (0.299, 0.114),
             ColorPrimaries::Bt709 => (0.2126, 0.0722),
@@ -286,12 +322,23 @@ impl ConversionUniform {
                 65535.0 / 57344.0,
             ],
         };
+        let inv_bw = 1.0 / buffer_size.0.max(1) as f32;
+        let inv_bh = 1.0 / buffer_size.1.max(1) as f32;
+        // The sampler takes a chroma sample to lie amid its four luma samples.
+        let chroma_shift = match chroma {
+            ChromaSampling::Quarter(ChromaLocation::Left) => [0.5 * inv_bw, 0.0, 0.0, 0.0],
+            ChromaSampling::Quarter(ChromaLocation::TopLeft) => {
+                [0.5 * inv_bw, 0.5 * inv_bh, 0.0, 0.0]
+            }
+            ChromaSampling::Quarter(ChromaLocation::Center) | ChromaSampling::Full => [0.0; 4],
+        };
         Self {
             range,
             weights: [red, -kb * blue / kg, -kr * red / kg, blue],
             origin_du: transform.origin_du,
             dv_inv_target: transform.dv_inv_target,
             inside: transform.inside,
+            chroma_shift,
         }
     }
 
@@ -304,7 +351,8 @@ impl ConversionUniform {
             .chain(self.weights)
             .chain(self.origin_du)
             .chain(self.dv_inv_target)
-            .chain(self.inside);
+            .chain(self.inside)
+            .chain(self.chroma_shift);
         for (word, value) in words.iter_mut().zip(values) {
             *word = value.to_ne_bytes();
         }

@@ -122,7 +122,13 @@ const MISS_WINDOW: usize = 64;
 /// retrying, sent the feed unpaced for up to a minute at a time.
 const BUFFERED_MISSES_TO_RISE: usize = 8;
 
-/// How long the loop first stays a level up before trying the level below,
+/// How long two frames stay queued after a launch before one is tried. Each
+/// frame that one queued would have shown late starts this again. The second
+/// queued frame shows every frame a refresh later, and the gauntlet on a Mate
+/// 20 X has the time for one from the first second on.
+const LAUNCH_HOLD_NS: i64 = 2_000_000_000;
+
+/// How long the loop stays a level up after the level below missed a vsync,
 /// and the longest that grows to when the level below keeps failing soon.
 const FIRST_HOLD_NS: i64 = 4_000_000_000;
 const LONGEST_HOLD_NS: i64 = 64_000_000_000;
@@ -299,7 +305,7 @@ impl Default for FramePacer {
             margins: Vec::with_capacity(ROOM_WINDOW),
             below: Level::Shallow,
             stage: None,
-            holds_ns: [FIRST_HOLD_NS; 2],
+            holds_ns: [LAUNCH_HOLD_NS, FIRST_HOLD_NS],
             failed: [false; 2],
             idle_until_ns: None,
         }
@@ -319,7 +325,7 @@ impl FramePacer {
             },
             vsync_period_ns,
         );
-        self.record_shown(frame.shown_ns, queued, vsync_period_ns);
+        self.record_shown(frame.shown_ns, frame.margin_ns, queued, vsync_period_ns);
         self.record_spare(frame, queued, vsync_period_ns);
     }
 
@@ -367,10 +373,18 @@ impl FramePacer {
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns))
     }
 
-    /// Records what the display said about a frame: when it was shown, in
-    /// nanoseconds on the clock frames start on, how many frames the queue held
-    /// for it, and the display's refresh period.
-    fn record_shown(&mut self, shown_ns: i64, queued: Queued, vsync_period_ns: i64) {
+    // Records what the display said about a frame: when it was shown, in
+    // nanoseconds on the clock frames start on, how long it was ready before
+    // the compositor took it, how many frames the queue held for it, and the
+    // display's refresh period. A frame that was ready for the refresh before
+    // too did not miss it: the display showed nothing, whatever the queue held.
+    fn record_shown(
+        &mut self,
+        shown_ns: i64,
+        margin_ns: i64,
+        queued: Queued,
+        vsync_period_ns: i64,
+    ) {
         let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
         self.last_shown_ns = Some(shown_ns);
         let rested = gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS);
@@ -385,11 +399,12 @@ impl FramePacer {
         if self.misses.len() == MISS_WINDOW {
             self.misses.remove(0);
         }
-        let missed = gap.is_some_and(|gap| {
-            (stage.counts_long_gaps() && gap <= 0)
-                || (gap * 2 > vsync_period_ns * 3
-                    && (stage.counts_long_gaps() || gap <= vsync_period_ns * 3))
-        });
+        let missed = margin_ns < vsync_period_ns
+            && gap.is_some_and(|gap| {
+                (stage.counts_long_gaps() && gap <= 0)
+                    || (gap * 2 > vsync_period_ns * 3
+                        && (stage.counts_long_gaps() || gap <= vsync_period_ns * 3))
+            });
         self.misses.push(missed);
         if missed && !rested {
             if stage.launching() {
@@ -440,7 +455,7 @@ impl FramePacer {
             Level::Buffered => {
                 let waited = i64::from(queued.most.saturating_sub(1)).max(i64::from(held_two));
                 let most_ns = frame.most_spare_ns(vsync_period_ns);
-                let spare_ns = self.queue.most_spare_ns(most_ns);
+                let spare_ns = self.queue.most_spare_ns(most_ns, vsync_period_ns);
                 let at_one_ns = spare_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < 0 {
@@ -492,11 +507,11 @@ impl FramePacer {
             Level::Shallow | Level::Early | Level::Buffered => &mut self.holds_ns[0],
             Level::Unpaced => &mut self.holds_ns[1],
         };
-        if now_ns - stage.since_ns >= STABLE_LEVEL_NS {
-            *hold = FIRST_HOLD_NS;
-        } else if retried_soon {
-            *hold = (*hold * 4).min(LONGEST_HOLD_NS);
-        }
+        *hold = if retried_soon {
+            (*hold * 4).min(LONGEST_HOLD_NS)
+        } else {
+            FIRST_HOLD_NS
+        };
         let until_ns = now_ns + *hold;
         self.enter(above, now_ns, Some(until_ns));
     }

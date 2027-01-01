@@ -1,14 +1,14 @@
 //! A laid-out text's glyphs for a renderer that draws solid glyphs from an
 //! atlas of their masks.
 
-use cranpose_text::{FontHinting, GlyphId, Typeface};
+use cranpose_text::{FontHinting, GlyphId, PlainRunGlyphs, Typeface};
 use cranpose_ui::{Color, text::TextMotion};
 
 use crate::{
     glyph_mask::GlyphMaskKey,
     text_glyphs::{
-        DrawGlyphs, SolidPaint, SpanPaints, place_glyphs, place_single_paint_glyphs,
-        visit_span_styles,
+        DrawGlyphs, SolidPaint, SpanPaints, draw_plain_run_default, place_glyphs,
+        place_single_paint_glyphs, visit_span_styles,
     },
     text_raster::TextRasterRequest,
 };
@@ -26,6 +26,23 @@ pub trait DrawAtlasGlyphs {
     /// Draws `glyph` of `typeface` with its origin at `at`, whole device
     /// pixels from the text's top left corner. The glyph may cover no pixel.
     fn draw(&mut self, style: &Self::Style, typeface: &Typeface, glyph: GlyphId, at: (i32, i32));
+
+    /// Draws plain horizontal `glyphs` of `typeface` whose baseline sits at `y`
+    /// whole device pixels from the text's top left corner, scaled by `scale`.
+    /// Returns `true` if drawn, or `false` to fall back to per-glyph drawing.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &Self::Style,
+        typeface: &Typeface,
+        glyphs: PlainRunGlyphs<'_>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        draw_plain_run_default(glyphs, scale, y, |glyph, at| {
+            self.draw(style, typeface, glyph, at);
+        })
+    }
 }
 
 struct SolidText<'d, D>(&'d mut D);
@@ -50,16 +67,87 @@ impl<'a, D: DrawAtlasGlyphs> DrawGlyphs<'a> for SolidText<'_, D> {
     fn draw(&mut self, style: &D::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32)) {
         self.0.draw(style, typeface, glyph, at);
     }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &D::Style,
+        typeface: &'a Typeface,
+        glyphs: PlainRunGlyphs<'a>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        self.0.draw_plain_run(style, typeface, glyphs, scale, y)
+    }
+}
+
+#[inline]
+fn place_plain_solid_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    lines: std::ops::Range<usize>,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
+        return false;
+    };
+    if paint.color.3 <= 0.0 {
+        return true;
+    }
+    place_single_paint_glyphs(request.layout, &paint, request.scale, lines, SolidText(to));
+    true
+}
+
+/// Gives `to` each glyph of plain (unspanned) `request`, its mask hinted as
+/// `hinting` says. Returns `false`, giving it none, for a spanned text or one
+/// that cannot draw from an atlas: in motion, with a gradient, a shadow or a
+/// stroke, or in a color font whose colors the build draws.
+#[inline]
+#[must_use]
+pub fn draw_plain_solid_text(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    if request.is_degenerate() {
+        return true;
+    }
+    if !request.text.is_plain()
+        || request.motion() != TextMotion::Static
+        || (cfg!(feature = "color-glyphs")
+            && request.layout.typefaces().iter().any(Typeface::is_color))
+    {
+        return false;
+    }
+    place_plain_solid_text(request, hinting, 0..request.layout.line_count(), to)
 }
 
 /// Gives `to` each glyph of `request`, its mask hinted as `hinting` says.
 /// Returns false, giving it none, for a text that cannot draw from an atlas:
 /// one in motion, with a gradient, a shadow or a stroke, or in a color font
 /// whose colors the build draws.
+#[inline]
 #[must_use]
 pub fn draw_solid_text(
     request: TextRasterRequest<'_>,
     hinting: FontHinting,
+    to: &mut impl DrawAtlasGlyphs,
+) -> bool {
+    draw_solid_text_lines(request, hinting, 0..request.layout.line_count(), to)
+}
+
+/// Gives `to` each glyph of `lines` from `request`, its mask hinted as
+/// `hinting` says. Returns `false`, giving it none, for a partial line range
+/// of a spanned text or a text that cannot draw from an atlas: one in motion,
+/// with a gradient, a shadow or a stroke, or in a color font whose colors the
+/// build draws.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn draw_solid_text_lines(
+    request: TextRasterRequest<'_>,
+    hinting: FontHinting,
+    lines: std::ops::Range<usize>,
     to: &mut impl DrawAtlasGlyphs,
 ) -> bool {
     if request.is_degenerate() {
@@ -71,12 +159,14 @@ pub fn draw_solid_text(
     {
         return false;
     }
+    let line_count = request.layout.line_count();
+    let end = lines.end.min(line_count);
+    let start = lines.start.min(end);
     if request.text.is_plain() {
-        let Some(paint) = SolidPaint::of(&request.style.span_style, &request, hinting) else {
-            return false;
-        };
-        place_single_paint_glyphs(request.layout, &paint, request.scale, SolidText(to));
-        return true;
+        return place_plain_solid_text(request, hinting, start..end, to);
+    }
+    if start != 0 || end != line_count {
+        return false;
     }
     draw_solid_spanned_text(request, hinting, to)
 }
@@ -123,8 +213,9 @@ fn draw_solid_spanned_text(
             None => solid = false,
         },
     );
-    if solid {
-        place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
+    if !solid {
+        return false;
     }
-    solid
+    place_glyphs(request.layout, &paints, request.scale, ColdSolidText(to));
+    true
 }

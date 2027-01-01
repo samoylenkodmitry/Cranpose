@@ -28,6 +28,7 @@ type IconPaths = Vec<(&'static str, Option<Rc<VectorPath>>)>;
 
 pub(crate) struct ThreadCells {
     pub(crate) current_draw_node: Cell<Option<NodeId>>,
+    pub(crate) has_selection_registrar: Cell<bool>,
     pub(crate) retrying_invalidated_layout: Cell<Option<NodeId>>,
     pub(crate) next_app_context_id: Cell<NonZeroU16>,
     pub(crate) keyboard_focus_visible: Cell<bool>,
@@ -49,14 +50,15 @@ pub(crate) struct ThreadCells {
     /// ([`crate::set_idle_prefetch_passes`]).
     pub(crate) idle_prefetch_passes: Cell<bool>,
     pub(crate) active_app_context_id: Cell<u16>,
+    pub(crate) active_density_id: Cell<u16>,
     pub(crate) active_density_bits: Cell<u32>,
     pub(crate) active_font_scale_curve: Cell<crate::font_scale::FontScaleCurve>,
     pub(crate) active_text_stamp: Cell<u32>,
     pub(crate) last_text_stamp: Cell<u32>,
     pub(crate) active_host_scale_epoch: Cell<u64>,
+    pub(crate) active_default_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
     pub(crate) cached_layout_env_stack_id: Cell<u64>,
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
-    pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
 }
 
@@ -66,12 +68,15 @@ impl ThreadCells {
     const fn new() -> Self {
         Self {
             current_draw_node: Cell::new(None),
+            has_selection_registrar: Cell::new(false),
             retrying_invalidated_layout: Cell::new(None),
             next_app_context_id: Cell::new(NonZeroU16::MIN),
             keyboard_focus_visible: Cell::new(false),
             clean_slot_skips: Cell::new(0),
             retained_measures: Cell::new(0),
-            last_modifier_revision: Cell::new(0),
+            // Reserve revision `1` (`NonZeroU32::MIN`) for freshly filled chains
+            // so `next_revision()` starts at `2` and never collides with it.
+            last_modifier_revision: Cell::new(1),
             modal_counting_contexts: Cell::new(0),
             z_index_nodes: Cell::new(0),
             z_order_reasons: Cell::new(0),
@@ -79,14 +84,17 @@ impl ThreadCells {
             last_unhandled_key_handler_id: Cell::new(0),
             idle_prefetch_passes: Cell::new(false),
             active_app_context_id: Cell::new(0),
+            active_density_id: Cell::new(crate::density::DEFAULT_DENSITY_ID),
             active_density_bits: Cell::new(1.0_f32.to_bits()),
             active_font_scale_curve: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
             active_text_stamp: Cell::new(0),
             last_text_stamp: Cell::new(0),
             active_host_scale_epoch: Cell::new(1),
+            active_default_layout_env: Cell::new(
+                crate::widgets::layout::LayoutEnvironment::DEFAULT,
+            ),
             cached_layout_env_stack_id: Cell::new(u64::MAX),
             cached_layout_env_static_epoch: Cell::new(0),
-            cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
         }
     }
@@ -98,9 +106,12 @@ pub(crate) struct UiThreadState {
     /// target; `None` outside a move.
     pub(crate) left_in_focus_move:
         RefCell<Option<Vec<Rc<crate::focus_within::FocusWithinObserver>>>>,
-    pub(crate) app_context_stack: RefCell<Vec<Weak<AppContext>>>,
+    pub(crate) app_context_stack: RefCell<Vec<Rc<AppContext>>>,
     pub(crate) app_contexts: RefCell<FixedHashMap<AppContextId, Weak<AppContext>>>,
     pub(crate) active_selection: RefCell<Weak<RegistrarInner>>,
+    // The press that runs belongs to the selected text, a handle or the menu.
+    pub(crate) selection_kept_press: Cell<bool>,
+    pub(crate) hold_selection: Cell<Option<crate::selection_press::HoldSelection>>,
     pub(crate) recent_text_styles: RefCell<RecentTextStyles>,
     #[cfg(feature = "localization")]
     pub(crate) localized_text_styles: RefCell<crate::localization::LocalizedTextStyles>,
@@ -113,6 +124,12 @@ pub(crate) struct UiThreadState {
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
     pub(crate) spare_modifier_slices: Cell<Option<Rc<ModifierNodeSlices>>>,
     pub(crate) recent_policies: RecentPolicies,
+    // Indexed slab with free list for sparse `ColdMeasurement` payloads.
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) cold_measurements: RefCell<crate::widgets::nodes::ColdMeasurements>,
+    // Chunked slab for plain `TextModifierNode` entries in single-node chains.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) text_node_slab: RefCell<crate::text_modifier_node::TextNodeSlab>,
     // The parts every layout node shell of the thread shares.
     pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
     // Interned non-default layout-node densities (`0` is `Density::default()`,
@@ -145,6 +162,8 @@ impl UiThreadState {
             app_context_stack: RefCell::new(Vec::new()),
             app_contexts: RefCell::new(fixed_hash_map()),
             active_selection: RefCell::new(Weak::new()),
+            selection_kept_press: Cell::new(false),
+            hold_selection: Cell::new(None),
             recent_text_styles: RefCell::new(RecentTextStyles::new()),
             #[cfg(feature = "localization")]
             localized_text_styles: RefCell::new(crate::localization::LocalizedTextStyles::new()),
@@ -156,6 +175,10 @@ impl UiThreadState {
             empty_slices: OnceCell::new(),
             spare_modifier_slices: Cell::new(None),
             recent_policies: RecentPolicies::new(),
+            #[cfg(target_pointer_width = "64")]
+            cold_measurements: RefCell::new(crate::widgets::nodes::ColdMeasurements::new()),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            text_node_slab: RefCell::new(crate::text_modifier_node::TextNodeSlab::new()),
             shell_parts: OnceCell::new(),
             node_densities_fast: [Cell::new(None), Cell::new(None)],
             node_densities_extra: RefCell::new(Vec::new()),
@@ -187,6 +210,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {
     cranpose_core::with_or_fresh(&STATE, UiThreadState::new, f)
 }
 
+#[inline]
 pub(crate) fn try_with<R>(f: impl FnOnce(&UiThreadState) -> R) -> Option<R> {
     STATE.try_with(f).ok()
 }

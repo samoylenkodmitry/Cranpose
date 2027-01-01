@@ -207,3 +207,28 @@ fn metal_coalesces_adjacent_render_passes_into_one_command_buffer() {
         "six adjacent Metal render passes should reuse one command buffer, created {created}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_draws_a_window_frame_in_one_command_buffer_and_presents_it_in_another() {
+    use crate::metal_kept_surface::{
+        MetalSurfaceFixture, acquire_ready, command_buffer_counter::QueueCounter,
+    };
+
+    let window = MetalSurfaceFixture::new();
+    let frame = acquire_ready(&window.surface);
+    let view = frame.texture.create_view(&Default::default());
+    let mut encoder = window.device.create_command_encoder(&Default::default());
+    let counter = QueueCounter::attach(&window.queue);
+    encode_clear_pass(
+        &mut encoder,
+        &view,
+        wgpu::LoadOp::Clear(wgpu::Color::GREEN),
+        wgpu::StoreOp::Store,
+        None,
+    );
+    window.queue.submit([encoder.finish()]);
+    assert_eq!(counter.count(), 1, "the frame");
+    window.queue.present(frame);
+    assert_eq!(counter.count(), 2, "the frame and its present");
+}

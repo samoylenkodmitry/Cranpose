@@ -670,7 +670,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             ShaderPlacement::Projected { dest } => dest,
         };
-        let mask = placeholder_mask(placeholder, layer, place.scale).or(place.rounded_mask);
+        let mask = placeholder_mask(shader.placeholder_outline(), layer, place.scale)
+            .or(place.rounded_mask);
         Some(self.placeholder_fill(
             placeholder.color,
             place.z,

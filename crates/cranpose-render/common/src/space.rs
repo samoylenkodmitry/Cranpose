@@ -258,15 +258,14 @@ impl<'a> Walker<'a> for SpaceTree<'a> {
 
     fn surface(&mut self, layer: LayerOnMeshes<'a, '_>, cell: usize) -> usize {
         let index = self.surfaces.len();
-        for (mesh, surface) in layer.surfaces.iter().enumerate() {
-            self.surfaces.push(Placed {
-                layer: layer.layer,
-                surface: surface.placed_by(layer.frame),
-                mesh,
-                cell,
-                content: layer.content,
-            });
-        }
+        let surfaces = layer.surfaces.iter().enumerate();
+        self.surfaces.extend(surfaces.map(|(mesh, surface)| Placed {
+            layer: layer.layer,
+            surface: surface.placed_by(layer.frame),
+            mesh,
+            cell,
+            content: layer.content,
+        }));
         index
     }
 }
@@ -278,7 +277,8 @@ impl<'a> SpaceTree<'a> {
         let scene = scene_of(scene_layer)?;
         let mut tree = Self {
             cells: Vec::new(),
-            surfaces: Vec::new(),
+            // One for each layer in 3D but the scene's own.
+            surfaces: Vec::with_capacity(scene_layer.store().space_layers() - 1),
         };
         let index = tree.open(scene_layer, scene, None)?;
         walk(&mut tree, scene_layer, &Mat4::IDENTITY, (index, None));
@@ -473,7 +473,7 @@ impl<'a> EyeView<'a> {
                 light: tree.cells[cell].scene.light,
                 door: None,
             }],
-            surfaces: Vec::new(),
+            surfaces: Vec::with_capacity(tree.surfaces.len()),
         };
         view.look_through(tree, (0, None), Rect::from_size(size));
         let mut seen_of = vec![None; tree.cells.len()];

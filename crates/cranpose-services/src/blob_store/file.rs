@@ -5,6 +5,8 @@ use std::{
     sync::OnceLock,
 };
 
+use tempfile::NamedTempFile;
+
 use super::{BlobStore, BlobStoreError, validate_segment};
 use crate::host::application_directories;
 
@@ -62,6 +64,22 @@ impl FileBlobStore {
         validate_segment(key)?;
         Ok(self.namespace_dir(namespace)?.join(key))
     }
+
+    // The folder of the namespace, and a file in it that holds `data` and takes
+    // the name of the blob with a rename.
+    fn temp_blob(
+        &self,
+        namespace: &str,
+        key: &str,
+        data: &[u8],
+    ) -> Result<(PathBuf, NamedTempFile), BlobStoreError> {
+        let dir = self.namespace_dir(namespace)?;
+        validate_segment(key)?;
+        fs::create_dir_all(&dir)?;
+        let mut temp = NamedTempFile::new_in(&dir)?;
+        temp.write_all(data)?;
+        Ok((dir, temp))
+    }
 }
 
 impl BlobStore for FileBlobStore {
@@ -74,16 +92,28 @@ impl BlobStore for FileBlobStore {
         }
     }
 
+    fn stored_bytes(&self, namespace: &str, key: &str) -> Result<Option<u64>, BlobStoreError> {
+        let path = self.blob_path(namespace, key)?;
+        // Match list_keys, which includes only regular files.
+        match fs::symlink_metadata(path) {
+            Ok(data) => Ok(data.is_file().then_some(data.len())),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     fn write(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError> {
-        let dir = self.namespace_dir(namespace)?;
-        validate_segment(key)?;
-        fs::create_dir_all(&dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-        temp.write_all(data)?;
+        let (dir, temp) = self.temp_blob(namespace, key, data)?;
         temp.as_file().sync_all()?;
         temp.persist(dir.join(key)).map_err(|err| err.error)?;
         #[cfg(unix)]
         fs::File::open(&dir)?.sync_all()?;
+        Ok(())
+    }
+
+    fn write_cached(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError> {
+        let (dir, temp) = self.temp_blob(namespace, key, data)?;
+        temp.persist(dir.join(key)).map_err(|err| err.error)?;
         Ok(())
     }
 

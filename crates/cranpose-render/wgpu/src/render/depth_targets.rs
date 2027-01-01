@@ -26,7 +26,7 @@ pub(crate) struct DepthTargets {
     // For passes that lay opaque interiors down first, dropped once no
     // frame has used them for `crate::idle_pool::IDLE_FRAMES`.
     interior: IdlePool<((u32, u32), Owned<wgpu::TextureView>)>,
-    // The depth and stencil targets scenes' passes drew against.
+    // The depth and stencil targets scenes' passes drew against, dropped alike.
     scene: IdlePool<((u32, u32), Owned<wgpu::TextureView>)>,
     // The depth and stencil a host gave for the frame that draws now, whose scenes draw against it
     // and leave their depth in it.
@@ -185,6 +185,7 @@ impl DepthTargets {
 
     pub(crate) fn end_frame(&mut self) {
         self.interior.end_frame();
+        self.scene.end_frame();
         self.placeholders.end_frame();
     }
 

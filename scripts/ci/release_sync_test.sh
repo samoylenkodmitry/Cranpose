@@ -10,6 +10,9 @@ set -euo pipefail
 while IFS= read -r var; do
     unset "$var"
 done < <(git rev-parse --local-env-vars)
+# Nor may the host's own git configuration reach them: with `core.fsmonitor` on,
+# `git add` on a busy machine can miss a file that changed a moment before.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SYNC="$ROOT/scripts/ci/release_sync.sh"

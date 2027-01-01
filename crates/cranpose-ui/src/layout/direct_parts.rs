@@ -45,6 +45,7 @@ impl LayoutBuilderState {
     pub(super) fn sync_dirty_node(
         &self,
         applier: &MemoryApplier,
+        node_id: NodeId,
         node: &LayoutNode,
         dropped_parent_data: &mut DeferredParentDataDrop,
     ) {
@@ -58,9 +59,11 @@ impl LayoutBuilderState {
             }
         }
         if cache.children_dirty() {
+            let parent_id = node.node_id().unwrap_or(node_id);
             sync_layout_children_into(
                 applier,
                 node,
+                parent_id,
                 parts,
                 &mut runtime_state,
                 dropped_parent_data,
@@ -106,17 +109,26 @@ impl LayoutBuilderState {
         query: CacheQuery,
     ) -> Option<MeasuredNode> {
         let cache = parts.cache();
+        let stale_epoch = cache.is_epoch_stale(self.cache_floor);
         if query.reuses() && !cache.has_any_dirt() {
-            cache.activate(self.cache_epoch);
-            if parts.reuse_measurement(constraints)
+            if stale_epoch {
+                cache.activate(self.cache_epoch);
+            } else if parts.reuse_measurement(constraints)
                 && let Some(cached) = parts.held_measurement()
             {
                 return Some(cached);
+            } else {
+                cache.set_epoch(self.cache_epoch);
             }
             cache.clear_measurement();
             return None;
         }
-        cache.prepare_measure(self.cache_epoch);
+        let intrinsics = if !stale_epoch && !cache.has_any_dirt() {
+            crate::widgets::nodes::IntrinsicCache::Keep
+        } else {
+            crate::widgets::nodes::IntrinsicCache::Drop
+        };
+        cache.prepare_measure(self.cache_epoch, intrinsics);
         None
     }
 
@@ -124,6 +136,7 @@ impl LayoutBuilderState {
     pub(super) fn visit_layout_node(
         &self,
         applier: &MemoryApplier,
+        node_id: NodeId,
         node: &LayoutNode,
         constraints: Constraints,
         query: CacheQuery,
@@ -140,7 +153,7 @@ impl LayoutBuilderState {
             PartsVisit::Keep(kept) => LayoutNodeVisit::Keep(kept),
             PartsVisit::Measure => {
                 if !parts.cache().is_direct_ready() {
-                    self.sync_dirty_node(applier, node, dropped_parent_data);
+                    self.sync_dirty_node(applier, node_id, node, dropped_parent_data);
                 }
                 LayoutNodeVisit::Measure(Rc::clone(parts))
             }
@@ -171,7 +184,7 @@ impl LayoutBuilderState {
                 }
             }
         }
-        self.measure_changed_layout_parts(node_id, parts, constraints)
+        self.measure_changed_layout_parts_node(node_id, parts, constraints)
     }
 
     pub(super) fn read_child_parent_data(

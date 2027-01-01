@@ -4,6 +4,8 @@ use super::{
     FLAG_CHANGED, FLAG_OVERFLOW_MASK, RareTextOptions, TextModifierNode, encode_source_bits,
     pack_text_state,
 };
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use super::{TextLayoutCache, packed_state::pack_text_state_with_density_id};
 use crate::{
     density::Density,
     render_state::AppContext,
@@ -19,6 +21,28 @@ use crate::{
     reason = "text node update methods live in their own module"
 )]
 impl TextModifierNode {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(super) fn init_in_empty_slot(
+        &mut self,
+        text: AnnotatedString,
+        style: SharedTextStyle,
+        options: TextLayoutOptions,
+        density_id: u16,
+    ) {
+        let packed = pack_text_state_with_density_id(text, options, density_id);
+        let initial_flags = encode_source_bits(CacheAdmission::First, packed.overflow_kind);
+        self.text = packed.content;
+        self.style = style;
+        if let Some(rare) = packed.rare {
+            self.cache.set(TextLayoutCache::from_rare(Some(rare)));
+        }
+        self.density_and_flags
+            .set(u16::from_le_bytes([initial_flags, packed.density_id]));
+        self.max_lines = packed.max_lines;
+        self.min_lines_and_wrap = packed.min_lines_and_wrap;
+    }
+
     // Lays the text out from `text`, `style` and normalized `options` from
     // now on, dropping the layouts prepared from the old ones. The node
     // takes the element's style even when it equals the current one, so

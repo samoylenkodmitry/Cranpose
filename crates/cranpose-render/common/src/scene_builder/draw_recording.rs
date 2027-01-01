@@ -596,7 +596,7 @@ pub(super) fn background_shape_item(
 ) -> Item {
     match own.take(store, |_, item| item.kind() == ItemKind::Shape) {
         Some((record, item)) => update_reused_background_shape(store, record, item, shape, color),
-        None => add_background_shape_with_coverage(store, shape, color).0,
+        None => store.add_background_shapes(shape, color).0,
     }
 }
 
@@ -609,7 +609,7 @@ pub(super) fn background_shape_item_with_coverage(
     color: Color,
 ) -> (Item, Option<Rect>) {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
-        return add_background_shape_with_coverage(store, shape, color);
+        return store.add_background_shapes(shape, color);
     };
     let item = update_reused_background_shape(store, record, item, shape, color);
     #[cfg(feature = "window-damage")]
@@ -714,17 +714,6 @@ fn opens_group(recording: &CommandRecording, segments: &Range<u32>) -> bool {
         && recording
             .segments_in(segments)
             .any(|segment| segment.lane == RecordLane::GroupStart)
-}
-
-// The item of a background's shapes, recorded into the store's chunks
-// unless the item the node drew them in before gives them back.
-#[inline(never)]
-pub(super) fn add_background_shape_with_coverage(
-    store: &mut SceneStore,
-    shape: (Rect, Option<CornerRadii>),
-    color: Color,
-) -> (Item, Option<Rect>) {
-    store.add_background_shapes(shape.0, shape.1, color)
 }
 
 // Records `command`, the command `id`, anew into storage its kept

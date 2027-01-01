@@ -384,33 +384,37 @@ impl StableIndex {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn insert_fresh(&mut self, id: NodeId, slot: DenseSlot) {
         debug_assert!(slot.is_live(), "insert_fresh requires a live DenseSlot");
-        if let Some(rel) = id.0.checked_sub(self.low_base) {
-            if rel == self.low.len() && rel < self.low.capacity() && id.0 < self.low_cap_limit {
-                self.low.push(Entry { slot, meta: 0 });
-                self.low_occupied += 1;
-                self.live += 1;
-                return;
-            }
-            if rel < self.low.len() {
-                let entry = &mut self.low[rel];
-                let was_vacant = entry.is_vacant();
-                let had_live = entry.slot.is_live();
-                *entry = Entry { slot, meta: 0 };
-                if was_vacant {
-                    self.low_occupied += 1;
-                }
-                if !had_live {
-                    self.live += 1;
-                }
-                return;
-            }
+        let len = self.low.len();
+        if id.0 == self.low_base.wrapping_add(len)
+            && len < self.low.capacity()
+            && id.0 < self.low_cap_limit
+        {
+            self.low.push(Entry { slot, meta: 0 });
+            self.low_occupied += 1;
+            self.live += 1;
+            return;
         }
-        self.insert_fresh_grow(id, slot);
+        self.insert_fresh_slow(id, slot);
     }
 
     #[cold]
     #[inline(never)]
-    fn insert_fresh_grow(&mut self, id: NodeId, slot: DenseSlot) {
+    fn insert_fresh_slow(&mut self, id: NodeId, slot: DenseSlot) {
+        if let Some(rel) = id.0.checked_sub(self.low_base)
+            && rel < self.low.len()
+        {
+            let entry = &mut self.low[rel];
+            let was_vacant = entry.is_vacant();
+            let had_live = entry.slot.is_live();
+            *entry = Entry { slot, meta: 0 };
+            if was_vacant {
+                self.low_occupied += 1;
+            }
+            if !had_live {
+                self.live += 1;
+            }
+            return;
+        }
         self.update(id, |entry| {
             entry.slot = slot;
             entry.meta = 0;

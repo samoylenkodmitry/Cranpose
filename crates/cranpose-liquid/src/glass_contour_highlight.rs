@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+
 /// Reflection of opposing lights across a narrow band around the surface contour.
 /// The reflected environment is brightest along the light axis and darkest between the lights.
 /// Nonfinite fields or nonpositive height or spread disable this treatment.
@@ -18,6 +20,19 @@ pub struct GlassContourHighlight {
 }
 
 impl GlassContourHighlight {
+    // A dark line around a menu and a sheet of iOS 27, faint at the top and the bottom, where the
+    // light inside the edge lies.
+    pub(crate) fn outline(amount: f32, color_bias: f32) -> Self {
+        Self {
+            height_dp: 1.42 / 3.0,
+            offset_dp: -1.42 / 3.0,
+            amount,
+            color_bias,
+            angle_radians: FRAC_PI_2,
+            spread_radians: FRAC_PI_2,
+        }
+    }
+
     pub(crate) fn uniforms(self) -> Option<[f32; 6]> {
         let values = [
             self.height_dp,

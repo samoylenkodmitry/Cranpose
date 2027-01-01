@@ -205,9 +205,10 @@ impl App {
     ) -> ControlFlow<()> {
         self.settle_primary_frames();
         let viewport_override = headless_requested_viewport(&self.settings);
-        let (Some(app), Some(window), Some(surface), Some(config)) = (
+        let (Some(app), Some(window), Some(platform), Some(surface), Some(config)) = (
             self.app.as_mut(),
             self.window.as_ref(),
+            self.platform.as_ref(),
             self.surface.as_mut(),
             self.surface_config.as_mut(),
         ) else {
@@ -227,6 +228,7 @@ impl App {
         }
         let mut primary = PrimarySurface {
             window,
+            scale_factor: platform.scale_factor(),
             surface,
             config,
             viewport_override,

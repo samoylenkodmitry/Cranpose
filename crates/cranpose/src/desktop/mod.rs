@@ -5,6 +5,8 @@
 pub(crate) mod accessibility;
 pub(crate) mod accessibility_options;
 pub(crate) mod apple_pool;
+#[cfg(target_os = "linux")]
+mod atspi;
 pub(crate) mod bundled_assets;
 #[cfg(feature = "screen-capture-desktop")]
 pub(crate) mod capture_files;
@@ -14,7 +16,9 @@ mod display_mode;
 pub(crate) mod drag_and_drop;
 pub(crate) mod event_loop;
 mod event_loop_builder;
+pub(crate) mod external_browsers;
 mod frame_wake;
+pub(crate) mod home_shortcut;
 pub(crate) mod host_surface;
 pub(crate) mod incoming;
 pub(crate) mod input;
@@ -22,6 +26,8 @@ pub(crate) mod integration;
 pub(crate) mod lifecycle;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
+#[cfg(target_os = "macos")]
+mod macos_badge;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_clipboard;
 #[cfg(target_os = "macos")]
@@ -36,6 +42,7 @@ pub(crate) mod macos_power;
 mod macos_presence;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_window;
+pub(crate) mod media_route;
 #[cfg(all(
     feature = "desktop-menus",
     any(
@@ -47,7 +54,11 @@ pub(crate) mod macos_window;
 pub(crate) mod menus;
 mod native_window_show;
 mod platform_services;
+#[cfg(feature = "video")]
+mod player_display;
 pub(crate) mod power;
+mod requested_size;
+pub(crate) mod screen_privacy;
 mod screens;
 mod text_input;
 #[cfg(all(
@@ -64,6 +75,10 @@ pub(crate) mod windows_menu;
 pub(crate) mod windows_network;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
 mod windows_screen_capture;
+#[cfg(all(feature = "speech", target_os = "windows"))]
+mod windows_speech;
+#[cfg(all(target_os = "linux", feature = "desktop-x11"))]
+mod x11_compose_table;
 mod x11_window_client;
 
 pub use event_loop::*;

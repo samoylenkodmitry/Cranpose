@@ -19,15 +19,52 @@ impl PackedNodeId {
     pub const NONE: Self = Self(NONE);
 
     /// `id` in four bytes.
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the assert bounds id.0 below u32::MAX"
+    )]
     pub const fn new(id: Option<NodeId>) -> Self {
         match id {
             Some(id) => {
                 assert!(id.0 < NONE as usize, "node id exceeds 32-bit packed range");
-                let bytes = id.0.to_le_bytes();
-                Self(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                Self(id.0 as u32)
             }
             None => Self(NONE),
         }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the branch bounds id.0 below u32::MAX"
+    )]
+    pub(crate) fn from_live(id: Option<NodeId>) -> Self {
+        match id {
+            Some(id) if id.0 < NONE as usize => Self(id.0 as u32),
+            Some(_) => panic_packed_node_id_overflow(),
+            None => Self(NONE),
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the branch bounds id.0 below u32::MAX"
+    )]
+    pub(crate) fn from_live_some(id: NodeId) -> Self {
+        if id.0 < NONE as usize {
+            Self(id.0 as u32)
+        } else {
+            panic_packed_node_id_overflow()
+        }
+    }
+
+    // Packs a live id already proven strictly below `u32::MAX`.
+    #[inline]
+    pub(crate) const fn from_bounded_u32(raw: u32) -> Self {
+        debug_assert!(raw < NONE, "bounded packed node id must be below u32::MAX");
+        Self(raw)
     }
 
     /// The id, `None` for no node.
@@ -60,4 +97,10 @@ impl std::fmt::Debug for PackedNodeId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.get().fmt(formatter)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn panic_packed_node_id_overflow() -> ! {
+    panic!("node id exceeds 32-bit packed range");
 }

@@ -6,7 +6,49 @@ use std::{
 
 use cranpose_core::{
     DefaultScheduler, OwnedMutableState, Runtime, SnapshotStateObserver, scheduler_ref,
+    snapshot_v2::take_transparent_observer_mutable_snapshot,
 };
+
+#[test]
+fn a_read_observer_can_replace_itself_during_a_read() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let state = OwnedMutableState::with_runtime(0, runtime.handle());
+    let snapshot = take_transparent_observer_mutable_snapshot(None, None);
+    let reads = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&reads);
+    let active = Rc::downgrade(&snapshot);
+    snapshot.set_read_observer(Some(Rc::new(move |_| {
+        seen.set(seen.get() + 1);
+        active.upgrade().unwrap().set_read_observer(None);
+    })));
+    snapshot.enter(|| {
+        state.get();
+        state.get();
+    });
+    assert_eq!(reads.get(), 1, "the second read ran the removed observer");
+}
+
+#[test]
+fn a_write_observer_can_replace_itself_and_write_another_state() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let first = OwnedMutableState::with_runtime(0, runtime.handle());
+    let other = OwnedMutableState::with_runtime(0, runtime.handle());
+    let snapshot = take_transparent_observer_mutable_snapshot(None, None);
+    let writes = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&writes);
+    let active = Rc::downgrade(&snapshot);
+    let nested = other.handle();
+    snapshot.set_write_observer(Some(Rc::new(move |_| {
+        seen.set(seen.get() + 1);
+        active.upgrade().unwrap().set_write_observer(None);
+        nested.set(7);
+    })));
+    snapshot.enter(|| {
+        first.set(1);
+        assert_eq!(other.get(), 7, "the nested write was lost");
+    });
+    assert_eq!(writes.get(), 1, "the nested write ran the removed observer");
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope(usize);

@@ -4,7 +4,7 @@ use cranpose_text::{
     AdvanceRounding, FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle,
     FontWeight, LayoutInput, ParagraphLengths, ShapingSpan,
 };
-use cranpose_ui_graphics::DEFAULT_FONT_SIZE;
+use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, float::is_finite_positive};
 use smallvec::SmallVec;
 
 use super::{RenderString, SpanStyle, TextMotion, TextStyle, TextUnit, text_frame::TextFrame};
@@ -20,6 +20,7 @@ pub(crate) struct TextUnits {
 
 impl TextUnits {
     // A size in sp, in pixels.
+    #[inline]
     pub(crate) fn sp(self, sp: f32) -> f32 {
         self.density.font_scale_curve().sp_to_dp(sp) * self.factor
     }
@@ -81,8 +82,8 @@ impl<'a> ShapingStyle<'a> {
             self.style = style;
         }
         self.size = match span.font_size {
-            TextUnit::Sp(sp) if sp.is_finite() && sp > 0.0 => units.sp(sp),
-            TextUnit::Em(em) if em.is_finite() && em > 0.0 => em * self.size,
+            TextUnit::Sp(sp) if is_finite_positive(sp) => units.sp(sp),
+            TextUnit::Em(em) if is_finite_positive(em) => em * self.size,
             _ => self.size,
         };
         if span.letter_spacing != TextUnit::Unspecified {

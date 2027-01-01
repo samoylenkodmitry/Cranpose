@@ -11,6 +11,7 @@ use std::{
 
 use super::{
     DecoderCapabilities, DecoderCapabilitySource, VideoCodec,
+    vaapi_exit::{close_driver_at_exit, enter_driver},
     vaapi_loader::{
         VA_ENTRY_VLD, VA_PROFILE_AV1_PROFILE0, VA_PROFILE_H264_CONSTRAINED_BASELINE,
         VA_PROFILE_H264_HIGH, VA_PROFILE_H264_MAIN, VA_PROFILE_HEVC_MAIN, VA_PROFILE_HEVC_MAIN10,
@@ -108,6 +109,7 @@ pub(super) fn probe_vaapi_codec(codec: VideoCodec) -> Option<VaApiSupport> {
 
 fn probe_all_vaapi_codecs() -> Option<CachedVaSupport> {
     let va = va_api()?;
+    let _driver = enter_driver();
     for node in render_nodes() {
         // SAFETY: opens DRM render node read-write for one-shot VA-API probe and closes it.
         let fd = unsafe { libc::open(node.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
@@ -136,6 +138,7 @@ fn query_display_support(va: &VaApi, fd: c_int) -> Option<CachedVaSupport> {
         if (va.initialize)(display, &mut major, &mut minor) != VA_STATUS_SUCCESS {
             return None;
         }
+        close_driver_at_exit();
         let support = query_all_profiles(va, display);
         let _ = (va.terminate)(display);
         Some(support)

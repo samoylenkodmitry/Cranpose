@@ -13,6 +13,8 @@ pub(crate) fn wake_callback(proxy: &winit::event_loop::EventLoopProxy) -> Rc<dyn
     Rc::new(move || proxy.wake_up())
 }
 
+const CRANPOSE_BRIDGE_JS: &str = "(function(){if(!window.cranpose){window.cranpose={postMessage:function(m){if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(typeof m==='string'?m:JSON.stringify(m));}}};}})();";
+
 impl BrowserView for wry::WebView {
     fn navigate(&mut self, url: &str) -> Result<(), String> {
         self.load_url(url).map_err(|error| error.to_string())
@@ -35,6 +37,11 @@ impl BrowserView for wry::WebView {
             ));
         }
         self.set_visible(bounds.width > 0.0 && bounds.height > 0.0)
+            .map_err(|error| error.to_string())
+    }
+
+    fn eval_js(&mut self, script: &str) -> Result<(), String> {
+        self.evaluate_script(script)
             .map_err(|error| error.to_string())
     }
 }
@@ -61,29 +68,46 @@ pub(crate) fn sync<R: cranpose_render_common::Renderer>(
     let (Some(shell), Some(window)) = (shell, window) else {
         return;
     };
-    views.sync(host, shell.layout_tree(), |id, url, bounds, events| {
-        #[cfg(target_os = "linux")]
-        gtk::init().map_err(|error| error.to_string())?;
-        let events = events.clone();
-        let wake = Rc::clone(wake);
-        let builder = wry::WebViewBuilder::new()
-            .with_bounds(wry_bounds(bounds))
-            .with_url(url)
-            .with_on_page_load_handler(move |event, url| {
-                if matches!(event, wry::PageLoadEvent::Finished) {
-                    let _ = events.send((id, format!("loaded:{url}")));
-                    wake();
-                }
-            });
-        #[cfg(not(target_os = "ios"))]
-        let mut view = builder
-            .build_as_child(window)
-            .map_err(|error| error.to_string())?;
-        #[cfg(target_os = "ios")]
-        let mut view = builder.build(window).map_err(|error| error.to_string())?;
-        view.place(bounds)?;
-        Ok(view)
-    });
+    views.sync(
+        host,
+        shell.layout_tree(),
+        cranpose_ui::Point::ZERO,
+        |id, url, init_script, bounds, events| {
+            #[cfg(target_os = "linux")]
+            gtk::init().map_err(|error| error.to_string())?;
+            let load_events = events.clone();
+            let load_wake = Rc::clone(wake);
+            let ipc_events = events.clone();
+            let ipc_wake = Rc::clone(wake);
+            let mut builder = wry::WebViewBuilder::new()
+                .with_bounds(wry_bounds(bounds))
+                .with_url(url)
+                .with_initialization_script(CRANPOSE_BRIDGE_JS)
+                .with_ipc_handler(move |request| {
+                    drop(ipc_events.send((id, format!("message:{}", request.body()))));
+                    ipc_wake();
+                })
+                .with_on_page_load_handler(move |event, url| {
+                    if matches!(event, wry::PageLoadEvent::Finished) {
+                        drop(load_events.send((id, format!("loaded:{url}"))));
+                        load_wake();
+                    }
+                });
+            if let Some(script) = init_script
+                && !script.is_empty()
+            {
+                builder = builder.with_initialization_script(script);
+            }
+            #[cfg(not(target_os = "ios"))]
+            let mut view = builder
+                .build_as_child(window)
+                .map_err(|error| error.to_string())?;
+            #[cfg(target_os = "ios")]
+            let mut view = builder.build(window).map_err(|error| error.to_string())?;
+            view.place(bounds)?;
+            Ok(view)
+        },
+    );
 }
 
 #[cfg(target_os = "linux")]

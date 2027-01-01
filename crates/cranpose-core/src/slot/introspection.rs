@@ -249,7 +249,7 @@ fn push_payload_entry(
         line: format!(
             "Payload(owner={owner:?}, kind={}, type={})",
             payload.kind().label(),
-            (payload.payload_type.type_name)()
+            payload.payload_type.type_name()
         ),
     });
 }

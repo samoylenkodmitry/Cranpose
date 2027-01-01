@@ -40,7 +40,7 @@ try {
         }
     })()`);
     writeFileSync(join(output, "report.json"), JSON.stringify({ words, calls, console: cdp.logs }, null, 2));
-    const [first, second, third, fresh, waited, mapped, after, end, drawn, ...refused] = words;
+    const [first, second, third, fresh, waited, mapped, after, end, texture, drawn, ...refused] = words;
     assert.equal(first, "1 1 1 1", "the first submit finds the write before it and not the one after it");
     assert.equal(second, "2 2 2 2", "the second submit finds the same range written after the first");
     assert.equal(third, "2 3 2 2", "a write over a part keeps the rest");
@@ -49,8 +49,9 @@ try {
     assert.equal(mapped, "9 10 9 9", "a write lands over the bytes of the creation");
     assert.equal(after, "13 13 13 13", "a write lands after a written buffer was freed");
     assert.equal(end, "0 0 0 0", "a write past the end writes nothing");
+    assert.equal(texture, "31 0 0 34", "the texture preserves the two words outside the clear");
     assert.equal(drawn, "24 25 22 23", "the writes between draws land over a part and keep the rest");
-    assert.equal(refused.length, 3);
+    assert.equal(refused.length, 5);
     assert.equal(
         calls.slice(calls.indexOf("d")),
         "dd ccd wwd ccd wwd ccd wwd ccd wwd wwd c".replaceAll(" ", ""),
@@ -59,6 +60,8 @@ try {
     assert.match(refused[0], /Queue::write_buffer[^]*unmapped/, "a write into a mapped buffer reports an error");
     assert.match(refused[1], /Queue::write_buffer[^]*destroyed/, "a write into a freed buffer reports an error");
     assert.match(refused[2], /Queue::write_buffer[^]*overrun/, "a write past the end reports an error");
+    assert.match(refused[3], /CLEAR_TEXTURE/, "the device rejects a clear without its feature");
+    assert.match(refused[4], /QUERY_RESOLVE_BUFFER_ALIGNMENT/, "the device checks the query offset");
     assert.deepEqual(cdp.logs.filter(line => /panicked|exception:|INVALID_/.test(line)), []);
     console.log("ok   (webgl-buffer-writes) each submit finds the bytes written before it");
 } catch (error) {

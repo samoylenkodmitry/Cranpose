@@ -33,7 +33,7 @@ pub enum FirstScreenGlslError {
     InUse,
 }
 
-const HEADER: &str = "cranpose-first-screen-glsl/3/";
+const HEADER: &str = "cranpose-first-screen-glsl/4/";
 
 static PROGRAMS: OnceLock<Vec<Program>> = OnceLock::new();
 
@@ -58,8 +58,8 @@ struct Program {
 
 /// Builds each WebGL pipeline whose module, entry points and constants a
 /// program of `file` names from that program's GLSL: a page calls it with
-/// its `first_screen_glsl.txt` before it builds its first screen's
-/// pipelines.
+/// its `first_screen_glsl.txt`, up to the programs of the app's own shaders,
+/// before it builds its first screen's pipelines.
 pub fn use_first_screen_glsl(file: Vec<u8>) -> Result<(), FirstScreenGlslError> {
     let key = Fields { rest: &file }
         .text()

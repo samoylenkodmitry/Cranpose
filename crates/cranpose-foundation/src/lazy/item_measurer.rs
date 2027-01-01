@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use web_time::{Duration, Instant};
 
 use super::{
@@ -346,7 +347,7 @@ where
         }
 
         let viewport_span = viewport_end - start_offset;
-        if !viewport_span.is_finite() || viewport_span <= 0.0 {
+        if !is_finite_positive(viewport_span) {
             return 0;
         }
 
@@ -358,7 +359,7 @@ where
     }
 
     fn estimated_item_extent(&self) -> f32 {
-        let item_size = if self.average_item_size.is_finite() && self.average_item_size > 0.0 {
+        let item_size = if is_finite_positive(self.average_item_size) {
             self.average_item_size
         } else {
             DEFAULT_ITEM_SIZE_ESTIMATE

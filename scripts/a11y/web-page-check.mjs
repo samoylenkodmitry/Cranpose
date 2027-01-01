@@ -13,7 +13,7 @@ const url = process.argv[2];
 assert.ok(url, "pass the URL of a running web demo");
 const output = process.argv[3];
 const { cdp, close } = await launchChrome(
-  ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1024,700"],
+  ["--use-angle=swiftshader", "--window-size=1024,700"],
   output,
 );
 

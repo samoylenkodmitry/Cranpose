@@ -54,7 +54,7 @@ esp-idf-svc = "0.53"
 log = "0.4"
 
 [build-dependencies]
-embuild = "0.33.7"
+embuild = "0.33.8"
 
 # build.rs passes on esp-idf-sys's cfgs; the QEMU board reads the chip from
 # `esp_idf_idf_target_esp32`.

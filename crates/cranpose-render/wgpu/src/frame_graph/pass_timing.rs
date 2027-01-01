@@ -466,6 +466,13 @@ impl PassTimer {
     }
 }
 
+// The name under which a GPU tool lists a pass or an encoder of a frame. A
+// release build leaves it out: `wgpu` copies the name twice for each pass, and
+// an Apple GPU and a browser make a string of their own from it.
+pub(crate) fn tool_label(name: Option<&str>) -> Option<&str> {
+    name.filter(|_| cfg!(debug_assertions))
+}
+
 pub(crate) fn begin_timed_render_pass<'encoder>(
     pass_timer: Option<&PassTimer>,
     encoder: &'encoder mut wgpu::CommandEncoder,
@@ -483,6 +490,7 @@ pub(crate) fn begin_timed_render_pass<'encoder>(
         end_of_pass_write_index: Some(end),
     });
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: tool_label(descriptor.label),
         timestamp_writes,
         ..descriptor.clone()
     })
@@ -501,6 +509,7 @@ pub(crate) fn record_empty_render_pass(
         timer.note_untimed_pass();
     }
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: tool_label(descriptor.label),
         timestamp_writes: None,
         ..descriptor.clone()
     }));

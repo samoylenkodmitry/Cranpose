@@ -10,15 +10,20 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 
 use super::{
-    capture_files::{shot_path, write_bgrx_png},
+    capture_files::{bgrx_to_rgba, shot_path, write_rgba_png},
     threaded_capture::{self, Region},
 };
 
 pub(crate) fn register() {
-    threaded_capture::register(shoot);
+    threaded_capture::register(shoot, Some(capture_rgba));
 }
 
 fn shoot(region: Region) -> Result<String, String> {
+    let (width, height, rgba) = capture_rgba(region)?;
+    write_rgba_png(shot_path()?, width, height, &rgba)
+}
+
+fn capture_rgba(region: Region) -> Result<(u32, u32, Vec<u8>), String> {
     let width = i32::try_from(region.width).map_err(|error| error.to_string())?;
     let height = i32::try_from(region.height).map_err(|error| error.to_string())?;
     let mut bgra = vec![0u8; region.width as usize * region.height as usize * 4];
@@ -79,5 +84,5 @@ fn shoot(region: Region) -> Result<String, String> {
     if !copied {
         return Err("the screen could not be copied".to_owned());
     }
-    write_bgrx_png(shot_path()?, region.width, region.height, &bgra)
+    Ok((region.width, region.height, bgrx_to_rgba(&bgra)))
 }

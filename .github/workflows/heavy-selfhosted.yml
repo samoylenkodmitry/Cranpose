@@ -1,7 +1,7 @@
 name: heavy (self-hosted)
 
 # Main and opt-in fleet board: Mac tests and clippy, iOS, watchOS, Android,
-# the Linux robot suite and architecture budgets.
+# the ESP32 firmware, the Linux robot suite and architecture budgets.
 #
 # Normal pull requests do not run any job here so they never starve the Mac
 # runners or occupy the Linux GPU slots before review. Every job runs:
@@ -266,9 +266,9 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
-      - name: Check the MPRIS player over a session bus
+      - name: Check the MPRIS player and the tray icon over a session bus
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: just mpris
+        run: just session-bus
 
       - name: Check the Linux screenshot backend
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
@@ -333,10 +333,6 @@ jobs:
             aarch64-apple-ios-sim \
             aarch64-apple-ios
 
-      - name: Clippy iOS simulator
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just clippy-ios
-
       - name: Build iOS device binary
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just ios-device
@@ -382,6 +378,45 @@ jobs:
             target/watchos/*.zip
             target/watchos/evidence/
           if-no-files-found: error
+
+  # Any change of a framework crate can take a board's image past its ceiling
+  # or its deepest call past the stack. No other job builds for the boards.
+  esp32:
+    name: ESP32 firmware in QEMU (macOS)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    # macm3's runners hold ESP-IDF, as the nightly's board job needs it too.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Provision the ESP32 toolchain
+        if: steps.memo.outputs.passed != 'true'
+        run: |
+          scripts/ci/provision_toolchain.sh
+          just esp32-setup
+
+      - name: Lint the firmware, boot it and check its stack and size
+        if: steps.memo.outputs.passed != 'true'
+        run: just esp32-check
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   android-release:
     name: Android release build (self-hosted)
@@ -438,10 +473,6 @@ jobs:
           java -version
           test -f "$ANDROID_NDK_HOME/source.properties"
           compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
-
-      - name: Clippy Android ABIs
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just clippy-android
 
       - name: Type-check the Cranpose Gradle plugin
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

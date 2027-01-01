@@ -46,6 +46,30 @@ fn composing_a_tab_bar_requests_the_shaders_its_touch_draws() {
 }
 
 #[test]
+fn a_glass_without_content_requests_the_mask_that_a_press_draws() {
+    let mut robot = cranpose_testing::create_headless_robot_test(200, 120, || {
+        LiquidTheme(LiquidThemeSpec::default(), || {
+            let place = Modifier::empty().size(Size::new(180.0, 90.0));
+            GlassSurface(place.clickable(|_| {}), Glass::regular(), || {});
+        });
+    });
+    robot.wait_for_idle();
+
+    let masks_content = |warm_up: &RuntimeShader| {
+        let content_mask = 112;
+        warm_up.source() == LIQUID_GLASS_WGSL
+            && warm_up
+                .uniforms()
+                .get(content_mask)
+                .is_some_and(|mask| *mask > 0.5)
+    };
+    assert!(
+        shader_warm_ups_after(0).iter().any(masks_content),
+        "the first press must find the program that masks the content"
+    );
+}
+
+#[test]
 fn a_lens_draws_the_programs_that_the_bar_asked_for_under_any_strain() {
     let app_context = cranpose_ui::AppContext::new();
     let _scope = app_context.enter_scope();

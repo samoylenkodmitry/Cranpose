@@ -1098,7 +1098,6 @@ type AxisScrollFn =
 struct LazyNodeSetup {
     axis: Axis,
     node_key: &'static str,
-    reverse_scrolling: bool,
     config: LazyListLayoutConfig,
     main_padding: (f32, f32),
     composed_density: crate::density::Density,
@@ -1114,6 +1113,7 @@ fn emit_lazy_list_node(
     content: LazyListContentHandle,
     setup: LazyNodeSetup,
 ) -> NodeId {
+    let reverse_scrolling = setup.config.measure.reverse_scrolling();
     let content_cell =
         cranpose_core::remember(|| Rc::new(RefCell::new(LazyListContentHandle::empty())))
             .with(Clone::clone);
@@ -1140,7 +1140,7 @@ fn emit_lazy_list_node(
     let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::LazyList {
         state_identity: list_state_id,
         axis: setup.axis,
-        reverse_scrolling: setup.reverse_scrolling,
+        reverse_scrolling,
     });
     let overscroll = motion_context.overscroll();
     let inputs = LazyListPolicyInputs {
@@ -1157,7 +1157,7 @@ fn emit_lazy_list_node(
     let base_scroll = (setup.apply_scroll)(
         modifier,
         state,
-        setup.reverse_scrolling,
+        reverse_scrolling,
         setup.main_padding,
         motion_context,
     );
@@ -1237,7 +1237,6 @@ fn LazyColumnNode(
         LazyNodeSetup {
             axis: Axis::Vertical,
             node_key: "LazyColumnNode",
-            reverse_scrolling: spec.reverse_layout,
             config,
             main_padding: padding.main,
             composed_density,
@@ -1262,8 +1261,6 @@ fn LazyRowImpl(
     let composed_density = crate::density::density();
     let density = composed_density.density();
     let direction = crate::layout_direction();
-    let is_rtl = direction.is_rtl();
-    let reverse_scrolling = spec.reverse_layout ^ is_rtl;
     let padding = resolve_content_padding(
         spec.content_padding,
         Axis::Horizontal,
@@ -1275,7 +1272,7 @@ fn LazyRowImpl(
         measure: LazyListMeasureConfig {
             density,
             axis: Axis::Horizontal,
-            is_rtl,
+            is_rtl: direction.is_rtl(),
             reverse_layout: spec.reverse_layout,
             before_content_padding: padding.before,
             after_content_padding: padding.after,
@@ -1294,7 +1291,6 @@ fn LazyRowImpl(
         LazyNodeSetup {
             axis: Axis::Horizontal,
             node_key: "LazyRowNode",
-            reverse_scrolling,
             config,
             main_padding: padding.main,
             composed_density,

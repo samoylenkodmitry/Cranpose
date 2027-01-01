@@ -4,6 +4,7 @@
 // allocations across frames.
 
 use std::{
+    cell::Ref,
     ops::{Deref, DerefMut},
     rc::{Rc, Weak},
 };
@@ -18,7 +19,7 @@ use crate::{
         Rect, Size,
         coordinator_rect::{CompactCoordinatorRect, CoordinatorRect},
     },
-    text_modifier_node::TextPreparedLayoutHandle,
+    text_modifier_node::{TextModifierNode, TextPreparedLayoutHandle, TextSlabHandle},
     thread_state,
     widgets::nodes::LayoutParts,
 };
@@ -106,6 +107,7 @@ pub(super) enum PrimarySlice {
     Empty,
     OneDraw(DrawCommand),
     TextNode(TextPreparedLayoutHandle),
+    TextSlabNode(TextSlabHandle),
     // Common zero-padding text coordinators stay <= 16 B so rustc packs them
     // into `DrawCommand`'s niche and keeps `PrimarySlice`, `ModifierNodeSlices`
     // and `SlicesStorage` at 24 B.
@@ -142,6 +144,7 @@ const _: () = assert!(
 #[derive(Clone, Copy)]
 pub(super) enum TextSliceRef<'a> {
     Node(&'a TextPreparedLayoutHandle),
+    Slab(&'a TextSlabHandle),
     Placed {
         layout: &'a TextPreparedLayoutHandle,
         parts: &'a Weak<LayoutParts>,
@@ -157,12 +160,13 @@ pub(super) enum TextSliceRef<'a> {
 
 impl<'a> TextSliceRef<'a> {
     #[inline]
-    pub(super) fn text_layout(self) -> Option<&'a TextPreparedLayoutHandle> {
+    pub(super) fn borrow_text_node(self) -> Option<Ref<'a, TextModifierNode>> {
         match self {
             Self::Node(layout) | Self::Placed { layout, .. } | Self::Compact { layout, .. } => {
-                Some(layout)
+                Some(layout.borrow_node())
             }
-            Self::Inset(inset) => Some(&inset.layout),
+            Self::Inset(inset) => Some(inset.layout.borrow_node()),
+            Self::Slab(slab) => Some(slab.borrow_node()),
             Self::Field(_) => None,
         }
     }
@@ -170,7 +174,7 @@ impl<'a> TextSliceRef<'a> {
     #[inline]
     pub(super) fn rect(self, node_size: Size) -> Rect {
         match self {
-            Self::Node(_) => Rect {
+            Self::Node(_) | Self::Slab(_) => Rect {
                 x: 0.0,
                 y: 0.0,
                 width: node_size.width,
@@ -244,6 +248,7 @@ impl PrimarySlice {
                 coordinator: coordinator.into_coordinator_rect(),
             })),
             TextSlice::InsetText(inset) => Self::TextInset(inset),
+            TextSlice::SlabText(slab) => Self::TextSlabNode(slab),
             TextSlice::Field(field) => Self::TextField(field),
         }
     }
@@ -254,6 +259,7 @@ impl PrimarySlice {
                 layout,
                 coordinator: CompactCoordinatorRect::Node,
             }),
+            Self::TextSlabNode(slab) => Some(TextSlice::SlabText(slab)),
             Self::TextPlaced0 { layout, parts } => Some(TextSlice::Text {
                 layout,
                 coordinator: CompactCoordinatorRect::Placed { parts, ordinal: 0 },
@@ -281,6 +287,7 @@ impl PrimarySlice {
         matches!(
             self,
             Self::TextNode(_)
+                | Self::TextSlabNode(_)
                 | Self::TextPlaced0 { .. }
                 | Self::TextPlaced1 { .. }
                 | Self::TextPlaced2 { .. }
@@ -358,6 +365,7 @@ impl PrimarySlice {
         match self {
             Self::Empty | Self::OneDraw(_) => None,
             Self::TextNode(layout) => Some(TextSliceRef::Node(layout)),
+            Self::TextSlabNode(slab) => Some(TextSliceRef::Slab(slab)),
             Self::TextPlaced0 { layout, parts } => Some(TextSliceRef::Placed {
                 layout,
                 parts,
@@ -444,6 +452,15 @@ impl PrimarySlice {
         match self {
             Self::Many(multi) => multi,
             _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_single_slab_text(&mut self, slab: TextSlabHandle) {
+        if matches!(self, Self::Empty) || self.is_text_only() {
+            *self = Self::TextSlabNode(slab);
+        } else {
+            self.set_text(TextSlice::SlabText(slab));
         }
     }
 
@@ -615,6 +632,7 @@ pub(super) enum TextSlice {
         coordinator: CompactCoordinatorRect,
     },
     InsetText(Box<InsetTextSlice>),
+    SlabText(TextSlabHandle),
     Field(Rc<FieldText>),
 }
 
@@ -645,6 +663,7 @@ impl TextSlice {
                 coordinator,
             },
             Self::InsetText(inset) => TextSliceRef::Inset(inset),
+            Self::SlabText(slab) => TextSliceRef::Slab(slab),
             Self::Field(field) => TextSliceRef::Field(field),
         }
     }

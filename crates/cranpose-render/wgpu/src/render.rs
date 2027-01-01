@@ -24,7 +24,7 @@ use crate::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec, UploadMode,
     },
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
-    geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
+    geometry::{SnapScale, anchored_device_rect, canonicalize_device_coordinate},
     gpu_stats::{self, gpu_stats_enabled},
     layer_cache::LayerCache,
     lazy_resource::Pending,
@@ -145,29 +145,12 @@ pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
 
 /// Where a text draws in the scene, snapped, and the scale its glyphs
 /// raster at; `None` for a text that draws nothing.
+#[inline]
 pub(crate) fn text_logical_geometry_for_draw(
     text_draw: &TextDraw,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    if !text_draw.has_glyphs()
-        || text_draw.rect.width <= 0.0
-        || text_draw.rect.height <= 0.0
-        || !root_scale.is_finite()
-        || root_scale <= 0.0
-    {
-        return None;
-    }
-
-    let text_scale = text_draw.scale() * root_scale;
-    if !text_scale.is_finite() || text_scale <= 0.0 {
-        return None;
-    }
-
-    let snap_delta = text_draw
-        .snap_anchor()
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    let logical_rect = text_draw.rect.translate(snap_delta.x, snap_delta.y);
-    Some((logical_rect, text_scale))
+    text_draw.logical_geometry(SnapScale::of(root_scale))
 }
 
 pub(crate) fn text_raster_geometry_for_draw(
@@ -231,15 +214,17 @@ pub(crate) fn image_draw_bounds(image: &ImageDraw, root_scale: f32) -> Option<Re
 
 /// The logical geometry of `text` (see [`text_logical_geometry_for_draw`])
 /// when it draws any pixel inside `viewport_rect`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 pub(crate) fn text_draw_geometry_in_rect(
     text: &TextDraw,
     viewport_rect: Rect,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    text_logical_geometry_for_draw(text, root_scale).filter(|(logical_rect, _)| {
-        text_reach_bounds(text, *logical_rect)
-            .is_some_and(|bounds| bounds.intersect(viewport_rect).is_some())
-    })
+    crate::draw_pass::text_draw_geometry_in_box(
+        text,
+        crate::draw_pass::rect_box(viewport_rect),
+        SnapScale::of(root_scale),
+    )
 }
 
 /// The vertex entry point of every fullscreen strip.
@@ -276,7 +261,7 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth1
 const PASS_DEPTH_STEP: f32 = 1.0 / 65_535.0;
 
 /// The depth of the draw at `index` in its pass's order, as the shaders'
-/// `record_depth` and `batch_depth` place it: later draws nearer.
+/// `record_depth`, `batch_depth` and `place_depth` place it: later draws nearer.
 pub(crate) fn pass_order_depth(index: u32) -> f32 {
     (1.0 - (index as f32 + 1.0) * PASS_DEPTH_STEP).max(0.0)
 }
@@ -336,7 +321,7 @@ pub(crate) struct GpuRenderer {
     renderer_epoch: u64,
     #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
-    composition_target: Option<CompositionTarget>,
+    composition_target: crate::idle_pool::IdlePool<CompositionTarget>,
     output_converter: OutputConverter,
     screenshot_converter: OutputConverter,
     pub(crate) pipelines: RendererPipelines,
@@ -506,7 +491,7 @@ impl GpuRenderer {
             renderer_epoch: init.renderer_epoch,
             #[cfg(not(target_arch = "wasm32"))]
             display_format,
-            composition_target: None,
+            composition_target: crate::idle_pool::IdlePool::default(),
             output_converter,
             screenshot_converter,
             pipelines: RendererPipelines {
@@ -651,7 +636,7 @@ impl GpuRenderer {
     }
 
     fn take_composition_target(&mut self, width: u32, height: u32) -> CompositionTarget {
-        if let Some(target) = self.composition_target.take()
+        if let Some(target) = self.composition_target.take(|_| true)
             && target.target.width == width
             && target.target.height == height
         {
@@ -760,9 +745,7 @@ impl GpuRenderer {
         self.pipelines
             .compiler
             .finish_frame(frame_guard, outcome.as_ref().ok());
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         let after_graph = render_start.map(|_| Instant::now());
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
@@ -1090,7 +1073,7 @@ impl GpuRenderer {
             PlacementData::of(&run.placement, root_scale, viewport.transform, [0.0; 2]),
             RunTier::Store,
         )
-        .with_record_columns(tables.record_columns);
+        .with_bodies_start(tables.bodies_start);
         let uniform_slot = self.viewport_uniforms.claim(
             &self.device,
             &self.pipelines.uniform_bind_group_layout,
@@ -1149,63 +1132,40 @@ impl GpuRenderer {
         pass: &mut TrackedPass<'_, '_>,
         image_slot: &ImageSlot,
         uniform_slot: usize,
-        cmds: &[ImageDrawCmd],
-        (blend_mode, depth): (BlendMode, PassDepth),
+        (cmds, range): (&[ImageDrawCmd], std::ops::Range<usize>),
+        (blend_mode, frame): (BlendMode, PassFrame),
         bound: Option<(u32, u32, u32, u32)>,
     ) -> Result<(), String> {
-        if cmds.is_empty() {
+        if range.is_empty() {
             return Ok(());
         }
         self.frame_stats.bump_images();
-        self.frame_stats.add_draw_calls(cmds.len() as u32);
         let mut bound_pipeline = None;
         self.viewport_uniforms.bind(pass, uniform_slot)?;
         pass.set_index_buffer(image_slot.indices.slice(), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, image_slot.vertices.slice());
-        let mut clips_bound = false;
-        for cmd in cmds {
-            let Some((x, y, width, height)) = bounded_scissor(cmd.scissor, bound) else {
-                continue;
-            };
+        if let Some(clips) = &image_slot.clips {
+            pass.set_vertex_buffer(1, clips.slice());
+        }
+        for run in image_runs(cmds, range, frame, bound) {
+            let (x, y, width, height) = run.scissor;
             pass.set_scissor_rect(x, y, width, height);
-            let variant = ImageVariant {
-                depth,
-                alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
-            };
-            if bound_pipeline != Some(variant) {
+            if bound_pipeline != Some(run.variant) {
                 match self
                     .pipelines
-                    .image_pipeline(&self.frame_stats, blend_mode, variant)
+                    .image_pipeline(&self.frame_stats, blend_mode, run.variant)
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels());
+                        stand_in.bind(pass, run.variant.texels());
                     }
                     FixedDraw::LeftOut => continue,
                 }
-                bound_pipeline = Some(variant);
+                bound_pipeline = Some(run.variant);
             }
-            pass.set_bind_group(1, &cmd.image.bind_group, &[]);
-            let instance = match cmd.clip {
-                Some(clip) => {
-                    if !clips_bound {
-                        let clips = image_slot
-                            .clips
-                            .as_ref()
-                            .ok_or_else(|| "rounded image without clip instances".to_string())?;
-                        pass.set_vertex_buffer(1, clips.slice());
-                        clips_bound = true;
-                    }
-                    clip
-                }
-                None => 0,
-            };
-            pass.draw_indexed(
-                cmd.index_start..(cmd.index_start + 6),
-                0,
-                instance..instance + 1,
-            );
+            pass.set_bind_group(1, run.bind_group, &[]);
+            self.frame_stats.add_draw_calls(1);
+            pass.draw_indexed(run.indices, 0, 0..1);
         }
         Ok(())
     }
@@ -1273,18 +1233,18 @@ impl GpuRenderer {
                     }
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
-                GlyphDrawStep::Retained { run, viewport, .. } => {
-                    let RunViewport::Placed(retained_slot) = viewport else {
+                GlyphDrawStep::Retained(step) => {
+                    let RunViewport::Placed(retained_slot) = step.viewport else {
                         return Err("a retained glyph run drawn outside a placed batch".to_string());
                     };
                     shared_bound = None;
                     self.viewport_uniforms.bind(pass, retained_slot)?;
-                    let instances = run.span.instance_buffer();
-                    if bound_run_instances != Some(instances) {
-                        pass.set_vertex_buffer(0, instances.slice(..));
-                        bound_run_instances = Some(instances);
+                    let buf = step.run.span.instance_buffer();
+                    if bound_run_instances != Some(buf) {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        bound_run_instances = Some(buf);
                     }
-                    pass.draw(0..GLYPH_QUAD_CORNERS, run.span.instances());
+                    pass.draw(0..GLYPH_QUAD_CORNERS, step.instances);
                 }
             }
         }
@@ -1301,6 +1261,18 @@ impl GpuRenderer {
             &self.device,
             bytemuck::cast_slice(instances),
         )
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn upload_glyph_chunks<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        first: &[GlyphInstance],
+        chunks: &mut PlainGlyphChunks,
+    ) -> BufferUpload {
+        recorder.upload_glyph_chunks(glyph_instance_spec(), &self.device, first, chunks)
     }
 
     pub(crate) fn upload_turned_glyphs<C: FrameCommandRecorder>(
@@ -1373,6 +1345,8 @@ pub(crate) mod clip_scissor;
 mod glyph_draws;
 mod glyph_instance;
 pub(crate) mod pipeline_builds;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod plain_glyph_chunks;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
@@ -1385,6 +1359,8 @@ pub(crate) use pipeline_builds::{
     build_for_capture, build_pipeline_logged, create_render_pipeline_logged,
 };
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use plain_glyph_chunks::{PlainChunksMark, PlainGlyphChunks, PlainGlyphUpload};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
 };
@@ -1393,7 +1369,11 @@ pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
 mod glyph_atlas;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) mod glyph_snapshot;
 mod glyph_table;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use glyph_table::GLYPH_TABLE_SLOTS_WORDS;
 mod glyph_writer;
 mod landings;
 mod painting;
@@ -1420,6 +1400,8 @@ mod image_textures;
 pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
+mod glyph_cut;
+mod paragraph_glyph_cache;
 mod text_glyph_cache;
 mod text_image_cache;
 mod text_item_cache;
@@ -1464,13 +1446,13 @@ use glyph_draws::{
 };
 use glyph_instance::{GLYPH_QUAD_CORNERS, TurnedGlyph};
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, sampling_under,
+    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, image_runs, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;
 pub(crate) use shape_pipeline::{
     LINE_KINDS, PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
-    ViewportSnap, create_shape_pipeline,
+    ShapeVariants, ViewportSnap, create_shape_pipeline,
 };
 use text_glyph_cache::{
     CachedGpuTextGlyphRun, GlyphRunBounds, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
@@ -1478,12 +1460,11 @@ use text_glyph_cache::{
 };
 
 #[cfg(test)]
+#[path = "tests/frame_clear_tests.rs"]
+mod frame_clear_tests;
+#[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
 #[cfg(test)]
 #[path = "tests/render_text_bounds_tests.rs"]
 mod text_bounds_tests;
-
-#[cfg(test)]
-#[path = "tests/frame_clear_tests.rs"]
-mod frame_clear_tests;

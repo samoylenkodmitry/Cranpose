@@ -32,6 +32,18 @@ impl<T> RareList<T> {
         self.0.get_or_insert_default()
     }
 
+    // Has `write` change the list, which gets its box only when `write` took
+    // room for items.
+    #[inline]
+    pub(crate) fn write<R>(&mut self, write: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let mut list = self.storage_mut().map_or_default(std::mem::take);
+        let written = write(&mut list);
+        if list.capacity() > 0 {
+            *self.storage() = list;
+        }
+        written
+    }
+
     // The list's storage, `None` while no item ever joined.
     pub(crate) fn storage_mut(&mut self) -> Option<&mut Vec<T>> {
         self.0.as_deref_mut()

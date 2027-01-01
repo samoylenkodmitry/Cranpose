@@ -92,8 +92,38 @@ fn render_guest_shader(gpu: &GpuContext, source: &'static str) {
     }
 }
 
+// Runs the test again in a process of its own. The numbers of shader modules count all tests of a
+// process, and each renderer also builds the shaders that another test asked for.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a private variable tells the test that it is alone"
+)]
+fn is_not_alone(test: &str) -> bool {
+    const ALONE: &str = "CRANPOSE_TEST_COUNTS_MODULES";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", test, "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .expect("the test starts again");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{test}:\n{text}\n{errors}");
+    assert!(
+        text.contains("1 passed"),
+        "no test is named {test}:\n{text}"
+    );
+    true
+}
+
 #[test]
 fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
+    let name = "process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once";
+    if is_not_alone(&format!("shared_gpu_owner::{name}")) {
+        return;
+    }
     let created = Arc::new(AtomicUsize::new(0));
     let barrier = Arc::new(Barrier::new(2));
     let acquire_once = |created: Arc<AtomicUsize>, barrier: Arc<Barrier>| {

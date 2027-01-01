@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::Rect;
 
-use super::{PassDepth, RendererPipelines, RunTier};
+use super::{PassDepth, RendererPipelines, RunTier, TargetRect};
 use crate::{
     draw_pass::TrackedPass,
     frame_graph::{
@@ -10,6 +10,7 @@ use crate::{
     },
     geometry::SegmentTransform,
     run_store::PlacementData,
+    scissor::quad_pixels,
 };
 
 // The viewport uniform every overlay and shape batch binds, as the shaders
@@ -24,7 +25,8 @@ pub(super) struct Uniforms {
     pub(super) reserved: [f32; 2],
     pub(super) inverse: [f32; 4],
     pub(super) origin: [f32; 2],
-    pub(super) record_columns: [f32; 2],
+    pub(super) bodies_start: f32,
+    pub(super) reserved_word: f32,
     pub(super) placement: PlacementData,
 }
 
@@ -44,16 +46,17 @@ impl Uniforms {
             reserved: [params.depth_base, f32::from(tier as u8)],
             inverse,
             origin: params.origin,
-            record_columns: [0.0; 2],
+            bodies_start: 0.0,
+            reserved_word: 0.0,
             placement,
         }
     }
 
-    // The uniforms of a stored run whose columns begin at `columns` (see
-    // [`crate::run_store::StoredTables::record_columns`]).
-    pub(super) fn with_record_columns(self, columns: [f32; 2]) -> Self {
+    // The uniforms of a stored run whose bodies begin at `bodies_start` (see
+    // [`crate::run_store::StoredTables::bodies_start`]).
+    pub(super) fn with_bodies_start(self, bodies_start: f32) -> Self {
         Self {
-            record_columns: columns,
+            bodies_start,
             ..self
         }
     }
@@ -158,6 +161,23 @@ pub(crate) struct ViewportUniformParams {
 impl ViewportUniformParams {
     pub(crate) fn clip_viewport(self) -> (u32, u32) {
         self.viewport.unwrap_or((self.width, self.height))
+    }
+
+    // The target pixels that a quad between `edges` (left, top, right, bottom)
+    // of the segment's device space can colour, `None` for none.
+    pub(crate) fn quad_pixels(&self, [left, top, right, bottom]: [f32; 4]) -> Option<TargetRect> {
+        let mut rect = Rect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        };
+        if !self.transform.is_identity() {
+            rect = self.transform.target_bounds(rect);
+        }
+        let rect = rect.translate(-self.offset[0], -self.offset[1]);
+        let edges = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+        quad_pixels(edges, (self.width, self.height))
     }
 
     // The fallback meshes' target in this viewport, counting depth from its

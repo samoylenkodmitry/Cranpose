@@ -1,13 +1,15 @@
 //! Geometric primitives: Size, Rect, Insets, Path
 
-use std::{ops::AddAssign, rc::Rc};
+use std::rc::Rc;
 
 use crate::{
     ArcRecordArgs, Brush, Color, ColorFilter, CommandRecorder, CommandRecording, DrawGroup,
-    DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, Trapezoid,
+    DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, ScopeBrush,
+    Trapezoid,
+    mask_tiles::MaskTiles,
     normalized_band,
     path::Path,
-    path_recording::{record_vector_path, vector_mask_rect},
+    path_recording::record_vector_path,
     stroke::Stroke,
     text_primitive::{TextBlockAt, TextPrimitive, measured_text, text_primitive},
     typography::{DrawTextMeasurer, DrawTextStyle, TextMeasurement},
@@ -135,170 +137,10 @@ impl Rect {
     }
 }
 
-/// Padding values for each edge of a rectangle.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct EdgeInsets {
-    /// Inset on the left edge, in logical pixels.
-    pub left: f32,
-    /// Inset on the top edge, in logical pixels.
-    pub top: f32,
-    /// Inset on the right edge, in logical pixels.
-    pub right: f32,
-    /// Inset on the bottom edge, in logical pixels.
-    pub bottom: f32,
-}
-
-impl EdgeInsets {
-    /// Creates insets with `all` on every edge.
-    pub const fn uniform(all: f32) -> Self {
-        Self {
-            left: all,
-            top: all,
-            right: all,
-            bottom: all,
-        }
-    }
-
-    /// Creates insets with `horizontal` on the left and right and 0.0 on the top and bottom.
-    pub const fn horizontal(horizontal: f32) -> Self {
-        Self::symmetric(horizontal, 0.0)
-    }
-
-    /// Creates insets with `vertical` on the top and bottom and 0.0 on the left and right.
-    pub const fn vertical(vertical: f32) -> Self {
-        Self::symmetric(0.0, vertical)
-    }
-
-    /// Creates insets with `horizontal` on the left and right and `vertical` on the top and bottom.
-    pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
-        Self {
-            left: horizontal,
-            right: horizontal,
-            top: vertical,
-            bottom: vertical,
-        }
-    }
-
-    /// Creates insets from separate left, top, right and bottom values.
-    pub const fn from_components(left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-
-    /// Whether all four insets are 0.0.
-    pub fn is_zero(&self) -> bool {
-        self.left == 0.0 && self.top == 0.0 && self.right == 0.0 && self.bottom == 0.0
-    }
-
-    /// The sum of the left and right insets.
-    pub fn horizontal_sum(&self) -> f32 {
-        self.left + self.right
-    }
-
-    /// The sum of the top and bottom insets.
-    pub fn vertical_sum(&self) -> f32 {
-        self.top + self.bottom
-    }
-
-    /// The part of a `size` rect these insets leave, at the leading insets;
-    /// it never shrinks below zero.
-    pub fn inset_rect(&self, size: Size) -> Rect {
-        Rect {
-            x: self.left,
-            y: self.top,
-            width: (size.width - self.horizontal_sum()).max(0.0),
-            height: (size.height - self.vertical_sum()).max(0.0),
-        }
-    }
-}
-
-impl AddAssign for EdgeInsets {
-    fn add_assign(&mut self, rhs: Self) {
-        self.left += rhs.left;
-        self.top += rhs.top;
-        self.right += rhs.right;
-        self.bottom += rhs.bottom;
-    }
-}
-
-/// The radius of each corner of a rounded rectangle, in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CornerRadii {
-    /// Radius of the top-left corner, in logical pixels.
-    pub top_left: f32,
-    /// Radius of the top-right corner, in logical pixels.
-    pub top_right: f32,
-    /// Radius of the bottom-right corner, in logical pixels.
-    pub bottom_right: f32,
-    /// Radius of the bottom-left corner, in logical pixels.
-    pub bottom_left: f32,
-}
-
-impl CornerRadii {
-    /// Creates radii with the same value on all four corners.
-    pub const fn uniform(radius: f32) -> Self {
-        Self {
-            top_left: radius,
-            top_right: radius,
-            bottom_right: radius,
-            bottom_left: radius,
-        }
-    }
-}
-
-/// A rectangle shape with rounded corners. Compose's `RoundedCornerShape`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RoundedCornerShape {
-    radii: CornerRadii,
-}
-
-impl RoundedCornerShape {
-    /// Creates a shape with a separate radius for each corner, in logical pixels.
-    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
-        Self {
-            radii: CornerRadii {
-                top_left,
-                top_right,
-                bottom_right,
-                bottom_left,
-            },
-        }
-    }
-
-    /// Creates a shape with the same radius on all four corners.
-    pub const fn uniform(radius: f32) -> Self {
-        Self {
-            radii: CornerRadii::uniform(radius),
-        }
-    }
-
-    /// Creates a shape from a `CornerRadii` value.
-    pub const fn with_radii(radii: CornerRadii) -> Self {
-        Self { radii }
-    }
-
-    /// Returns the radii for a rectangle of `width` by `height`, with each radius limited to half
-    /// the width and half the height so the corners fit.
-    pub fn resolve(&self, width: f32, height: f32) -> CornerRadii {
-        let mut resolved = self.radii;
-        let max_width = (width / 2.0).max(0.0);
-        let max_height = (height / 2.0).max(0.0);
-        resolved.top_left = resolved.top_left.clamp(0.0, max_width).min(max_height);
-        resolved.top_right = resolved.top_right.clamp(0.0, max_width).min(max_height);
-        resolved.bottom_right = resolved.bottom_right.clamp(0.0, max_width).min(max_height);
-        resolved.bottom_left = resolved.bottom_left.clamp(0.0, max_width).min(max_height);
-        resolved
-    }
-
-    /// The radii as given, before any clamping to a size.
-    pub const fn radii(&self) -> CornerRadii {
-        self.radii
-    }
-}
+mod edge_insets;
+mod rounded_corner_shape;
+pub use edge_insets::EdgeInsets;
+pub use rounded_corner_shape::{CornerRadii, RoundedCornerShape};
 
 /// The pivot point for scaling and rotating a layer, given as fractions of its size. Compose's
 /// `TransformOrigin`.
@@ -655,9 +497,6 @@ pub enum DrawPrimitive {
     /// One slice of a filled path, which the draw scope cuts a fill into
     /// so the GPU draws it: see [`Trapezoid`].
     Trapezoid {
-        /// The rect `brush` resolves against: the draw scope's own, as a
-        /// path's brush resolves in Compose.
-        rect: Rect,
         /// Paint for the slice.
         brush: Brush,
         /// The slice to fill.
@@ -691,8 +530,7 @@ pub enum DrawPrimitive {
 }
 
 impl DrawPrimitive {
-    /// The primitive moved by `dx`, `dy`. Brush geometry is relative to the
-    /// primitive's rect, so it moves along.
+    /// The primitive moved by `dx`, `dy`, its brush with it.
     pub fn translate(self, dx: f32, dy: f32) -> Self {
         match self {
             Self::Content => Self::Content,
@@ -709,7 +547,7 @@ impl DrawPrimitive {
                 stroke,
             } => Self::Rect {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 stroke,
             },
             Self::RoundRect {
@@ -719,7 +557,7 @@ impl DrawPrimitive {
                 stroke,
             } => Self::RoundRect {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 radii,
                 stroke,
             },
@@ -734,7 +572,7 @@ impl DrawPrimitive {
                 inner_radius,
             } => Self::Arc {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 center: Point::new(center.x + dx, center.y + dy),
                 radius,
                 start_angle,
@@ -750,18 +588,13 @@ impl DrawPrimitive {
                 stroke,
             } => Self::Line {
                 rect: rect.translate(dx, dy),
-                brush,
+                brush: brush.translate(dx, dy),
                 start: Point::new(start.x + dx, start.y + dy),
                 end: Point::new(end.x + dx, end.y + dy),
                 stroke,
             },
-            Self::Trapezoid {
-                rect,
-                brush,
-                trapezoid,
-            } => Self::Trapezoid {
-                rect: rect.translate(dx, dy),
-                brush,
+            Self::Trapezoid { brush, trapezoid } => Self::Trapezoid {
+                brush: brush.translate(dx, dy),
                 trapezoid: trapezoid.translate(dx, dy),
             },
             Self::Image {
@@ -850,6 +683,9 @@ pub enum ShadowPrimitive {
 /// The drawing surface passed to draw modifiers. Compose's `DrawScope`. Every method records a
 /// primitive in scope coordinates, with the origin at the top-left corner of the node, and the
 /// `_blend` forms composite with a given blend mode instead of `SrcOver`.
+///
+/// A gradient lies in the same coordinates: its points name places of the scope, and an infinite
+/// coordinate the scope's far edge, whatever part of it a shape shows.
 ///
 /// Paths draw through methods of `dyn DrawScope`, so an app that draws none carries no code for
 /// them: a function that draws paths takes `&mut dyn DrawScope`, not a generic scope.
@@ -1226,7 +1062,7 @@ impl<'a> DrawScopeDefault<'a> {
     ) -> Self {
         Self {
             size,
-            recording: recording.record(),
+            recording: recording.record().of_scope(size),
             text_measurer,
         }
     }
@@ -1268,6 +1104,13 @@ impl<'a> DrawScopeDefault<'a> {
         self.recording.finish();
     }
 
+    // `brush` for a draw of this scope: its infinite coordinates mean the
+    // scope's edges.
+    #[inline]
+    fn scoped<'b>(&self, brush: &'b Brush) -> ScopeBrush<'b> {
+        brush.in_scope(Rect::from_size(self.size))
+    }
+
     fn push_blended_primitive(&mut self, primitive: DrawPrimitive, blend_mode: BlendMode) {
         if blend_mode != BlendMode::SrcOver {
             self.recording.push_other(DrawPrimitive::Blend {
@@ -1288,26 +1131,25 @@ impl<'a> DrawScopeDefault<'a> {
         self.recording.push_scope_arc(args, &geometry);
     }
 
-    /// Draws `block` under the `rest` of its steps in a group that `mask`'s
-    /// fill cuts. The group ends with a mask that erases what lies outside
-    /// the fill: a blend every renderer draws, where keeping what lies inside
-    /// is not.
+    // Draws `block` under the `rest` of its steps in a group over `tiles` that
+    // `mask`'s fill cuts. The group ends with a mask that erases what lies outside:
+    // every renderer draws that blend, not one that keeps what lies inside.
     fn with_path_mask(
         &mut self,
-        mask: &crate::VectorPath,
+        (mask, tiles): (&crate::VectorPath, MaskTiles),
         rest: &[DrawTransform<'_>],
         block: &mut dyn FnMut(&mut dyn DrawScope),
     ) {
-        let rect = vector_mask_rect(mask.bounds());
-        self.recording.push_group_start(DrawGroup::masked(rect));
+        self.recording
+            .push_group_start(DrawGroup::masked(tiles.rect()));
         self.with_transform(rest, block);
+        let black = Brush::solid(Color::BLACK);
+        let paint = (self.scoped(&black), BlendMode::DstOut);
         record_vector_path(
             &mut self.recording,
-            mask,
-            &Brush::solid(Color::BLACK),
-            rect,
-            BlendMode::DstOut,
-            PathSide::Outside,
+            (mask, PathSide::Outside),
+            paint,
+            &tiles,
         );
         self.recording.push_group_end();
     }
@@ -1353,11 +1195,12 @@ impl DrawScope for DrawScopeDefault<'_> {
             DrawTransform::ClipRect(rect) => (DrawGroup::clipped(rect), outer),
             DrawTransform::ClipPath(path) => {
                 let mask = path.to_vector_path(PathFillRule::NonZero);
-                if !mask.is_empty() {
-                    self.with_path_mask(&mask, rest, block);
+                let tiles = MaskTiles::over(mask.bounds(), &self.recording);
+                if !mask.is_empty() && !tiles.rect().is_empty() {
+                    self.with_path_mask((&mask, tiles), rest, block);
                     return;
                 }
-                // A path with no fill leaves nothing of the block.
+                // A path with no fill, or one far away, leaves nothing of the block.
                 (DrawGroup::clipped(Rect::EMPTY), outer)
             }
         };
@@ -1377,8 +1220,12 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_rect_blend(&mut self, brush: Brush, blend_mode: BlendMode) {
-        self.recording
-            .push_rect(Rect::from_size(self.size), &brush, None, blend_mode);
+        self.recording.push_rect(
+            Rect::from_size(self.size),
+            self.scoped(&brush),
+            None,
+            blend_mode,
+        );
     }
 
     fn draw_rect_at(&mut self, rect: Rect, brush: Brush) {
@@ -1386,7 +1233,8 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_rect_at_blend(&mut self, rect: Rect, brush: Brush, blend_mode: BlendMode) {
-        self.recording.push_rect(rect, &brush, None, blend_mode);
+        self.recording
+            .push_rect(rect, self.scoped(&brush), None, blend_mode);
     }
 
     fn draw_round_rect(&mut self, brush: Brush, radii: CornerRadii) {
@@ -1394,13 +1242,18 @@ impl DrawScope for DrawScopeDefault<'_> {
     }
 
     fn draw_round_rect_blend(&mut self, brush: Brush, radii: CornerRadii, blend_mode: BlendMode) {
-        self.recording
-            .push_round_rect(Rect::from_size(self.size), &brush, radii, None, blend_mode);
+        self.recording.push_round_rect(
+            Rect::from_size(self.size),
+            self.scoped(&brush),
+            radii,
+            None,
+            blend_mode,
+        );
     }
 
     fn draw_round_rect_at(&mut self, rect: Rect, brush: Brush, radii: CornerRadii) {
         self.recording
-            .push_round_rect(rect, &brush, radii, None, BlendMode::SrcOver);
+            .push_round_rect(rect, self.scoped(&brush), radii, None, BlendMode::SrcOver);
     }
 
     fn draw_rect_stroked(&mut self, brush: Brush, stroke: Stroke) {
@@ -1426,7 +1279,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.recording
-            .push_rect(rect, &brush, Some(stroke), blend_mode);
+            .push_rect(rect, self.scoped(&brush), Some(stroke), blend_mode);
     }
 
     fn draw_round_rect_stroked(&mut self, brush: Brush, radii: CornerRadii, stroke: Stroke) {
@@ -1471,7 +1324,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.recording
-            .push_round_rect(rect, &brush, radii, Some(stroke), blend_mode);
+            .push_round_rect(rect, self.scoped(&brush), radii, Some(stroke), blend_mode);
     }
 
     fn draw_circle_stroked(&mut self, brush: Brush, center: Point, radius: f32, stroke: Stroke) {
@@ -1539,7 +1392,7 @@ impl DrawScope for DrawScopeDefault<'_> {
             return;
         }
         self.push_arc(&ArcRecordArgs {
-            brush: &brush,
+            brush: self.scoped(&brush),
             center,
             radius,
             start_angle,
@@ -1563,7 +1416,7 @@ impl DrawScope for DrawScopeDefault<'_> {
         blend_mode: BlendMode,
     ) {
         self.recording
-            .line_run(&brush, stroke, blend_mode)
+            .line_run(self.scoped(&brush), stroke, blend_mode)
             .push(start, end, stroke.cap);
     }
 
@@ -1598,7 +1451,7 @@ impl DrawScope for DrawScopeDefault<'_> {
         blend_mode: BlendMode,
     ) {
         self.push_arc(&ArcRecordArgs {
-            brush: &brush,
+            brush: self.scoped(&brush),
             center,
             radius: outer_radius,
             start_angle,
@@ -1629,7 +1482,7 @@ impl DrawScope for DrawScopeDefault<'_> {
                 width: diameter,
                 height: diameter,
             },
-            &brush,
+            self.scoped(&brush),
             CornerRadii::uniform(radius),
             None,
             blend_mode,

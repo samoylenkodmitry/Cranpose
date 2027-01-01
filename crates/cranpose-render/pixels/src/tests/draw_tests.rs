@@ -8,7 +8,7 @@ use cranpose_render_common::{
 use cranpose_ui::{Brush, text::TextMotion};
 use cranpose_ui_graphics::{Color, Size};
 
-use super::{reach::point_in_resolved_rounded_rect, *};
+use super::*;
 use crate::{
     pixel::BytePaint,
     scene::{ImageDraw, ImagePlace, TextDraw},
@@ -103,7 +103,7 @@ fn shape_snap_does_not_move_its_fixed_ancestor_clip() {
         snap_anchor: Some(Point::new(0.4, 0.4)),
         snap_to_pixel_grid: false,
         brush: Brush::solid(Color::WHITE),
-        outline: Outline::Fill(None),
+        outline: ShapeOutline::Fill(None),
         clip: Some(Rect {
             x: 2.0,
             y: 2.0,
@@ -498,7 +498,7 @@ fn shape_template(rect: Rect) -> crate::scene::DrawShape {
         snap_anchor: None,
         snap_to_pixel_grid: false,
         brush: Brush::solid(Color::WHITE),
-        outline: Outline::Fill(None),
+        outline: ShapeOutline::Fill(None),
         clip: None,
         blend_mode: BlendMode::SrcOver,
     }
@@ -512,7 +512,7 @@ fn stroked_rect_rasterizes_hollow() {
         width: 36.0,
         height: 36.0,
     });
-    shape.outline = Outline::Stroke(None, cranpose_ui_graphics::Stroke::new(4.0));
+    shape.outline = ShapeOutline::Stroke(None, cranpose_ui_graphics::Stroke::new(4.0));
     let frame = render_shape(shape);
 
     assert!(is_inked(&frame, 32, 16), "top edge must be stroked");
@@ -537,7 +537,7 @@ fn stroked_rect_differs_from_the_filled_rect_of_the_same_bounds() {
     };
     let filled = render_shape(shape_template(rect));
     let mut stroked_shape = shape_template(rect);
-    stroked_shape.outline = Outline::Stroke(None, cranpose_ui_graphics::Stroke::new(4.0));
+    stroked_shape.outline = ShapeOutline::Stroke(None, cranpose_ui_graphics::Stroke::new(4.0));
     let stroked = render_shape(stroked_shape);
     assert_ne!(filled, stroked);
 }
@@ -550,7 +550,7 @@ fn arc_band_rasterizes_between_the_two_radii() {
         width: 32.0,
         height: 32.0,
     });
-    shape.outline = Outline::Arc(ArcGeometry::new(
+    shape.outline = ShapeOutline::Arc(ArcGeometry::new(
         Point::new(32.0, 32.0),
         10.0,
         16.0,
@@ -578,7 +578,7 @@ fn annular_sector_has_flat_radial_edges_and_respects_the_sweep() {
         width: 16.0,
         height: 16.0,
     });
-    shape.outline = Outline::Arc(ArcGeometry::new(
+    shape.outline = ShapeOutline::Arc(ArcGeometry::new(
         Point::new(32.0, 32.0),
         8.0,
         16.0,
@@ -631,7 +631,7 @@ fn arc_and_stroke_rasterization_never_writes_nan_or_panics() {
             width: 64.0,
             height: 64.0,
         });
-        shape.outline = Outline::Arc(arc);
+        shape.outline = ShapeOutline::Arc(arc);
         let frame = render_shape(shape);
         assert!(
             (0..CANVAS).all(|y| (0..CANVAS).all(|x| is_background(&frame, x, y))),
@@ -645,7 +645,7 @@ fn arc_and_stroke_rasterization_never_writes_nan_or_panics() {
         width: 32.0,
         height: 32.0,
     });
-    zero_width.outline = Outline::Stroke(None, cranpose_ui_graphics::Stroke::new(0.0));
+    zero_width.outline = ShapeOutline::Stroke(None, cranpose_ui_graphics::Stroke::new(0.0));
     let frame = render_shape(zero_width);
     assert!(
         (0..CANVAS).all(|y| (0..CANVAS).all(|x| is_background(&frame, x, y))),
@@ -681,7 +681,7 @@ fn a_line_covers_each_pixel_as_its_geometry_says() {
                 },
             );
             let mut shape = shape_template(line.bounds());
-            shape.outline = Outline::Line(line);
+            shape.outline = ShapeOutline::Line(line);
             let frame = render_shape(shape);
             for y in 0..CANVAS {
                 for x in 0..CANVAS {
@@ -702,14 +702,19 @@ fn a_line_covers_each_pixel_as_its_geometry_says() {
 /// Asserts every pixel of a white shape drawn over the clear colour has the
 /// grey its coverage gives it. A pixel the rasterizer skips but the shape
 /// covers stays the clear colour and fails here.
-fn assert_frame_matches_coverage(label: &str, frame: &[u8], coverage: impl Fn(Point) -> f32) {
+fn assert_frame_matches_coverage(
+    label: &str,
+    frame: &[u8],
+    tolerance: f32,
+    coverage: impl Fn(Point) -> f32,
+) {
     for y in 0..CANVAS {
         for x in 0..CANVAS {
             let expected =
                 18.0 + (255.0 - 18.0) * coverage(Point::new(x as f32 + 0.5, y as f32 + 0.5));
             let actual = f32::from(frame[((y * CANVAS + x) * 4) as usize]);
             assert!(
-                (actual - expected).abs() <= 1.0,
+                (actual - expected).abs() <= tolerance,
                 "{label}: pixel ({x}, {y}) is {actual}, its coverage says {expected}"
             );
         }
@@ -740,11 +745,12 @@ fn arcs_cover_each_pixel_as_their_geometry_says() {
                     width: outer * 2.0,
                     height: outer * 2.0,
                 });
-                shape.outline = Outline::Arc(arc);
+                shape.outline = ShapeOutline::Arc(arc);
                 let frame = render_shape(shape);
                 assert_frame_matches_coverage(
                     &format!("arc {inner}..{outer} from {start} by {sweep} {cap:?}"),
                     &frame,
+                    1.0,
                     |point| shape_sdf::arc_coverage(point, &arc),
                 );
             }
@@ -794,7 +800,7 @@ fn stroked_rounded_rects_cover_each_pixel_as_their_geometry_says() {
                         join,
                     };
                     let mut shape = shape_template(rect);
-                    shape.outline = Outline::Stroke(shape_radii, stroke);
+                    shape.outline = ShapeOutline::Stroke(shape_radii, stroke);
                     let frame = render_shape(shape);
                     let radii = shape_radii.map(|corners| {
                         corners.resolve(
@@ -807,6 +813,7 @@ fn stroked_rounded_rects_cover_each_pixel_as_their_geometry_says() {
                             "stroke {rect:?} {shape_radii:?} half width {half_width} {join:?}"
                         ),
                         &frame,
+                        1.0,
                         |point| {
                             shape_sdf::stroked_rect_coverage(point, rect, radii, half_width, join)
                         },
@@ -815,6 +822,37 @@ fn stroked_rounded_rects_cover_each_pixel_as_their_geometry_says() {
             }
         }
     }
+}
+
+// The greys an edge can differ by from its exact place: a fill puts its edges
+// on steps of 1/256 pixel.
+const SETTLED_EDGE: f32 = 2.0;
+
+// How much of the pixel centred at `point` a rounded fill covers: the arc of
+// a corner cuts it, and the straight sides take it whole or leave it.
+fn rounded_fill_coverage(point: Point, rect: Rect, radii: &CornerRadii) -> f32 {
+    if !rect.contains(point.x, point.y) {
+        return 0.0;
+    }
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let corners = [
+        (radii.top_left, rect.x, 1.0, rect.y, 1.0),
+        (radii.top_right, right, -1.0, rect.y, 1.0),
+        (radii.bottom_right, right, -1.0, bottom, -1.0),
+        (radii.bottom_left, rect.x, 1.0, bottom, -1.0),
+    ];
+    corners
+        .into_iter()
+        .map(|(radius, x, to_right, y, down)| {
+            // How far past the arc's centre the point lies towards the corner.
+            let across = radius - (point.x - x) * to_right;
+            let along = radius - (point.y - y) * down;
+            if across < 0.0 || along < 0.0 {
+                return 1.0;
+            }
+            shape_sdf::coverage_for_distance(across.hypot(along) - radius)
+        })
+        .fold(1.0, f32::min)
 }
 
 #[test]
@@ -859,19 +897,14 @@ fn filled_rounded_rects_cover_each_pixel_as_their_geometry_says() {
             RoundedCornerShape::uniform(100.0),
         ] {
             let mut shape = shape_template(rect);
-            shape.outline = Outline::Fill(Some(shape_radii));
+            shape.outline = ShapeOutline::Fill(Some(shape_radii));
             let frame = render_shape(shape);
             let radii = shape_radii.resolve(rect.width, rect.height);
             assert_frame_matches_coverage(
                 &format!("fill {rect:?} {shape_radii:?}"),
                 &frame,
-                |point| {
-                    if point_in_resolved_rounded_rect(point.x, point.y, rect, &radii) {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                },
+                SETTLED_EDGE,
+                |point| rounded_fill_coverage(point, rect, &radii),
             );
         }
     }

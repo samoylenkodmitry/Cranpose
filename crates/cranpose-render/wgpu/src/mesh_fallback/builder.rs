@@ -146,7 +146,7 @@ impl MeshBuilder {
             if let Some(placement) = placement(&run[0]) {
                 for (record, (body, curve)) in (index..).zip(run.iter().zip(curves)) {
                     let edges = record_edges(body, &placement);
-                    let shade = Shade::of(body, curve, &placement, edges, tables);
+                    let shade = Shade::of(body, &placement, tables);
                     let mut vertices = RecordVertices::new(shade, &placement, target);
                     let depth = target.depth(record);
                     strips.clear();

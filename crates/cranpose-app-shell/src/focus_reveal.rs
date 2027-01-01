@@ -1,8 +1,9 @@
 use cranpose_core::{ApplierHandle, MemoryApplier, NodeId};
-use cranpose_render_common::{RenderScene, Renderer};
+use cranpose_render_common::Renderer;
 use cranpose_ui::{
     LayoutBox, RevealHost, ScrollRequest, SemanticsNode, axis_delta,
-    layout::can_skip_scroll_reveal_from_applier, scroll_while_nearer,
+    layout::{bounds_in_container_from_applier, can_skip_scroll_reveal_from_applier},
+    scroll_while_nearer,
 };
 use cranpose_ui_graphics::Rect;
 
@@ -35,7 +36,10 @@ where
     // so an app without a field does not carry it.
     pub(crate) fn reveal_caret(&mut self) {
         if let Some(reveal) = self.app.app_context.due_caret_reveal() {
-            reveal(self);
+            // The table of a borrowed shell holds no code that drops a shell,
+            // which nothing here calls: 6 KB of an ESP32 image.
+            let mut shell = self;
+            reveal(&mut shell);
         }
     }
 
@@ -67,16 +71,7 @@ where
                 .semantics_tree_for_input(&mut self.app)
                 .and_then(|tree| scroll_ancestors(tree.root(), focused))
                 .unwrap_or_default();
-            // A node drawn on a mesh surface shows where its scene's camera
-            // shows it. Its layout bounds, which the reveal reads, do not say
-            // where that is: a scroll by them moves the page for nothing.
-            if ancestors.is_empty()
-                || self.surfaces[index]
-                    .renderer
-                    .scene()
-                    .surface_window_bounds(focused)
-                    .is_some()
-            {
+            if ancestors.is_empty() {
                 continue;
             }
             if remeasure_containers {
@@ -95,11 +90,14 @@ where
 
     fn reveal_within_container(&mut self, index: usize, focused: NodeId, ancestor: NodeId) -> bool {
         scroll_while_nearer(self, |shell| {
-            let surface = &mut shell.surfaces[index];
-            let tree = surface.layout_tree_in_context(&mut shell.app)?;
-            let target = bounds_of(tree.root(), focused)?;
-            let viewport = bounds_of(tree.root(), ancestor)?;
-            let tree = surface.semantics_tree_for_input(&mut shell.app)?;
+            let (target, viewport) = bounds_in_container_from_applier(
+                &shell.app.composition.applier_handle(),
+                ancestor,
+                focused,
+            )
+            .ok()
+            .flatten()?;
+            let tree = shell.surfaces[index].semantics_tree_for_input(&mut shell.app)?;
             scroll_request(semantics_of(tree.root(), ancestor)?, target, viewport)
         })
     }

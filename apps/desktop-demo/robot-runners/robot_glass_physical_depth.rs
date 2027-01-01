@@ -37,7 +37,7 @@ const PROBE_END_DP: f32 = 70.0;
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 fn probe_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .tint(Color::TRANSPARENT)
         .blur_radius(0.0)
         .saturation(1.0)

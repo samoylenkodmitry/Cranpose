@@ -2,7 +2,7 @@ use super::{wgsl::SHAPE_WGSL as SHADER, *};
 
 #[test]
 fn every_built_in_module_validates_for_webgpu() {
-    for (name, source) in wgsl::MODULES {
+    for (name, source) in wgsl::MODULES.into_iter().chain(wgsl::MODULES_WITHOUT_WEBGL) {
         validate_wgsl_module(source).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
@@ -498,7 +498,9 @@ fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() 
     );
     for entry in [
         "mesh_shaded_fs",
+        "mesh_shaded_opaque_fs",
         "mesh_shaded_shadowed_fs",
+        "mesh_shaded_shadowed_opaque_fs",
         "mesh_shaded_shadowed_soft_fs",
         "mesh_shaded_shadowed_soft_masked_fs",
         "mesh_shaded_portal_fs",

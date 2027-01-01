@@ -892,6 +892,7 @@ async function explainerScrollInvariant() {
             format: "png",
             clip: { x: 0, y: 0, width: scrollW, height: scrollH, scale: 1 },
         });
+        const png = Buffer.from(data, "base64");
         const b64 = await cdp.evaluate(`(async () => {
             const img = new Image();
             img.src = 'data:image/png;base64,${data}';
@@ -903,7 +904,7 @@ async function explainerScrollInvariant() {
             for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
             return btoa(bin);
         })()`);
-        return Buffer.from(b64, "base64");
+        return { png, pixels: Buffer.from(b64, "base64") };
     };
     const cropStats = (buf, y0, ch) => {
         const colors = new Set();
@@ -967,7 +968,7 @@ async function explainerScrollInvariant() {
         })()`);
         await cdp.evaluate("window.__clockFrozen = true;");
         await waitPresent();
-        const init = await capture();
+        const { pixels: init } = await capture();
         let headerH = -1;
         for (let y = 45; y < 140; y++) {
             const i = (y * scrollW + 8) * 4;
@@ -1023,17 +1024,25 @@ async function explainerScrollInvariant() {
             }
             await cdp.evaluate("window.__clockFrozen = true;");
             await waitPresent();
-            const img0 = await capture();
-            const stats = cropStats(img0, section.y0, section.ch);
+            const before = await capture();
+            const stats = cropStats(before.pixels, section.y0, section.ch);
             if (stats.colors < MIN_COLORS || stats.nonFlat < 500) {
                 errors.push(`${section.name} did not render visible content (colors=${stats.colors}, nonFlat=${stats.nonFlat})`);
                 continue;
             }
             await scrollTo(section.y + 1);
-            const img1 = await capture();
-            const { diff, maxD, samples } = diffShift(img0, img1, section.y0, section.ch);
+            const after = await capture();
+            const { diff, maxD, samples } = diffShift(before.pixels, after.pixels, section.y0, section.ch);
             if (diff > 0) {
-                errors.push(`${section.name} crawled on 1 px scroll: ${diff} px differ (max ${maxD}; ${samples.join(" ")})`);
+                // Whether a second look at the same frame agrees with the first
+                // tells a picture that settles late from one that depends on
+                // the scroll.
+                const { pixels: later } = await capture();
+                const settled = diffShift(before.pixels, later, section.y0, section.ch).diff;
+                const clock = await cdp.evaluate("window.__vTime");
+                writeFileSync(join(output, `scroll-${section.name}-before.png`), before.png);
+                writeFileSync(join(output, `scroll-${section.name}-after.png`), after.png);
+                errors.push(`${section.name} crawled on 1 px scroll at ${clock} ms: ${diff} px differ, ${settled} on a second look (max ${maxD}; ${samples.join(" ")})`);
             }
         }
         await leave();

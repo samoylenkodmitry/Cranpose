@@ -1,7 +1,7 @@
 use arrayvec::ArrayVec;
 use thiserror::Error;
 
-use crate::{CornerRadii, Point, Rect, RenderEffect, RuntimeShader};
+use crate::{CornerRadii, Point, Rect, RenderEffect, RuntimeShader, float::is_finite_positive};
 
 /// Wire and ABI version of the compositor scoped backdrop metadata contract.
 pub const COMPOSITOR_BACKDROP_CONTRACT_VERSION: u32 = 1;
@@ -301,7 +301,7 @@ impl ScopedBackdropRegion {
         scale: f32,
         mut resolve_shader: impl FnMut(&RuntimeShader) -> Option<TrustedBackdropShaderId>,
     ) -> Result<Self, BackdropContractError> {
-        let safe_scale = if scale.is_finite() && scale > 0.0 {
+        let safe_scale = if is_finite_positive(scale) {
             scale
         } else {
             1.0
@@ -532,10 +532,8 @@ fn validate_region_geometry(
     ];
     let bounds_ok = b.x.is_finite()
         && b.y.is_finite()
-        && b.width.is_finite()
-        && b.height.is_finite()
-        && b.width > 0.0
-        && b.height > 0.0;
+        && is_finite_positive(b.width)
+        && is_finite_positive(b.height);
     let radii_ok = radii.iter().all(|r| r.is_finite() && *r >= 0.0);
     if !bounds_ok || !radii_ok {
         return Err(BackdropContractError::InvalidBounds { region_index });
@@ -585,7 +583,7 @@ fn ceil_nonnegative_u16(value: f32) -> Option<u16> {
 }
 
 fn ceil_nonnegative_u64(value: f32) -> u64 {
-    if !value.is_finite() || value <= 0.0 {
+    if !is_finite_positive(value) {
         return 0;
     }
     let ceiled = value.ceil().min(1_000_000_000.0);

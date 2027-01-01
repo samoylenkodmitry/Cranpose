@@ -252,7 +252,7 @@ fn rail_face(scope: &mut dyn DrawScope, unit: f32) {
         Brush::solid(Color(0.12, 0.12, 0.16, 0.38)),
         CornerRadii::uniform(0.5 * tall),
     );
-    scope.draw_round_rect_at(bar, brass(tall), CornerRadii::uniform(0.5 * tall));
+    scope.draw_round_rect_at(bar, brass(bar), CornerRadii::uniform(0.5 * tall));
     // A notch at each whole number.
     for stop in [0.0, 0.5, 1.0] {
         let x = size.height * 0.5 + (size.width - size.height) * stop;

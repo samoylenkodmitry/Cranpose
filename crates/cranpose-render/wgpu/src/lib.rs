@@ -196,6 +196,7 @@ pub use {
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
     next_backend::{InlineAdoption, NextBackend},
+    pipeline_compiler::set_heap_release,
     present_observer::PresentObserver,
     present_thread::{PresentThread, SurfaceHeld},
 };
@@ -549,35 +550,31 @@ impl WgpuRenderer {
         images: u32,
         kept: bool,
     ) -> Result<PresentOutcome, WgpuRendererError> {
-        let result = self.render_frame(
-            texture,
-            view,
-            texture.width(),
-            texture.height(),
-            frame::ImageContent::Numbered(frame::PresentedImage {
-                index,
-                kept,
-                images,
-            }),
-        );
-        self.end_frame(&result);
-        result
+        let image = wgpu::SurfaceImage {
+            index,
+            kept,
+            images,
+            ..Default::default()
+        };
+        self.render_surface_image_for_tests(texture, view, Some(image))
     }
 
-    /// Draws an image the way a surface that hands out its images cleared,
-    /// as a WebGPU canvas does, has it drawn.
+    /// Draws `image` of a surface the way the present runtime does; `None`
+    /// is an image of a surface that hands out its images cleared, as a
+    /// WebGPU canvas does.
     #[doc(hidden)]
-    pub fn render_cleared_image_for_tests(
+    pub fn render_surface_image_for_tests(
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
+        image: Option<wgpu::SurfaceImage>,
     ) -> Result<PresentOutcome, WgpuRendererError> {
         let result = self.render_frame(
             texture,
             view,
             texture.width(),
             texture.height(),
-            frame::ImageContent::Cleared,
+            image.map_or(frame::ImageContent::Cleared, frame::ImageContent::Numbered),
         );
         self.end_frame(&result);
         result
@@ -787,6 +784,17 @@ impl WgpuRenderer {
             .and_then(|renderer| renderer.pipelines.first_screen_pipelines())
     }
 
+    /// Makes this renderer's first screen last until it drew with no other
+    /// pipeline for two seconds. A run that records the first screen for later
+    /// launches calls this before its first frame: a computer under load may
+    /// take longer than two seconds to draw all of it. Does nothing for a
+    /// renderer that does not draw on the calling thread.
+    pub fn settle_first_screen(&self) {
+        if let Some(renderer) = self.sync_gpu_renderer() {
+            renderer.pipelines.settle_first_screen();
+        }
+    }
+
     /// Builds now the pipelines one set in `records` names: sets
     /// [`Self::first_screen_pipelines`] wrote, one after another, each at the
     /// logical size its first frame drew. A web page calls this as its renderer
@@ -834,6 +842,24 @@ impl WgpuRenderer {
     pub fn begin_first_frame(&self) {
         if let Some(gpu_renderer) = self.sync_gpu_renderer() {
             gpu_renderer.pipelines.compiler.begin_first_frame();
+        }
+    }
+
+    /// Holds back the pipelines that only save time until
+    /// [`Self::showed_first_picture`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn begin_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.begin_first_picture();
+        }
+    }
+
+    /// Tells the renderer that a frame which left out no draw showed. The
+    /// pipelines that only save time build from now on.
+    #[cfg(target_arch = "wasm32")]
+    pub fn showed_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.showed_first_picture();
         }
     }
 

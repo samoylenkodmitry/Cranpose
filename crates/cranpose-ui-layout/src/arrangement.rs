@@ -1,6 +1,6 @@
 //! Arrangement strategies for distributing children along an axis
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use crate::{
     alignment::bias_offset,
@@ -167,47 +167,50 @@ impl LinearArrangement {
         }
     }
 
+    // Where the first child starts and the gap after each one, for the
+    // arrangements that hand out what the children leave: `remaining`.
+    fn start_and_gap(&self, remaining: f32, count: f32) -> (f32, f32) {
+        match *self {
+            Self::Start | Self::SpacedBy(_) | Self::SpacedByAligned { .. } => (0.0, 0.0),
+            Self::End => (remaining, 0.0),
+            Self::Center => (remaining * 0.5, 0.0),
+            Self::SpaceBetween => (0.0, remaining / (count - 1.0).max(1.0)),
+            Self::SpaceAround => {
+                let gap = remaining / count;
+                (gap * 0.5, gap)
+            }
+            Self::SpaceEvenly => {
+                let gap = remaining / (count + 1.0);
+                (gap, gap)
+            }
+        }
+    }
+
     fn arrange_continuous(&self, total_size: f32, sizes: &[f32], out_positions: &mut [f32]) {
-        let count = sizes.len() as f32;
-        let fill = |start: f32, gap: f32, out: &mut [f32]| {
-            let mut cursor = start;
-            for (&size, position) in sizes.iter().zip(out.iter_mut()) {
+        let (Self::SpacedBy(spacing) | Self::SpacedByAligned { spacing, .. }) = *self else {
+            let remaining = total_size - sizes.iter().sum::<f32>();
+            let (mut cursor, gap) = self.start_and_gap(remaining, sizes.len() as f32);
+            for (&size, position) in sizes.iter().zip(out_positions.iter_mut()) {
                 *position = cursor;
                 cursor += size + gap;
             }
+            return;
         };
-        let remaining = || total_size - sizes.iter().sum::<f32>();
-        match *self {
-            Self::Start => fill(0.0, 0.0, out_positions),
-            Self::End => fill(remaining(), 0.0, out_positions),
-            Self::Center => fill(remaining() / 2.0, 0.0, out_positions),
-            Self::SpaceBetween => fill(0.0, remaining() / (count - 1.0).max(1.0), out_positions),
-            Self::SpaceAround => {
-                let gap = remaining() / count;
-                fill(gap / 2.0, gap, out_positions);
-            }
-            Self::SpaceEvenly => {
-                let gap = remaining() / (count + 1.0);
-                fill(gap, gap, out_positions);
-            }
-            Self::SpacedBy(spacing) | Self::SpacedByAligned { spacing, .. } => {
-                let spacing = spacing.max(0.0);
-                let mut occupied = 0.0_f32;
-                for (&size, position) in sizes.iter().zip(out_positions.iter_mut()) {
-                    *position = occupied.min(total_size - size);
-                    let space_after = spacing.min(total_size - *position - size);
-                    occupied = *position + size + space_after;
-                }
-                if let Self::SpacedByAligned { bias, .. } = *self
-                    && let (Some(&last), Some(&last_size)) = (out_positions.last(), sizes.last())
-                {
-                    let occupied = last + last_size;
-                    if occupied < total_size {
-                        let shift = bias_offset(bias, total_size, occupied, 0.0);
-                        for position in out_positions.iter_mut() {
-                            *position += shift;
-                        }
-                    }
+        let spacing = spacing.max(0.0);
+        let mut occupied = 0.0_f32;
+        for (&size, position) in sizes.iter().zip(out_positions.iter_mut()) {
+            *position = occupied.min(total_size - size);
+            let space_after = spacing.min(total_size - *position - size);
+            occupied = *position + size + space_after;
+        }
+        if let Self::SpacedByAligned { bias, .. } = *self
+            && let (Some(&last), Some(&last_size)) = (out_positions.last(), sizes.last())
+        {
+            let occupied = last + last_size;
+            if occupied < total_size {
+                let shift = bias_offset(bias, total_size, occupied, 0.0);
+                for position in out_positions.iter_mut() {
+                    *position += shift;
                 }
             }
         }
@@ -220,83 +223,35 @@ impl Arrangement for LinearArrangement {
         if sizes.is_empty() {
             return;
         }
-        if density <= 0.0 || !density.is_finite() {
+        if !is_finite_positive(density) {
             self.arrange_continuous(total_size, sizes, out_positions);
             return;
         }
 
-        match *self {
-            Self::Start => {
-                if sizes.len() == 1 {
-                    out_positions[0] = 0.0;
-                } else {
-                    Self::fill_positions(density, 0.0, 0.0, sizes, out_positions);
-                }
-            }
-            Self::SpacedBy(spacing) => {
-                let total_px = to_whole_px(total_size, density);
-                let spacing_px = to_whole_px(spacing.max(0.0), density);
-                Self::spaced_positions_px(
-                    density,
-                    spacing_px,
-                    total_px,
-                    sizes,
-                    out_positions,
-                    None,
-                );
-            }
-            Self::SpacedByAligned { spacing, bias } => {
-                let total_px = to_whole_px(total_size, density);
-                let spacing_px = to_whole_px(spacing.max(0.0), density);
-                Self::spaced_positions_px(
-                    density,
-                    spacing_px,
-                    total_px,
-                    sizes,
-                    out_positions,
-                    Some(bias),
-                );
-            }
-            Self::End
-            | Self::Center
-            | Self::SpaceBetween
-            | Self::SpaceAround
-            | Self::SpaceEvenly => {
-                let total_px = to_whole_px(total_size, density);
-                let consumed_px: f32 = sizes.iter().map(|&size| to_whole_px(size, density)).sum();
-                let remaining_px = total_px - consumed_px;
-                let count = sizes.len() as f32;
-                match *self {
-                    Self::End => {
-                        Self::fill_positions(density, remaining_px, 0.0, sizes, out_positions);
-                    }
-                    Self::Center => {
-                        Self::fill_positions(
-                            density,
-                            remaining_px * 0.5,
-                            0.0,
-                            sizes,
-                            out_positions,
-                        );
-                    }
-                    Self::SpaceBetween => {
-                        let gap_px = remaining_px / (count - 1.0).max(1.0);
-                        Self::fill_positions(density, 0.0, gap_px, sizes, out_positions);
-                    }
-                    Self::SpaceAround => {
-                        let gap_px = remaining_px / count;
-                        Self::fill_positions(density, gap_px * 0.5, gap_px, sizes, out_positions);
-                    }
-                    Self::SpaceEvenly => {
-                        let gap_px = remaining_px / (count + 1.0);
-                        Self::fill_positions(density, gap_px, gap_px, sizes, out_positions);
-                    }
-                    Self::Start | Self::SpacedBy(_) | Self::SpacedByAligned { .. } => {
-                        unreachable!()
-                    }
-                }
-            }
+        if let Self::SpacedBy(spacing) | Self::SpacedByAligned { spacing, .. } = *self {
+            let bias = match *self {
+                Self::SpacedByAligned { bias, .. } => Some(bias),
+                _ => None,
+            };
+            Self::spaced_positions_px(
+                density,
+                to_whole_px(spacing.max(0.0), density),
+                to_whole_px(total_size, density),
+                sizes,
+                out_positions,
+                bias,
+            );
+            return;
         }
+        let remaining_px = if *self == Self::Start {
+            0.0
+        } else {
+            let consumed_px: f32 = sizes.iter().map(|&size| to_whole_px(size, density)).sum();
+            to_whole_px(total_size, density) - consumed_px
+        };
+        // Called once: a call in each arm put a copy of the loop in each.
+        let (start_px, gap_px) = self.start_and_gap(remaining_px, sizes.len() as f32);
+        Self::fill_positions(density, start_px, gap_px, sizes, out_positions);
     }
 }
 

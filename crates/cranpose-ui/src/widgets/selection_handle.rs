@@ -453,6 +453,7 @@ pub(crate) fn selection_handle_pointer_input(
                         match event.kind {
                             PointerEventKind::Down if !takes_press() => {}
                             PointerEventKind::Down => {
+                                crate::selection_press::keep_selection();
                                 down_time = Some(event.uptime());
                                 down_pos = event.global_position;
                                 pressed = true;

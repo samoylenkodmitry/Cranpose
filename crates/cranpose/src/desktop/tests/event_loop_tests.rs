@@ -317,8 +317,8 @@ use super::{
     App, ControlFlow, DesktopRect, FramePacingMode, HandedPress, HeldPressStep, LoopControlInputs,
     NativeWindowOptions, NativeWindowPointerState, NativeWindowPollingDragSession,
     NativeWindowPositionObservation, NativeWindowPositionOrigin, PendingNativeWindowPositions,
-    PressBelongsHere, PressToHandOver, PrimaryPointerGesturePollAction, RootId, WindowFocus,
-    WinitWindowId, clamp_rect_to_monitor_delta, desired_frame_latency, event_loop_control_flow,
+    PressBelongsHere, PressToHandOver, RootId, WindowFocus, WinitWindowId,
+    clamp_rect_to_monitor_delta, desired_frame_latency, event_loop_control_flow,
     frame_cap_interval, frame_interval_for_mode, free_running_frame, held_press_after_step,
     held_press_step, held_press_to_hand_over, initial_present_redraw_needed, input_frame_request,
     native_window_drag_poll_deadline, native_window_options_change_is_position_only,
@@ -327,9 +327,9 @@ use super::{
     physical_surface_local_pointer, physical_surface_origin_from_outer,
     physical_surface_rect_contains_pointer, press_belongs_here, press_to_hand_over,
     primary_declaration_host_needs_direct_update, primary_launch_requires_initial_redraw,
-    primary_pointer_gesture_poll_action, primary_surface_redraw_drives_app,
-    primary_viewport_for_surface_size, primary_window_should_show, should_chain_no_vsync_redraw,
-    surface_reconfigure_requires_redraw,
+    primary_pointer_poll::{PrimaryPointerGesturePollAction, primary_pointer_gesture_poll_action},
+    primary_surface_redraw_drives_app, primary_viewport_for_surface_size,
+    primary_window_should_show, should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
 };
 use crate::app_launcher::AppSettings;
 
@@ -1119,27 +1119,27 @@ fn visible_primary_viewport_uses_actual_surface_size() {
 fn a_primary_that_wraps_its_content_asks_for_each_new_content_size_once() {
     let content = |width, height| Some(cranpose_ui::Size::new(width, height));
     assert_eq!(
-        super::primary_wrap_request(None, None),
+        super::primary_wrap::primary_wrap_request(None, None),
         None,
         "nothing laid out, nothing asked"
     );
     assert_eq!(
-        super::primary_wrap_request(content(0.0, 40.0), None),
+        super::primary_wrap::primary_wrap_request(content(0.0, 40.0), None),
         None,
         "content without area is nothing to wrap"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 463.5), None),
+        super::primary_wrap::primary_wrap_request(content(275.0, 463.5), None),
         Some((275, 464)),
         "the window is whole pixels around the content"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 463.5), Some((275, 464))),
+        super::primary_wrap::primary_wrap_request(content(275.0, 463.5), Some((275, 464))),
         None,
         "the size already asked for is not asked for again"
     );
     assert_eq!(
-        super::primary_wrap_request(content(275.0, 348.0), Some((275, 464))),
+        super::primary_wrap::primary_wrap_request(content(275.0, 348.0), Some((275, 464))),
         Some((275, 348)),
         "a pane gone shrinks the window"
     );

@@ -68,6 +68,24 @@ fn space_around_and_end_follow_the_remaining_space() {
 }
 
 #[test]
+fn without_a_pixel_grid_the_children_share_the_exact_remaining_space() {
+    let sizes = [10.0, 15.5, 20.0];
+    let arrange = |arrangement| arranged(arrangement, 0.0, 100.0, &sizes);
+    assert_eq!(arrange(LinearArrangement::Start), [0.0, 10.0, 25.5]);
+    assert_eq!(arrange(LinearArrangement::End), [54.5, 64.5, 80.0]);
+    assert_eq!(arrange(LinearArrangement::Center), [27.25, 37.25, 52.75]);
+    assert_eq!(arrange(LinearArrangement::SpaceBetween), [0.0, 37.25, 80.0]);
+    assert_eq!(
+        arrange(LinearArrangement::SpaceEvenly),
+        [13.625, 37.25, 66.375]
+    );
+    let around = arrange(LinearArrangement::SpaceAround);
+    for (position, expected) in around.iter().zip([9.083_333, 37.25, 70.916_67]) {
+        assert!((position - expected).abs() < 1e-4, "{around:?}");
+    }
+}
+
+#[test]
 fn spaced_by_puts_a_device_pixel_spacing_between_children() {
     assert_eq!(
         arranged(LinearArrangement::spaced_by(5.0), 1.0, 40.0, &[10.0, 10.0]),

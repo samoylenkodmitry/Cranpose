@@ -1,5 +1,6 @@
 package com.compose_rs.demo;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Context;
@@ -12,6 +13,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
@@ -91,17 +93,72 @@ public final class CranposeAccessibilityNavigationTest {
         UiAutomation automation = instrumentation.getUiAutomation();
         try (ActivityScenario<CranposeActivity> scenario = launchScreen()) {
             awaitPage(automation, "Library page", "Settings page");
-            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            Rect window = new Rect();
+            scenario.onActivity(activity -> {
+                View view = activity.getWindow().getDecorView();
+                window.set(0, 0, view.getWidth(), view.getHeight());
+            });
+            // The animation that opens a window scales the bounds that a service reads.
+            long deadline = SystemClock.uptimeMillis() + 5000;
+            AccessibilityNodeInfo root;
             Rect bounds = new Rect();
-            root.getBoundsInScreen(bounds);
+            do {
+                SystemClock.sleep(100);
+                root = automation.getRootInActiveWindow();
+                root.getBoundsInScreen(bounds);
+            } while (bounds.width() != window.width() && SystemClock.uptimeMillis() < deadline);
             assertTrue("The root must be enabled", root.isEnabled());
             assertTrue("The root must be visible", root.isVisibleToUser());
-            scenario.onActivity(activity -> {
-                View window = activity.getWindow().getDecorView();
-                assertEquals("The root must be as wide as the window", window.getWidth(), bounds.width());
-                assertEquals("The root must be as high as the window", window.getHeight(), bounds.height());
-            });
+            assertEquals("The root must be as wide as the window", window.width(), bounds.width());
+            assertEquals("The root must be as high as the window", window.height(), bounds.height());
         }
+    }
+
+    /** The app builds its tree for the first read, so one read has to find the page. */
+    @Test
+    public void oneReadFindsThePageThatNoServiceReadBefore() {
+        assertTheFirstReadFindsThePage(Lifecycle.State.RESUMED);
+    }
+
+    /** Behind a dialog or beside another app the activity is paused and draws nothing. */
+    @Test
+    public void oneReadFindsThePageOfAPausedActivity() {
+        assertTheFirstReadFindsThePage(Lifecycle.State.STARTED);
+    }
+
+    private void assertTheFirstReadFindsThePage(Lifecycle.State state) {
+        Context context = instrumentation.getTargetContext();
+        UiAutomation automation =
+                instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+        awaitAccessibilityDisabled(context);
+        try (ActivityScenario<CranposeActivity> scenario = launchScreen()) {
+            awaitBackground(automation, CranposeAccessibilityNavigationTest::blue,
+                    "The page must be on the screen before it is read");
+            scenario.moveToState(state);
+            automation = instrumentation.getUiAutomation();
+            AccessibilityServiceInfo service = automation.getServiceInfo();
+            service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            automation.setServiceInfo(service);
+            List<String> labels = new ArrayList<>();
+            for (AccessibilityWindowInfo window : awaitAppWindows(automation)) {
+                visit(window.getRoot(), "Library page", labels);
+            }
+            assertTrue("The first read must find the page; hierarchy=" + labels,
+                    labels.contains("Library page"));
+        }
+    }
+
+    /** The windows of apps on the screen. Their content stays unread. */
+    private static List<AccessibilityWindowInfo> awaitAppWindows(UiAutomation automation) {
+        long deadline = SystemClock.uptimeMillis() + 3000;
+        List<AccessibilityWindowInfo> windows = new ArrayList<>();
+        do {
+            SystemClock.sleep(100);
+            for (AccessibilityWindowInfo window : automation.getWindows()) {
+                if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) windows.add(window);
+            }
+        } while (windows.isEmpty() && SystemClock.uptimeMillis() < deadline);
+        return windows;
     }
 
     private ActivityScenario<CranposeActivity> launchScreen() {

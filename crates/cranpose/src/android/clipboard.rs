@@ -9,7 +9,10 @@ use jni::{
     objects::{JObjectArray, JString, JValue},
 };
 
-use super::jni::{clear_pending_android_jni_exception, with_android_activity_env};
+use super::{
+    accessibility::while_app_waits,
+    jni::{clear_pending_android_jni_exception, with_android_activity_env},
+};
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
     set_platform_clipboard_service(Arc::new(AndroidRichClipboard { app }));
@@ -64,18 +67,19 @@ fn read_android_clip(
     app: &android_activity::AndroidApp,
 ) -> Result<(String, String, String), ClipboardError> {
     with_android_activity_env(app, |env, activity| {
-        let obj = env
-            .call_method(
+        let obj = while_app_waits(|| {
+            env.call_method(
                 &activity,
                 jni_str!("cranposeClipboardGetRich"),
                 jni_sig!("()[Ljava/lang/String;"),
                 &[],
             )
-            .and_then(jni::JValueOwned::l)
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
+        })
+        .and_then(jni::JValueOwned::l)
+        .map_err(|error| {
+            clear_pending_android_jni_exception(env);
+            error.to_string()
+        })?;
         let array = env
             .cast_local::<JObjectArray<JString>>(obj)
             .map_err(|error| error.to_string())?;

@@ -1,6 +1,6 @@
 // The runs that record a web app's first screen: the page in headless Chrome
-// at a phone's and a desktop's viewport, on WebGL and on the backend the page
-// picks itself.
+// at a phone's viewport and at a desktop's on a dense and on a plain screen, on
+// WebGL and on the backend the page picks itself.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -24,7 +24,10 @@ async function withTries(name, run) {
 }
 
 // The viewports a first screen is recorded at: a phone's, with its user
-// agent, and a desktop window's.
+// agent, and a desktop's window on a dense screen and on a plain one. An app may
+// smooth its edges with other pipelines on a plain screen. The density of 1.5 is
+// nearest to those from 1 to 1.7. Each run has a size of its own: the app and the
+// page's script pick the framework's pipelines by size alone.
 const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
     {
         width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true,
@@ -33,6 +36,7 @@ const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
         glQuery: phone,
     },
     { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false, query: desktop, glQuery: desktopGl },
+    { width: 1366, height: 768, deviceScaleFactor: 1.5, mobile: false, query: desktop, glQuery: desktopGl },
 ];
 
 // Serves the built site in SITE and opens SITE/PAGE once for each run, with
@@ -86,7 +90,7 @@ export async function recordFirstScreens({ site, page, profile, queries = [], se
             }
         };
         for (const [viewport, url] of viewports(queries).flatMap(urls)) {
-            const name = `${viewport.width}x${viewport.height} ${url.search || "(own backend)"}`;
+            const name = `${viewport.width}x${viewport.height}@${viewport.deviceScaleFactor} ${url.search || "(own backend)"}`;
             await withTries(name, () => record(name, viewport, url));
         }
     } finally {

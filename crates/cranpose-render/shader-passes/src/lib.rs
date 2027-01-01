@@ -19,6 +19,7 @@ mod operands;
 mod operations;
 mod shade_alpha;
 mod trusted_backdrop;
+mod whole_draws;
 
 /// Names the code of these passes: it changes with any of their source files,
 /// so a cache of the shaders that they wrote drops what other code wrote.

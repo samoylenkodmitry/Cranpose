@@ -84,6 +84,7 @@ impl FieldPointer {
         pointer.feed_hold(event);
         match event.kind {
             PointerEventKind::Down => {
+                crate::selection_press::keep_selection();
                 if event.source.is_touch_like() && !pointer.repeats_tap(event) {
                     gesture.anchor.set(None);
                     gesture.down.set(event.position);

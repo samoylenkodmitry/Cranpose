@@ -1,6 +1,89 @@
-use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
+use std::time::Duration;
+
+use cranpose_app_shell::AppShell;
+use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
 
 pub(crate) type FrameSample = (CapturedFrame, RenderStatsSnapshot);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptFrameMode {
+    Fresh,
+    Kept,
+}
+
+pub(crate) const SWAPCHAIN_PARITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const SWAPCHAIN_PARITY_FRAME: Duration = Duration::from_nanos(16_666_667);
+
+const SWAPCHAIN_PARITY_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST)
+    .union(wgpu::TextureUsages::TEXTURE_BINDING);
+
+pub(crate) struct SwapchainParityTargets {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    kept: (wgpu::Texture, wgpu::TextureView),
+    fresh: (wgpu::Texture, wgpu::TextureView),
+    buffer_width: u32,
+}
+
+impl SwapchainParityTargets {
+    pub(crate) fn new(
+        renderer: &WgpuRenderer,
+        (buffer_width, buffer_height): (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = renderer.try_device().expect("device").clone();
+        let queue = renderer.try_queue_for_tests().expect("queue").clone();
+        let kept = super::render_target(
+            &device,
+            buffer_width,
+            buffer_height,
+            format,
+            SWAPCHAIN_PARITY_USAGES,
+        );
+        let fresh = super::render_target(
+            &device,
+            buffer_width,
+            buffer_height,
+            format,
+            SWAPCHAIN_PARITY_USAGES,
+        );
+        Self {
+            device,
+            queue,
+            kept,
+            fresh,
+            buffer_width,
+        }
+    }
+
+    pub(crate) fn draw_and_compare(
+        &self,
+        shell: &mut AppShell<WgpuRenderer>,
+        frame: Duration,
+        label: &str,
+        mode: KeptFrameMode,
+    ) -> RenderStatsSnapshot {
+        shell.update_after_exact_interval(frame);
+        let kept = mode == KeptFrameMode::Kept;
+        super::draw_settled(shell.renderer(), |renderer| {
+            renderer.render_swapchain_image_for_tests(&self.kept.0, &self.kept.1, 0, 1, kept)
+        })
+        .expect("kept frame renders");
+        let stats = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("frame statistics");
+        let kept_pixels = super::read_texture(&self.device, &self.queue, &self.kept.0);
+
+        super::render_drawn(shell.renderer(), &self.fresh.0, &self.fresh.1)
+            .expect("fresh frame renders");
+        let fresh_pixels = super::read_texture(&self.device, &self.queue, &self.fresh.0);
+        super::assert_same_bytes(label, self.buffer_width, &kept_pixels, &fresh_pixels);
+        stats
+    }
+}
 
 // How a page is drawn: `toggle` is a debug toggle that is on meanwhile.
 pub(crate) struct PageRun {
@@ -27,7 +110,7 @@ pub(crate) fn capture_page_pair(
             cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
         }
         let root_key = cranpose_core::location_key(file!(), line!(), column!());
-        let mut shell = cranpose_app_shell::AppShell::new(renderer, root_key, spec.page);
+        let mut shell = AppShell::new(renderer, root_key, spec.page);
         shell.set_viewport(width as f32, height as f32);
         shell.set_buffer_size(width, height);
         shell.update();

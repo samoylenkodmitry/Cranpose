@@ -6,6 +6,8 @@
 //! ones Flutter's `IOSScrollViewFlingVelocityTracker` fits to
 //! `scrollViewWillEndDragging(_:withVelocity:targetContentOffset:)`.
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 const HISTORY_SIZE: usize = 20;
 
 // The weights of the velocities between the last four samples, the newest
@@ -97,7 +99,7 @@ impl VelocityTracker1D {
 
     /// Calculates the velocity in units/second, capped to `max_velocity`.
     pub fn calculate_velocity_with_max(&self, max_velocity: f32) -> f32 {
-        if !max_velocity.is_finite() || max_velocity <= 0.0 {
+        if !is_finite_positive(max_velocity) {
             return 0.0;
         }
 

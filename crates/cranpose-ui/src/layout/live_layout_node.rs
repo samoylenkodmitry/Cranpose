@@ -142,12 +142,6 @@ impl LiveLayoutNode<'_> {
         self.parts().layout_state().is_placed()
     }
 
-    // Whether the parent's last measure placed the node.
-    #[inline]
-    pub(super) fn has_in_parent(&self) -> bool {
-        self.parts().record().has_in_parent()
-    }
-
     // Where the parent's last measure placed the node, given the parent's
     // content offset.
     pub(super) fn in_parent(&self, parent_content_offset: Point) -> Option<Point> {
@@ -160,7 +154,10 @@ impl LiveLayoutNode<'_> {
     // Notes that the parent's measure placed the node at its retained position.
     #[inline]
     pub(super) fn keep_in_parent(&self) {
-        self.parts().record().settle(InParent::Placed);
+        self.parts().record().settle(
+            InParent::Placed,
+            super::layout_child_measure_state::ReadIntrinsicsCarry::Fresh.flag_mask(),
+        );
     }
 
     #[inline]

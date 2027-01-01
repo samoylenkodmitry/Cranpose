@@ -108,7 +108,7 @@ bake :: proc(root: string, scale, tile, density: f32) -> [dynamic]u8 {
 			n += 1
 			sizes[weight][i] = u8(n)
 			f := &faces[n]
-			ui.bake_font(&f.font, &atlas, b, em, density, []bool{})
+			ui.bake_font(&f.font, &atlas, b, em, density, []u64{})
 			height := f.font.ascent - f.font.descent
 			f.leading = max(1, math.round(height * density)) / density
 			if gauntlet && (index == 3 && weight == 0 || index == 6 && weight == 1) {
@@ -236,12 +236,15 @@ sk_path :: proc "c" (data: [^][2]f32, n: int, rgb: u32, width, bottom: f32) {
 scale_one :: proc(win: ^platform.Window) {
 	if os.get_env("SKJAR_SCALE_ONE", context.temp_allocator) != "1" || win.scale == platform.SCALE_UNIT do return
 	n := &win.native.x11
-	if n.display == nil do return
+	if !n.open || n.window == 0 do return
+	dpy := x.OpenDisplay(nil)
+	if dpy == nil do return
+	defer x.CloseDisplay(dpy)
 	win.scale = platform.SCALE_UNIT
 	win.width, win.height = WIDTH, HEIGHT
 	win.native.pixels = {WIDTH, HEIGHT}
-	x.ResizeWindow(n.display, n.window, WIDTH, HEIGHT)
-	x.Flush(n.display)
+	x.ResizeWindow(dpy, x.Window(n.window), WIDTH, HEIGHT)
+	x.Flush(dpy)
 }
 
 main :: proc() {

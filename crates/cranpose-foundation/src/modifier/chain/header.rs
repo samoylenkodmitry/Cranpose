@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::{
     NodeCapabilities,
-    packed::{MAX_PACKED_CODECS, PackedCodecId},
+    packed_codec::{MAX_PACKED_CODECS, PackedCodecId},
 };
 
 const CAPS_MASK: u16 = 0x01ff;

@@ -257,7 +257,7 @@ fn assert_native_spectral_profile(
             let index = u32(floor(select(input.uv.y * size.y, input.uv.x * size.x, {horizontal})));
             let measured = fields[min(index, 41u)];
             let scene = GlassScene(vec2<f32>(0.0), size, 0.0, 0u, vec2<f32>(1.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec2<f32>(1.0, 0.0), 1.0, 1.0,
-                vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
+                vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0, GlassRipple(0.0, 0.0, 0.0, vec2<f32>(0.0), 0.0, 0.0, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 0.0, GlassLean(vec2<f32>(0.0), 0.0, 0.0, 0.0)));
             let field = EdgeLensRay(scene, vec2<f32>(0.0), size, measured.x, 112.24138, 1.0, 1.0, vec2<f32>(0.0), measured.yz, 0.0);
             let spectrum = edge_spectrum(field.lens_refraction, 4.09435, 1.0);
             let dispersed = sample_chromatic_edge_lens(map_of(region_extent()), input.uv, size, field, spectrum);
@@ -1029,5 +1029,73 @@ fn changing_glass_modes_keeps_specialized_and_general_pixels_equal() {
             &captures[1].pixels,
             1,
         );
+    }
+}
+
+#[test]
+fn glass_corners_follow_the_grouped_card_at_each_density() {
+    use cranpose_liquid::{Glass, GlassDynamics, LiquidColors, LiquidShape};
+    let corners = [
+        (8_u32, 16_u32, 4.0_f32),
+        (120, 16, 16.0),
+        (120, 48, 24.0),
+        (8, 48, 10.0),
+    ];
+    let captures: Vec<_> = {
+        let mut renderer = support::headless_renderer().expect("corner capture");
+        let mut out = Vec::new();
+        for scale in [1_u32, 2] {
+            renderer.set_root_scale(scale as f32);
+            let mut capture = |shape| {
+                let mut root = striped_surface(true, true);
+                let Some(RenderNode::Layer(layer)) = root.children.last_mut() else {
+                    panic!("missing glass layer")
+                };
+                layer.graphics_layer.backdrop_effect = Some(
+                    Glass::regular()
+                        .no_clip()
+                        .shadow(false)
+                        .shape(shape)
+                        .backdrop_effect(
+                            &LiquidColors::dark(Color::BLACK),
+                            scale as f32,
+                            GlassDynamics::default(),
+                        ),
+                );
+                renderer.scene_mut().describe(&root);
+                renderer
+                    .capture_frame(160 * scale, 96 * scale)
+                    .expect("frame")
+            };
+            let card = capture(LiquidShape::Corners(
+                cranpose_ui_graphics::RoundedCornerShape::new(4.0, 16.0, 24.0, 10.0),
+            ));
+            let refs = corners
+                .iter()
+                .map(|&(x, y, radius)| (x, y, radius, capture(LiquidShape::RoundedRect(radius))))
+                .collect::<Vec<_>>();
+            out.push((scale, card, refs));
+        }
+        drop(renderer);
+        out
+    };
+    for (scale, card, refs) in captures {
+        for (x, y, radius, reference) in refs {
+            let mut worst = 0;
+            for row in y * scale..(y + 32) * scale {
+                let first = ((row * card.width + x * scale) * 4) as usize;
+                let range = first..first + 32 * scale as usize * 4;
+                for (actual, expected) in card.pixels[range.clone()]
+                    .iter()
+                    .zip(&reference.pixels[range])
+                {
+                    worst = worst.max(actual.abs_diff(*expected));
+                }
+            }
+            assert!(
+                worst <= 1,
+                "scale {scale} corner {x},{y} radius {radius}: pixel error {worst}"
+            );
+        }
     }
 }

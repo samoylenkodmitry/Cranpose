@@ -890,3 +890,77 @@ fn single_line_short_band_reach_matches_two_run_slow_path() {
         "at least one single-run case must extend ink reach past its line box"
     );
 }
+
+#[test]
+fn line_matches_glyphs_recognizes_unchanged_and_shifted_lines_and_rejects_edits() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let base_text = "alpha beta gamma\ndelta epsilon zeta\neta theta iota";
+    let edited_text = "alpha beta gamma\ndelta CHANGED zeta\neta theta iota";
+    let inserted_text = "alpha beta gamma\nnewly inserted line\ndelta epsilon zeta\neta theta iota";
+
+    let base = layout(
+        &resolver,
+        base_text,
+        TextDirection::Content,
+        TextAlign::Start,
+        300.0,
+    );
+    let edited = layout(
+        &resolver,
+        edited_text,
+        TextDirection::Content,
+        TextAlign::Start,
+        300.0,
+    );
+    let inserted = layout(
+        &resolver,
+        inserted_text,
+        TextDirection::Content,
+        TextAlign::Start,
+        300.0,
+    );
+
+    assert!(
+        edited.line_matches_glyphs(0, &base, 0),
+        "unchanged prefix line must match"
+    );
+    assert!(
+        !edited.line_matches_glyphs(1, &base, 1),
+        "edited middle line must not match"
+    );
+    assert!(
+        edited.line_matches_glyphs(2, &base, 2),
+        "unchanged suffix line with shifted byte offsets must match"
+    );
+    assert!(
+        inserted.line_matches_glyphs(2, &base, 1) && inserted.line_matches_glyphs(3, &base, 2),
+        "lines shifted down by an insertion must match their prior line indices"
+    );
+    assert!(
+        base.glyphs_stay_within_lines(),
+        "plain Roboto paragraph stays within its line boxes"
+    );
+
+    let justified_short = layout(
+        &resolver,
+        "one two three\nfour",
+        TextDirection::Content,
+        TextAlign::Justify,
+        240.0,
+    );
+    let justified_long = layout(
+        &resolver,
+        "one two three\nfour five six seven\neight",
+        TextDirection::Content,
+        TextAlign::Justify,
+        240.0,
+    );
+    assert!(
+        justified_long.line_matches_glyphs(0, &justified_short, 0),
+        "unchanged first justified line still matches"
+    );
+    assert!(
+        !justified_long.line_matches_glyphs(1, &justified_short, 1),
+        "previously last line that became justified no longer matches"
+    );
+}

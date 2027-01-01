@@ -214,6 +214,7 @@ Android and iOS file pickers register through the `cranpose` platform backends. 
 
 ## Links
 
+- [Services and patterns](https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/services.md): each task with its feature, its calls and its build script line
 - [API documentation](https://docs.rs/cranpose-services/latest/cranpose_services/)
 - [Source and examples](https://github.com/samoylenkodmitry/Cranpose/tree/main/crates/cranpose-services)
 - [Cranpose guide](https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/guide.md)

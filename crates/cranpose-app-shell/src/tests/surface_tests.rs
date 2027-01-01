@@ -168,6 +168,7 @@ fn reader_reveal_scrolls_only_the_window_that_owns_the_target() {
     assert!(shell.accessibility_reveal(target));
     assert_eq!(primary.value(), 0.0);
     assert_eq!(secondary.value(), secondary.max_value());
+    shell.update();
     assert_eq!(coordinates.get().bounds().y, 52.0);
     assert!(!shell.accessibility_reveal(target));
 }

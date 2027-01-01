@@ -2,12 +2,14 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 use super::{InvalidationCallbacks, app_owned_invalidation_callback};
 
 const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
 
 fn rubber_band(raw: f32, dimension: f32) -> f32 {
-    if !dimension.is_finite() || dimension <= 0.0 {
+    if !is_finite_positive(dimension) {
         return raw;
     }
     let x = raw.abs();
@@ -16,7 +18,7 @@ fn rubber_band(raw: f32, dimension: f32) -> f32 {
 }
 
 fn rubber_band_inverse(visible: f32, dimension: f32) -> f32 {
-    if !dimension.is_finite() || dimension <= 0.0 {
+    if !is_finite_positive(dimension) {
         return visible;
     }
     let c = RUBBER_BAND_COEFFICIENT;
@@ -53,7 +55,7 @@ impl OverscrollEffect {
     }
 
     pub(crate) fn set_dimension(&self, dimension: f32) {
-        if !dimension.is_finite() || dimension <= 0.0 {
+        if !is_finite_positive(dimension) {
             return;
         }
         self.inner.dimension.set(dimension);

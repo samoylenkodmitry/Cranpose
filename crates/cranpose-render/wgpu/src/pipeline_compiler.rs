@@ -5,6 +5,8 @@ use std::sync::{Arc, atomic::Ordering};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
+mod heap_release;
+#[cfg(not(target_arch = "wasm32"))]
 mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod spawn_failure;
@@ -13,6 +15,8 @@ mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use compile_hold::{CompileHoldGuard, CompileHoldPoint};
+#[cfg(not(target_arch = "wasm32"))]
+pub use heap_release::set_heap_release;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -158,8 +162,9 @@ pub(crate) enum CompileLane {
     /// A frame drew without this pipeline, with a stand-in, a placeholder or
     /// fallback triangles, or left its draw out, until it is ready.
     Demanded,
-    /// A glass drew its last look in place of this pipeline's: built behind
-    /// the demanded ones.
+    /// The frame drew without this pipeline: a glass its last look, or a
+    /// surface with a pipeline that costs more. Built behind the demanded
+    /// ones.
     Covered,
     /// No frame has asked for this pipeline yet; it is built ahead of its
     /// first use.
@@ -259,7 +264,18 @@ struct Queues {
     // Asked by frames with no compile or by the app's rest: the idle threads
     // let go once no job is left (`worker_pool::RELEASE_AFTER_IDLE_FRAMES`).
     #[cfg(not(target_arch = "wasm32"))]
-    release: bool,
+    release: Release,
+}
+
+// How far the idle compiler threads are with letting go.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Release {
+    #[default]
+    Unasked,
+    Asked,
+    // No warm-up thread is left and the heap's free pages went back.
+    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +294,7 @@ impl Queues {
     fn push(&mut self, lane: CompileLane, job: Job) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.release = false;
+            self.release = Release::Unasked;
         }
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
@@ -325,9 +341,26 @@ impl Queues {
         }
     }
 
+    // Whether the thread that let go under this lock is the one that releases
+    // the heap: the free pages of a warm-up thread come with its end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn takes_heap_release(&mut self) -> bool {
+        let takes = self.release == Release::Asked && self.warm_up_alive == 0;
+        if takes {
+            self.release = Release::Done;
+        }
+        takes
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn has_any_job(&self) -> bool {
         !self.stand_ins.is_empty() || !self.demanded.is_empty() || !self.warm_up.is_empty()
+    }
+
+    // Whether a thread has something to do: a job or the ask to let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_work(&self) -> bool {
+        self.has_any_job() || self.release == Release::Asked
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -693,6 +726,40 @@ impl PipelineCompiler {
         }
     }
 
+    // The lane of a pipeline whose draw looks the same without it, or `None`
+    // while its build would hold up the first picture or the frames after it.
+    // A page on the web that always moves runs no warm-ups.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(unused_variables, reason = "native builds compile on threads")
+    )]
+    pub(crate) fn spare_lane(&self, device: &wgpu::Device) -> Option<CompileLane> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(CompileLane::WarmUp)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            (!self.first_frame.awaits_picture.get()
+                && !self.first_frame.drawing.get()
+                && !self.frames_wait_for_builds(device))
+            .then_some(CompileLane::Covered)
+        }
+    }
+
+    // The builds of `spare_lane` wait until a frame that left out no draw shows.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn begin_first_picture(&self) {
+        self.first_frame.awaits_picture.set(true);
+    }
+
+    // A frame that left out no draw showed, so the builds of `spare_lane` hold
+    // up no first picture.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn showed_first_picture(&self) {
+        self.first_frame.awaits_picture.set(false);
+    }
+
     // The browser compiles the pipelines created from now on in the
     // background, so the warm-ups that waited for it may build.
     #[cfg(target_arch = "wasm32")]
@@ -703,6 +770,13 @@ impl PipelineCompiler {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_compiling_in_background(&self) -> bool {
         self.compiling_in_background.get()
+    }
+
+    // Builds the pipelines of a page that records its first screen for later
+    // launches: a scene in motion does not hold them back.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn begin_recording(&self) {
+        self.paced_landing.begin_recording();
     }
 
     /// Starts a frame drawn while none has shown whole yet: the jobs queued
@@ -803,8 +877,10 @@ impl PipelineCompiler {
     // app rests: warm-up threads exit and parsed shader modules drop.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_when_idle(&self) {
-        if let Some(workers) = self.workers.as_ref() {
-            workers.pool.release_when_idle();
+        if let Some(workers) = self.workers.as_ref()
+            && workers.pool.release_when_idle()
+        {
+            workers.pool.start_pending_off_frame();
         }
     }
 

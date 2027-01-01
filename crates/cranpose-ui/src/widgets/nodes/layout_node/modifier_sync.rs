@@ -125,6 +125,124 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    fn sync_parts_fresh(
+        parts: &mut Rc<crate::widgets::nodes::LayoutParts>,
+        sync: impl FnOnce(&mut crate::layout::LayoutRuntimeState) -> bool,
+    ) {
+        if let Some(unique) = Rc::get_mut(parts)
+            && sync(unique.runtime_state_mut())
+        {
+            unique.cache().clear_modifier_dirty();
+        }
+    }
+
+    pub(crate) fn fill_fresh_packed(&mut self, packed: crate::modifier::packed::Packed) -> bool {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || !self.modifier_chain.init_fresh_packed(packed)
+        {
+            return false;
+        }
+        let caps = self.modifier_capabilities();
+        if caps.intersects(NodeCapabilities::DRAW) {
+            self.mark_modifier_slices_dirty();
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            let revision = self
+                .modifier_chain
+                .revision()
+                .map_or(0, std::num::NonZeroU32::get);
+            let density_id = self.density_id;
+            let direction = self.modifier_chain.layout_direction();
+            Self::sync_parts_fresh(&mut self.parts, |state| {
+                if !caps.contains(NodeCapabilities::LAYOUT) {
+                    state.sync_fresh_empty(revision, density_id)
+                } else {
+                    state.sync_fresh_packed(&packed, direction, revision, density_id)
+                }
+            });
+        }
+        true
+    }
+
+    pub(crate) fn can_fill_fresh_text_node(&self) -> bool {
+        self.id.get().is_none()
+            && !cranpose_core::Node::is_virtual(self)
+            && self.modifier_chain.can_init_fresh_chain()
+    }
+
+    pub(crate) fn fill_fresh_text_node(
+        &mut self,
+        text: crate::widgets::StaticText,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+    ) {
+        let density_id = self.density_id;
+        let handle = self
+            .modifier_chain
+            .init_fresh_text_node(text, style, options, density_id);
+        self.mark_modifier_slices_dirty();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(handle) = handle {
+            let revision = std::num::NonZeroU32::MIN.get();
+            Self::sync_parts_fresh(&mut self.parts, |state| {
+                state.sync_fresh_text_slab(handle, revision, density_id)
+            });
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        let _ = handle;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn fill_fresh_empty(&mut self) {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || self.is_window_root()
+            || !self.modifier_chain.chain().is_empty()
+            || self.modifier_chain.chain().is_attached()
+        {
+            return;
+        }
+        let revision = self.modifier_chain.ensure_fresh_revision();
+        let density_id = self.density_id;
+        Self::sync_parts_fresh(&mut self.parts, |state| {
+            state.sync_fresh_empty(revision, density_id)
+        });
+    }
+
+    // Eagerly syncs a freshly filled node's coordinator chain while its
+    // modifier chain and parts are already in L1, letting fresh leaves take
+    // the direct-`LayoutParts` path on their first measure pass.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn sync_fresh_coordinator_chain(&mut self) {
+        if !self.parts.cache().modifier_dirty()
+            || self.is_window_root()
+            || cranpose_core::Node::is_virtual(self)
+        {
+            return;
+        }
+        let Self {
+            parts,
+            modifier_chain,
+            density_id,
+            ..
+        } = self;
+        let density_id = *density_id;
+        if modifier_chain.chain().is_empty() && !modifier_chain.chain().is_attached() {
+            let revision = modifier_chain.ensure_fresh_revision();
+            Self::sync_parts_fresh(parts, |state| state.sync_fresh_empty(revision, density_id));
+            return;
+        }
+        Self::sync_parts_fresh(parts, |state| {
+            state.sync_fresh_chain(modifier_chain, density_id)
+        });
+    }
+
     // The node after `modifier`'s elements in the node's chain, when the
     // chain holds them and that one node more, and a set of an equal
     // modifier would leave the chain as it is: `None` too for a chain that

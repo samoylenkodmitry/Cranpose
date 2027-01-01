@@ -318,6 +318,9 @@ esp32-qemu-check-esp32: _disk-guard
 esp32-hot-code-check:
     python3 scripts/esp32/hot_code.py --stale 5 --image {{esp32_elf}} --image {{esp32_busy_elf}} {{esp32_hot_code}}/esp32s3.ld {{esp32_hot_code}}/esp32s3.order {{esp32_hot_code}}/esp32.ld {{esp32_hot_code}}/esp32.order
 
+# The boards' firmware checks of the main lane and the nightly.
+esp32-check: esp32-clippy esp32-qemu-check esp32-qemu-check-esp32 esp32-size-budget esp32-hot-code-check
+
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build
     python3 scripts/esp32/qemu_run.py --elf {{esp32_elf}} --partitions {{esp32_demo}}/partitions.csv --window
@@ -411,8 +414,11 @@ clippy-robot:
 # The third line lints the Android media backend, which no in-repo app
 # enables: it gathered lint errors unseen until an app turned `media` on. It
 # also lints the video import, which the demo's platform crate leaves out.
+#
+# One ABI of each pointer width: no Android source asks for x86.
 clippy-android:
-    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
+    python3 scripts/ci/check_android_call_ui.py
+    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
     cargo clippy --target aarch64-linux-android -p cranpose --no-default-features --features android -- -D warnings -A clippy::missing_const_for_thread_local
     cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video -- -D warnings -A clippy::missing_const_for_thread_local
 
@@ -748,6 +754,11 @@ layout-parity out="target/layout-parity": _benchmark-python layout-parity-check
 steady-ledger *args:
     scripts/perf/steady_ledger.sh {{args}}
 
+# Write the ledger's budgets that fell in every one of these rows files, which
+# `just steady-ledger --repeats 3` leaves in target/steady-ledger.
+steady-ledger-lower +rows:
+    scripts/perf/steady_ledger.sh --lower scripts/perf/steady_ledger_budget.txt {{rows}}
+
 # Arena occlusion-cut scan benchmark (#2616): mixed segments with many small
 # shapes, large strokes and late large fills. Nightly runs it.
 bench-occlusion-cut-scan *args:
@@ -1041,7 +1052,7 @@ test-features-platform:
     cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
     cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
     cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
-    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
+    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts --test system_fallback
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings
     cargo clippy -p cranpose --features installed-fonts -- -D warnings
@@ -1139,8 +1150,10 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_first_content.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_memory_readings.py
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_cpu_counters.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_replay.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
@@ -1172,6 +1185,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/nightly_test.py
     python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
+    python3 scripts/perf/drift_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
 
@@ -1461,13 +1475,16 @@ web-pages-build: _disk-guard
 
 # Build the page of one text, the least that a web application downloads, with
 # its functions in the order that `just web` gives them, and compare its size
-# and its parts with scripts/perf/one_text_page_budget.txt.
+# and its parts with scripts/perf/one_text_page_budget.txt. It links as an
+# application's release does, with fat LTO of one codegen unit: thin LTO copies
+# functions between its units, by another choice after every change of the code.
 web-one-text-page: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
-    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
+    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+        just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
     scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
@@ -1629,17 +1646,15 @@ test-windows-lib filter:
 test-windows-delays:
     python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-core --test integration short_delays
 
+test-windows-video:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-services --test integration video_encoder -- --nocapture
+
 # `--no-daemon` keeps a shared Gradle daemon on the self-hosted boxes from
 # serving a foreign project's build.
 
-# Build the Android demo.
-# Type-check the Cranpose Gradle plugin's Kotlin. Eleven seconds, and on a
-# pull request it is the only thing that does: `clippy-android` checks the Rust
-# side, and assembling the APK -- which used to be what compiled this -- runs
-# after the merge. A plugin that does not compile reached main exactly once
-# that way.
+# Run the plugin tests through the same included build as the Android demo.
 android-plugin-check:
-    cd apps/android-demo/android && ./gradlew --no-daemon :cranpose-gradle-plugin:compileKotlin
+    cd apps/android-demo/android && ./gradlew --no-daemon :cranpose-gradle-plugin:test
 
 android: _disk-guard
     cd apps/android-demo/android && ../../../scripts/ci/with_host_lock.sh --shared \
@@ -1923,10 +1938,10 @@ robot-linux classes="all": (robot-gpu classes) (robot-captures classes)
 # The half of the Linux suite a pull request waits for.
 robot-linux-fast: robot-gpu-fast
 
-# The MPRIS player a desktop app publishes, read and driven over a disposable
-# session bus.
-mpris:
-    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,embedded-default-font --lib media_controls -- --include-ignored
+# The MPRIS player and the tray icon that a desktop app publishes, read and
+# driven over a disposable session bus.
+session-bus:
+    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,desktop-menus,embedded-default-font --lib -- --include-ignored media_controls menus::tray
 
 # The Linux screenshot backend's PNG writer and its cut of a desktop portal
 # picture.
@@ -1941,13 +1956,16 @@ vulkan-sync:
 # The X11 cases against a disposable X server: a custom cursor shown again,
 # where winit frees a cursor's server image when a window drops its copy, an
 # app that draws on a server without DRI3, the window's place on the screen
-# before the first pointer event, and a drag from one window into another.
+# before the first pointer event, a drag from one window into another, a window
+# that shows its picture again after a cover goes, frames that each reach the
+# GPU in one submission, a DPI that changes under an open window, and a parsed
+# Compose table that a start keeps for the next one.
 x11:
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
     env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag --test x11_uncovered_window --test x11_held_button --test x11_one_submission --test x11_window_scale --test x11_compose_table -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:
@@ -2075,7 +2093,7 @@ ci: fmt-check typos workflow-lint versions lock-files twin-matrix-check check-fo
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
+ci-full: ci clippy-ios clippy-android clippy-windows web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'

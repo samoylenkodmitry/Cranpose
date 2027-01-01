@@ -24,7 +24,7 @@ const RELEASE_ASSETS: [&str; 3] = [
     "cranpose-demo-windows-x86_64.zip",
     "apps/android-demo/android/app/build/outputs/apk/release/app-release.apk",
 ];
-const PULL_REQUEST_RECIPES: [&str; 8] = [
+const PULL_REQUEST_RECIPES: [&str; 11] = [
     "fmt-check",
     "typos",
     "versions",
@@ -33,14 +33,15 @@ const PULL_REQUEST_RECIPES: [&str; 8] = [
     "doc",
     "clippy-wasm",
     "web",
+    "clippy-ios",
+    "clippy-android",
+    "clippy-windows",
 ];
-const HEAVY_AND_NIGHTLY_RECIPES: [&str; 13] = [
+const HEAVY_AND_NIGHTLY_RECIPES: [&str; 11] = [
     "test",
     "test-forks",
     "clippy",
-    "clippy-ios",
     "watchos",
-    "clippy-android",
     "robot-linux-fast",
     "test-watchos",
     "test-localization",

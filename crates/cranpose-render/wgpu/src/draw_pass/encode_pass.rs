@@ -1,3 +1,5 @@
+use std::iter::Peekable;
+
 use super::{
     Batch, PassPrep, PassScratch, PassTarget, RunCalls, SegmentLayout, TrackedPass,
     batch::{
@@ -6,12 +8,14 @@ use super::{
     },
     interiors_first::takes_depth,
     mixed_turns::turns_mixed,
+    part_order::{in_draw_order, joined_layers, joined_shadows},
     pass_buffers::PassBuffers,
     pass_segment::PassSegments,
     retained::PendingRetained,
     tracked_pass::DrawKind,
 };
 use crate::{
+    effect_renderer::TexelLayer,
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantBlend,
     lazy_resource::Pending,
@@ -31,7 +35,7 @@ impl GpuRenderer {
     fn upload_pass_buffers<C: FrameCommandRecorder>(
         &self,
         recorder: &mut C,
-        scratch: &PassScratch,
+        scratch: &mut PassScratch,
     ) -> PassBuffers {
         let builder = &scratch.meshes.builder;
         PassBuffers {
@@ -64,18 +68,54 @@ impl GpuRenderer {
             }),
             shadows: (!scratch.shadow_instances.is_empty())
                 .then(|| self.upload_shadow_instances(recorder, &scratch.shadow_instances)),
-            glyphs: (!scratch.glyph_instances.plain.is_empty()).then(|| {
-                if crate::gpu_stats::gpu_stats_enabled() {
-                    let plain = scratch.glyph_instances.plain.iter();
-                    let pixels: f64 = plain.map(crate::render::GlyphInstance::pixels).sum();
-                    self.frame_stats.add_glyph_pixels(pixels);
-                }
-                self.upload_glyph_instances(recorder, &scratch.glyph_instances.plain)
-            }),
+            layers: (!scratch.layers.is_empty())
+                .then(|| TexelLayer::upload(&scratch.layers, recorder, &self.device)),
+            glyphs: self.upload_plain_glyphs(recorder, &mut scratch.glyph_instances),
             turned_glyphs: (!scratch.glyph_instances.turned.is_empty())
                 .then(|| self.upload_turned_glyphs(recorder, &scratch.glyph_instances.turned)),
             instant: scratch.instant.upload(&self.device),
         }
+    }
+
+    fn upload_plain_glyphs<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        glyphs: &mut crate::render::GlyphInstances,
+    ) -> Option<crate::frame_graph::BufferUpload> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        let has_chunks = glyphs.has_plain_chunks();
+        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        let has_chunks = false;
+        if !has_chunks && glyphs.plain.is_empty() {
+            return None;
+        }
+        if crate::gpu_stats::gpu_stats_enabled() {
+            let plain_pixels: f64 = glyphs
+                .plain
+                .iter()
+                .map(crate::render::GlyphInstance::pixels)
+                .sum();
+            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            let chunk_pixels: f64 = if has_chunks {
+                glyphs
+                    .plain_chunks_iter()
+                    .map(crate::render::GlyphInstance::pixels)
+                    .sum()
+            } else {
+                0.0
+            };
+            #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+            let chunk_pixels = 0.0;
+            self.frame_stats
+                .add_glyph_pixels(plain_pixels + chunk_pixels);
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        if let Some(chunks) = glyphs.plain_chunks.as_deref_mut()
+            && !chunks.is_empty()
+        {
+            return Some(self.upload_glyph_chunks(recorder, &glyphs.plain, chunks));
+        }
+        Some(self.upload_glyph_instances(recorder, &glyphs.plain))
     }
 
     /// Draws the segments into the target as one render pass, ops and
@@ -125,6 +165,16 @@ impl GpuRenderer {
             return Ok(false);
         }
         prep.finish(self, scratch);
+        let prepared = match (prepared, prep.oversized_record) {
+            (Ok(()), Some(record)) => Err(format!(
+                "shape record {record} does not fit in an empty arena chunk"
+            )),
+            (result, _) => result,
+        };
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        scratch
+            .glyph_instances
+            .finalize_plain_chunks(&mut scratch.glyph_cmds);
         let mut parts = self.draw_parts();
         parts.text.flush_glyph_uploads(&mut parts.upload);
         // Text whose pipeline is not built stands in before the builds this
@@ -169,10 +219,8 @@ impl GpuRenderer {
                 Ok(false)
             }
             Ok(()) => {
-                let composite_draws = scratch.composite_draws;
-                if composite_draws > 0 {
+                if scratch.has_composite {
                     self.effect_renderer.record_composite_pass();
-                    self.frame_stats.add_draw_calls(composite_draws);
                 }
                 group_glyph_batches(&batches, scratch);
                 let draw_result = self.run_scene_pass(
@@ -180,7 +228,6 @@ impl GpuRenderer {
                     (label, target, layout, load_op, depth),
                     (&batches, segments, &buffers),
                 );
-                recorder.record_pass();
                 if !scratch.pending_retained.is_empty() {
                     self.finish_pending_retained(scratch, draw_result.is_ok());
                 }
@@ -212,25 +259,37 @@ impl GpuRenderer {
             crate::anv_fast_clear::PreClearPass::new(target, layout, depth),
             &mut load_op,
         );
-        let draw_result = {
-            let frame = PassFrame {
-                size: (target.width, target.height),
-                depth,
-            };
-            let bounds = self.surface_atlases.viewport_bounds();
-            let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
-            let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
-            self.effect_renderer
-                .anv_fast_clear
-                .draw_pre_clear(&mut tracked, &pre_clear);
-            self.draw_batches(
-                &mut tracked,
-                frame,
-                (batches, segments),
-                PassCmds::from_scratch(scratch),
-                (buffers, &scratch.pending_retained),
-            )
+        let frame = PassFrame {
+            size: (target.width, target.height),
+            depth,
         };
+        let bounds = self.surface_atlases.viewport_bounds();
+        let part_quads = self.part_quads(batches, scratch, depth);
+        let mut rest = batches;
+        let mut draw_result = Ok(());
+        while draw_result.is_ok() && !rest.is_empty() {
+            let part;
+            (part, rest) = rest.split_at(self.part_len(rest, scratch, part_quads));
+            {
+                // The block ends the pass where it lies: `drop` would move it first.
+                let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
+                let mut tracked = TrackedPass::new(&mut pass, frame.size, bounds);
+                if part.as_ptr() == batches.as_ptr() {
+                    self.effect_renderer
+                        .anv_fast_clear
+                        .draw_pre_clear(&mut tracked, &pre_clear);
+                }
+                draw_result = self.draw_batches(
+                    &mut tracked,
+                    frame,
+                    (part, segments),
+                    PassCmds::from_scratch(scratch),
+                    (buffers, &scratch.pending_retained),
+                );
+            }
+            load_op = wgpu::LoadOp::Load;
+            recorder.record_pass();
+        }
         self.effect_renderer
             .anv_fast_clear
             .finish_pass(&self.device, &pre_clear);
@@ -363,6 +422,9 @@ impl GpuRenderer {
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
+        // The draws held at the miss point into the glyph commands of this
+        // pass, which the next one starts empty.
+        prep.held.take();
         scratch.held = prep.held;
         scratch.unpainted = prep.unpainted.into_room();
         prep.batches.clear();
@@ -432,7 +494,7 @@ impl GpuRenderer {
         }
     }
 
-    fn resolve_retained<'r>(
+    pub(super) fn resolve_retained<'r>(
         &'r self,
         source: RetainedSource,
         pending: &'r [PendingRetained],
@@ -479,7 +541,8 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         self.draw_interiors_prepass(pass, frame, batches, cmds, pending_retained)?;
         let meshes = buffers.run_meshes(cmds.meshes);
-        for batch in batches {
+        let mut order = in_draw_order(batches, cmds).peekable();
+        while let Some(batch) = order.next() {
             pass.begin_kind(batch.kind());
             match batch {
                 Batch::StoreRun { .. } | Batch::Arena { .. } | Batch::RetainedShapes(_) => {
@@ -506,8 +569,8 @@ impl GpuRenderer {
                         pass,
                         slot,
                         *uniform_slot,
-                        &cmds.images[range.clone()],
-                        (*blend_mode, frame.depth),
+                        (cmds.images, range.clone()),
+                        (*blend_mode, frame),
                         *scissor,
                     )?;
                 }
@@ -530,28 +593,10 @@ impl GpuRenderer {
                         frame,
                     )?;
                 }
-                Batch::Shadows {
-                    instances,
-                    uniform_slot,
-                    scissor,
-                } => {
-                    let buffer = buffers
-                        .shadows
-                        .as_ref()
-                        .ok_or_else(|| "shadow batch without shadow instances".to_string())?;
-                    self.draw_shadow_instances(
-                        pass,
-                        buffer,
-                        *uniform_slot,
-                        instances.clone(),
-                        *scissor,
-                        frame,
-                    )?;
+                Batch::Shadows { .. } | Batch::Composite(..) => {
+                    self.draw_joined(pass, frame, (batch, &mut order), segments, buffers)?;
                 }
-                Batch::Composite(..)
-                | Batch::Shader(..)
-                | Batch::Projective(..)
-                | Batch::Instant(..) => {
+                Batch::Shader(..) | Batch::Projective(..) | Batch::Instant(..) => {
                     self.draw_layer(pass, frame, batch, segments, buffers)?;
                 }
             }
@@ -560,6 +605,45 @@ impl GpuRenderer {
             self.frame_stats.add_batch_breaks(breaks);
         }
         Ok(())
+    }
+
+    // Draws `batch` with those of `rest` that one draw takes too.
+    fn draw_joined<'a>(
+        &self,
+        pass: &mut TrackedPass<'_, '_>,
+        frame: PassFrame,
+        (batch, rest): (&'a Batch, &mut Peekable<impl Iterator<Item = &'a Batch>>),
+        segments: PassSegments<'_>,
+        buffers: &PassBuffers,
+    ) -> Result<(), String> {
+        match batch {
+            Batch::Shadows {
+                instances,
+                uniform_slot,
+                scissor,
+                ..
+            } => {
+                let instances = instances.start..joined_shadows(rest, batch);
+                let buffer = buffers
+                    .shadows
+                    .as_ref()
+                    .ok_or_else(|| "shadow batch without shadow instances".to_string())?;
+                self.draw_shadow_instances(pass, buffer, *uniform_slot, instances, *scissor, frame)
+            }
+            Batch::Composite(slot, prepared) => {
+                let texture = slot.bind_group(segments)?;
+                let instances = joined_layers(rest, (prepared, texture), segments);
+                self.effect_renderer.draw_prepared_composite(
+                    pass,
+                    (&self.device, frame.size),
+                    (prepared, instances),
+                    (texture, buffers.layers.as_ref()),
+                );
+                self.frame_stats.add_draw_calls(1);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn draw_glyphs_batch(
@@ -604,7 +688,7 @@ impl GpuRenderer {
         })
     }
 
-    // Draws a layer's batch: its composite, through a runtime shader or
+    // Draws a layer's batch: its composite through a runtime shader or
     // tilted, or the instant triangles standing in for it; other batches
     // draw nothing here.
     fn draw_layer(
@@ -617,18 +701,15 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         let target_size = frame.size;
         match batch {
-            Batch::Composite(slot, prepared) => self.effect_renderer.draw_prepared_composite(
-                pass,
-                (&self.device, target_size),
-                prepared,
-                slot.bind_group(segments)?,
-            ),
-            Batch::Shader(slot, prepared) => self.effect_renderer.draw_prepared_shader_src_over(
-                pass,
-                target_size,
-                prepared,
-                slot.bind_group(segments)?,
-            ),
+            Batch::Shader(slot, prepared) => {
+                self.effect_renderer.draw_prepared_shader_src_over(
+                    pass,
+                    target_size,
+                    prepared,
+                    slot.bind_group(segments)?,
+                );
+                self.frame_stats.add_draw_calls(1);
+            }
             Batch::Projective(slot, prepared) => {
                 self.effect_renderer.draw_prepared_projective_composite(
                     pass,

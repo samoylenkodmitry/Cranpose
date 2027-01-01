@@ -253,6 +253,7 @@ fn hash_runtime_shader_program<H: Hasher>(shader: &RuntimeShader, state: &mut H)
     hash_f32_bits(shader.inward_input_padding(), state);
     hash_f32_bits(shader.device_input_padding(), state);
     hash_f32_bits(shader.output_padding(), state);
+    hash_f32_bits(shader.output_fringe(), state);
     for rect in [shader.output_support(), shader.sample_domain()] {
         match rect {
             Some(rect) => {
@@ -388,6 +389,7 @@ impl RuntimeShader {
             )
             && self.padding.same_bits(other.padding)
             && self.output_padding.to_bits() == other.output_padding.to_bits()
+            && self.output_fringe.to_bits() == other.output_fringe.to_bits()
             && self.batched_source == other.batched_source
             && self.position_independent == other.position_independent
             && self.preserves_transparency == other.preserves_transparency
@@ -618,13 +620,8 @@ fn hash_draw_primitive<H: Hasher>(primitive: &DrawPrimitive, state: &mut H) {
             hash_point(*end, state);
             hash_optional_stroke(Some(*stroke), state);
         }
-        DrawPrimitive::Trapezoid {
-            rect,
-            brush,
-            trapezoid,
-        } => {
+        DrawPrimitive::Trapezoid { brush, trapezoid } => {
             10u8.hash(state);
-            hash_rect(*rect, state);
             hash_brush(brush, state);
             for value in [trapezoid.left, trapezoid.right]
                 .into_iter()

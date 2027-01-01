@@ -10,7 +10,6 @@ use super::{
 use crate::{
     draw_pass::{PassSegment, ResolvedComposite, op_draw_bounds},
     frame_graph::FrameCommandRecorder,
-    geometry::SegmentTransform,
     scene::DrawOp,
     scenes::SceneView,
 };
@@ -294,14 +293,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .layer_scratch
             .pop()
             .unwrap_or_default();
-        if expected > scratch.drawn.capacity() {
-            scratch.drawn.reserve(expected);
-        }
         if expected > scratch.pending.capacity() {
+            // A full flush moves the pending vector through release_composites
+            // into drawn. Reuse it when the next layer needs the same space.
+            if scratch.drawn.capacity() >= expected {
+                std::mem::swap(&mut scratch.drawn, &mut scratch.pending);
+            }
             scratch.pending.reserve(expected);
-        }
-        if expected > scratch.flush.release_composites.capacity() {
-            scratch.flush.release_composites.reserve(expected);
         }
         scratch
     }
@@ -370,14 +368,10 @@ pub(super) fn page_only_segments<'a>(
     let mut single = smallvec::SmallVec::new();
     if !flush.ops.is_empty() || !flush.composites.is_empty() {
         single.push(PassSegment {
-            scene,
             ops: flush.ops,
             composites: flush.composites,
-            offset,
-            scissor: None,
             first_run_window: flush.first_run_window.clone(),
-            transform: SegmentTransform::IDENTITY,
-            scale,
+            ..PassSegment::plain(scene, offset, scale)
         });
     }
     single
@@ -394,16 +388,12 @@ pub(super) fn flush_segments<'a>(
         .iter()
         .map(|part| match part {
             FlushPart::Page { ops, composites } => PassSegment {
-                scene,
                 ops: &flush.ops[ops.clone()],
                 composites: &flush.composites[composites.clone()],
-                offset,
-                scissor: None,
                 first_run_window: (ops.start == 0)
                     .then(|| flush.first_run_window.clone())
                     .flatten(),
-                transform: SegmentTransform::IDENTITY,
-                scale,
+                ..PassSegment::plain(scene, offset, scale)
             },
             FlushPart::InPlace {
                 scene,
@@ -412,14 +402,10 @@ pub(super) fn flush_segments<'a>(
                 scale,
                 scissor,
             } => PassSegment {
-                scene: *scene,
                 ops,
-                composites: &[],
-                offset,
                 scissor: *scissor,
-                first_run_window: None,
                 transform: *transform,
-                scale: *scale,
+                ..PassSegment::plain(*scene, offset, *scale)
             },
         })
         .collect()

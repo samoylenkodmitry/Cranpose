@@ -83,7 +83,7 @@ fn compose_row(modifier: Modifier, spec: RowSpec, content: &mut dyn FnMut()) -> 
     let mut policy = FlexMeasurePolicy::row(
         spec.horizontal_arrangement,
         spec.vertical_alignment,
-        environment.density.density(),
+        environment.density_px(),
     );
     policy.layout_direction = environment.direction;
     compose_layout_dyn(modifier, &policy, environment, content)

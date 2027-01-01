@@ -61,13 +61,14 @@ impl FocusTargetShared {
         let old_state = self.focus_state.get();
         if old_state != state {
             self.focus_state.set(state);
-            if old_state.is_focused() != state.is_focused()
-                && let Some(observers) = self.observers.borrow().clone()
-            {
-                if state.is_focused() {
-                    observers.enter();
-                } else {
-                    observers.leave();
+            if old_state.is_focused() != state.is_focused() {
+                let observers = self.observers.borrow().clone();
+                if let Some(observers) = observers {
+                    if state.is_focused() {
+                        observers.enter();
+                    } else {
+                        observers.leave();
+                    }
                 }
             }
             let callback = self.on_focus_changed.borrow().clone();

@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     ArcGeometry, BlendMode, Brush, CornerRadii, DrawGroup, DrawPlacement, DrawPrimitive, FxHasher,
-    GroupMarker, LineGeometry, Point, Rect, RenderHash, ShapeRecordBody, ShapeRecordCurve,
-    ShapeRecords, SliceSide, Stroke, StrokeCap,
+    GroupMarker, LineGeometry, Point, Rect, RenderHash, ScopeBrush, ShapeRecordBody, ShapeRecords,
+    Size, SliceSide, Stroke, StrokeCap, inflate_rect,
 };
 
 /// A completed draw command with shared shape data, ordered segments and
@@ -158,6 +158,7 @@ impl CommandRecording {
             shapes: Arc::make_mut(shapes),
             content,
             fresh_shapes,
+            scope: Size::ZERO,
         }
     }
 
@@ -442,8 +443,8 @@ impl CommandRecording {
         self.primitives_with_markers().collect()
     }
 
-    /// The brush of a record: its solid colour, or the gradient rebuilt
-    /// from the tables exactly as the app gave it.
+    /// The brush of a record: its solid colour, or the gradient as the app
+    /// gave it, with the scope's edges in place of infinite coordinates.
     pub fn brush_of(&self, record: &ShapeRecord) -> Brush {
         brush_of(&self.shapes, record)
     }
@@ -460,9 +461,72 @@ pub struct CommandRecorder<'a> {
     /// Whether the shape columns are new rather than an earlier
     /// recording's, whose room [`Self::finish`] then trims.
     fresh_shapes: bool,
+    // The size of the draw scope that records, outside every group.
+    scope: Size,
 }
 
 impl<'a> CommandRecorder<'a> {
+    // The recorder for the draws of a scope of `scope`.
+    pub(crate) fn of_scope(self, scope: Size) -> Self {
+        Self { scope, ..self }
+    }
+
+    fn scope(&self) -> Rect {
+        Rect::from_size(self.scope)
+    }
+
+    // The scope, and a screen's width around it.
+    pub(crate) fn around_scope(&self) -> Rect {
+        inflate_rect(self.scope(), 1024.0)
+    }
+
+    // The groups open now, outermost first.
+    fn open_groups(&self) -> impl DoubleEndedIterator<Item = &DrawGroup> {
+        let groups = &self.content.groups;
+        groups
+            .open()
+            .iter()
+            .map(|&group| &groups.list()[group as usize])
+    }
+
+    // How long the scope shows a step of one along each axis of the group
+    // opened last.
+    pub(crate) fn axis_scales(&self) -> Size {
+        let shown = |step: Point| {
+            self.open_groups()
+                .rev()
+                .fold(step, |step, group| group.step_to_parent(step))
+                .distance()
+        };
+        Size::new(shown(Point::new(1.0, 0.0)), shown(Point::new(0.0, 1.0)))
+    }
+
+    // Where a far coordinate still counts: `around_scope`, as the group opened
+    // last has it.
+    pub(crate) fn near(&self) -> Rect {
+        self.in_open_group(self.around_scope())
+    }
+
+    // `rect` of the scope, in the coordinates of the group opened last and
+    // out to its whole pixels. Empty where the groups scale all to nothing.
+    fn in_open_group(&self, rect: Rect) -> Rect {
+        let near = self
+            .open_groups()
+            .fold(rect, |near, group| group.rect_from_parent(near));
+        let (x, y) = (near.x.floor(), near.y.floor());
+        let width = (near.x + near.width).ceil() - x;
+        let height = (near.y + near.height).ceil() - y;
+        if !(width * height).is_finite() {
+            return Rect::EMPTY;
+        }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     // The recorder for a shorter time, for draws recorded outside the scope
     // that holds it.
     pub(crate) fn lend(&mut self) -> CommandRecorder<'_> {
@@ -470,6 +534,7 @@ impl<'a> CommandRecorder<'a> {
             shapes: self.shapes,
             content: self.content,
             fresh_shapes: self.fresh_shapes,
+            scope: self.scope,
         }
     }
 
@@ -609,7 +674,7 @@ impl<'a> CommandRecorder<'a> {
     pub fn push_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         stroke: Option<Stroke>,
         blend: BlendMode,
     ) {
@@ -621,7 +686,7 @@ impl<'a> CommandRecorder<'a> {
     pub fn push_round_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         radii: CornerRadii,
         stroke: Option<Stroke>,
         blend: BlendMode,
@@ -652,7 +717,7 @@ impl<'a> CommandRecorder<'a> {
     /// join, and `blend`; see [`LineRun`].
     pub fn line_run<'r>(
         &'r mut self,
-        brush: &'r Brush,
+        brush: ScopeBrush<'r>,
         stroke: Stroke,
         blend: BlendMode,
     ) -> LineRun<'r, 'a> {
@@ -675,18 +740,21 @@ impl<'a> CommandRecorder<'a> {
         }
     }
 
+    // Records a path fill, whose slices' sides `lay` writes into the record.
+    // False when it finds none that cover the path.
     pub(crate) fn push_path(
         &mut self,
-        brush_rect: Rect,
-        sides: &[SliceSide],
-        brush: &Brush,
-        blend: BlendMode,
-    ) {
-        if sides.is_empty() {
-            return;
+        (brush, blend): (ScopeBrush<'_>, BlendMode),
+        lay: impl FnOnce(&mut Vec<SliceSide>) -> Option<()>,
+    ) -> bool {
+        let Some(from) = self.shapes.lay_sides(lay) else {
+            return false;
+        };
+        if from < self.shapes.tables().shapes.sides().len() {
+            self.shapes.push_path(from, brush, blend);
+            self.note_shape();
         }
-        self.shapes.push_path(brush_rect, sides, brush, blend);
-        self.note_shape();
+        true
     }
 
     /// Records a primitive in the non-shape lane and updates its metadata.
@@ -715,7 +783,7 @@ impl<'a> CommandRecorder<'a> {
 /// opened or joined. [`CommandRecorder::line_run`] starts one.
 pub struct LineRun<'r, 'a> {
     recorder: &'r mut CommandRecorder<'a>,
-    brush: &'r Brush,
+    brush: ScopeBrush<'r>,
     flags: u32,
     stroke: Stroke,
     /// Whether the stroke's width draws anything.
@@ -737,14 +805,11 @@ impl LineRun<'_, '_> {
             self.recorder.note_shape();
             let shapes = &mut *self.recorder.shapes;
             let brush = shapes.intern_brush(self.brush);
-            let shading = shapes.brush_shading(
-                &ShapeRecordBody {
-                    brush: brush.0,
-                    flags: self.flags,
-                    ..ShapeRecordBody::zeroed()
-                },
-                &ShapeRecordCurve::zeroed(),
-            );
+            let shading = shapes.brush_shading(&ShapeRecordBody {
+                brush: brush.0,
+                flags: self.flags,
+                ..ShapeRecordBody::zeroed()
+            });
             (brush, RowRun::new(self.blend, shading))
         });
         let brush = *brush;
@@ -752,6 +817,10 @@ impl LineRun<'_, '_> {
         // so they are not held across its calls.
         let line = LineGeometry::new(start, end, Stroke { cap, ..self.stroke });
         let frame = line.frame();
+        if frame.is_far() {
+            self.push_far(start, end, cap);
+            return;
+        }
         let ends = line.end_bounds();
         let flags = self.flags | ((cap as u32) << CAP_SHIFT);
         let width = self.stroke.width;
@@ -763,13 +832,32 @@ impl LineRun<'_, '_> {
             || line_curve(&frame),
         );
     }
+
+    // Records the part of a far segment that lies near the scope, outside the
+    // run of rows: the next segment starts another.
+    #[cold]
+    #[inline(never)]
+    fn push_far(&mut self, start: Point, end: Point, cap: StrokeCap) {
+        self.close_run();
+        let stroke = Stroke { cap, ..self.stroke };
+        let scope = self.recorder.in_open_group(self.recorder.scope());
+        if let Some(near) = LineGeometry::new(start, end, stroke).near_part(scope) {
+            self.recorder
+                .shapes
+                .push_line(&near, self.brush, stroke, self.blend);
+        }
+    }
+
+    fn close_run(&mut self) {
+        if let Some((_, run)) = self.run.take() {
+            run.close(&mut *self.recorder.shapes);
+        }
+    }
 }
 
 // The run adds the rows it appended to its segment once, as the stroke ends.
 impl Drop for LineRun<'_, '_> {
     fn drop(&mut self) {
-        if let Some((_, run)) = self.run.take() {
-            run.close(&mut *self.recorder.shapes);
-        }
+        self.close_run();
     }
 }

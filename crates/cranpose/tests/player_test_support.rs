@@ -58,6 +58,14 @@ impl TestFactory {
             .clone()
             .expect("sink initialized")
     }
+
+    #[allow(dead_code, reason = "used by player_view")]
+    pub(crate) fn forget_sink(&self) {
+        self.sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
 }
 
 impl PlayerBackendFactory for TestFactory {

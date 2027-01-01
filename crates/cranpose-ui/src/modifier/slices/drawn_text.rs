@@ -54,6 +54,6 @@ pub(super) fn drawn_text_for_slice(text: TextSliceRef<'_>, node_size: Size) -> O
                 &prepared,
             ))
         }
-        text => text.text_layout()?.drawn_text(rect),
+        text => text.borrow_text_node()?.drawn_text(rect),
     }
 }

@@ -1,4 +1,6 @@
-use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _, DrawScopeDefault, ShadowPrimitive};
+use cranpose_ui_graphics::{
+    DrawPrimitive, DrawScope as _, DrawScopeDefault, ShadowPrimitive, float::is_finite_positive,
+};
 
 use super::{
     Brush, Color, LayerShape, Modifier, Point, Rect, Shadow, ShadowScope, Size, inspector_metadata,
@@ -128,7 +130,7 @@ impl<S: ShadowSource> DrawBlock for ShadowBlock<S> {
 }
 
 fn normalized_scope(scope: &ShadowScope) -> Option<ShadowScope> {
-    if !scope.alpha.is_finite() || scope.alpha <= 0.0 {
+    if !is_finite_positive(scope.alpha) {
         return None;
     }
     let radius = if scope.radius.is_finite() {
@@ -272,6 +274,7 @@ fn primitive_for_shape(shape: LayerShape, rect: Rect, brush: Brush) -> Option<Dr
         return None;
     }
 
+    let brush = brush.over(rect);
     Some(match shape {
         LayerShape::Rectangle => DrawPrimitive::Rect {
             rect,

@@ -58,7 +58,7 @@ fn a_connection_without_the_internet_is_offline_and_meters_nothing() {
 #[test]
 fn the_registered_monitor_reports_networkmanager_state() {
     let reachable = std::process::Command::new("busctl")
-        .args(["--system", "status", SERVICE])
+        .args(["--system", "status", NETWORK_MANAGER.name])
         .output()
         .is_ok_and(|output| output.status.success());
     register();

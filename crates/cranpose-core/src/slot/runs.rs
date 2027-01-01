@@ -81,6 +81,16 @@ impl<T: RunEntry> RunList<T> {
     }
 
     #[inline]
+    pub(in crate::slot) fn raw_len(&self) -> usize {
+        self.places.len()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn push_at_end(&mut self, entry: T) {
+        self.places.push(entry);
+    }
+
+    #[inline]
     pub(in crate::slot) fn get(&self, place: usize) -> Option<&T> {
         self.places.get(place)
     }
@@ -106,6 +116,11 @@ impl<T: RunEntry> RunList<T> {
     // then: a run with no vacant place after it moves to the end of the list.
     #[inline]
     pub(in crate::slot) fn insert(&mut self, start: u32, len: u32, offset: u32, entry: T) -> u32 {
+        if len == 0 && self.vacant == 0 {
+            let start = self.end();
+            self.places.push(entry);
+            return start;
+        }
         let start = if start as usize + len as usize == self.places.len() {
             self.places.push(entry);
             start

@@ -1,10 +1,6 @@
 // Frames drawn one after another into one texture of the caller.
 
-use crate::{
-    WgpuRenderer, WgpuRendererError,
-    frame::{ImageContent, PresentedImage},
-    frame_packet::PresentOutcome,
-};
+use crate::{WgpuRenderer, WgpuRendererError, frame::ImageContent, frame_packet::PresentOutcome};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -32,10 +28,10 @@ impl WgpuRenderer {
             self.note_surface_reconfigured();
             self.kept_texture = Some(texture.clone());
         }
-        let image = ImageContent::Numbered(PresentedImage {
-            index: 0,
+        let image = ImageContent::Numbered(wgpu::SurfaceImage {
             kept,
             images: 1,
+            ..Default::default()
         });
         let result = self.render_frame(texture, view, texture.width(), texture.height(), image);
         self.end_frame(&result);

@@ -7,7 +7,7 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
-    glyph_reach::{InkSpread, glyph_part},
+    glyph_reach::{InkSpread, glyph_part, glyph_part_edges},
     layer_paint::LayerPaint,
     text_paint::TextPaint,
     text_raster::TextRasterRequest,
@@ -19,6 +19,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Color, GraphicsLayer, Point, Rect, RenderHash};
 
 use super::SnapAnchor;
+use crate::geometry::SnapScale;
 
 // A text's string as its draws carry it, with what drawing a cached glyph
 // run reads of it and of its style on every frame: the present thread then
@@ -101,23 +102,27 @@ fn pack_srgb8_color(color: Color) -> Option<[u8; 4]> {
     .then_some(rgba)
 }
 
+#[cold]
+#[inline(never)]
+fn plain_srgb8_extra(
+    layer: &GraphicsLayer,
+    spread: InkSpread,
+    exact_color: Option<Color>,
+) -> Box<TextDrawExtra> {
+    Box::new(TextDrawExtra {
+        layer_paint: LayerPaint::of(layer),
+        spread,
+        exact_color,
+        scale: 1.0,
+    })
+}
+
 #[derive(Clone)]
 struct TextDrawExtra {
     layer_paint: LayerPaint,
     spread: InkSpread,
     exact_color: Option<Color>,
     scale: f32,
-    snap_step: f32,
-}
-
-impl TextDrawExtra {
-    fn is_default(&self) -> bool {
-        self.layer_paint == LayerPaint::NONE
-            && self.spread == InkSpread::default()
-            && self.exact_color.is_none()
-            && self.scale.to_bits() == 1.0f32.to_bits()
-            && self.snap_step.to_bits() == 1.0f32.to_bits()
-    }
 }
 
 pub(crate) struct TextDrawInit {
@@ -155,28 +160,10 @@ pub(crate) struct TextDraw {
 
 const _: () = assert!(size_of::<TextDraw>() <= 128, "TextDraw stays at most 128 B");
 
-#[inline]
-fn srgb8_bytes(color: Color) -> Option<[u8; 4]> {
-    if color.0.is_nan() || color.1.is_nan() || color.2.is_nan() || color.3.is_nan() {
-        return None;
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "srgb_channel_8bit uses the saturating float-to-u8 cast of channel * 255.0 + 0.5"
-    )]
-    Some([
-        (color.0 * 255.0 + 0.5) as u8,
-        (color.1 * 255.0 + 0.5) as u8,
-        (color.2 * 255.0 + 0.5) as u8,
-        (color.3 * 255.0 + 0.5) as u8,
-    ])
-}
-
 impl TextDraw {
     // Fast constructor for a plain text draw whose color is quantized to
-    // 8-bit sRGB directly without an intermediate float round-trip.
-    #[inline]
+    // 8-bit sRGB directly without an intermediate float round-trip. `paint`
+    // is the paint of `node`.
     pub(crate) fn plain_srgb8(
         node: &cranpose_render_common::graph::TextPrimitiveNode,
         paint: &TextPaint,
@@ -198,33 +185,25 @@ impl TextDraw {
             }
             None => Rect::default(),
         };
-        let (snap_origin, snap_step) = match snap_anchor {
+        let snap_origin = match snap_anchor {
             Some(anchor) => {
                 flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
-                (anchor.origin, anchor.device_pixel_step)
+                anchor.origin
             }
-            None => (Point::default(), 1.0),
+            None => Point::default(),
         };
-        let (color_rgba8, exact_color) = match srgb8_bytes(paint.color) {
+        let (color_rgba8, exact_color) = match paint.color_rgba8() {
             Some(rgba) => (rgba, None),
             None => ([0; 4], Some(paint.color.srgb_8bit())),
         };
-        let layer_paint = LayerPaint::of(layer);
-        let extra = if layer_paint == LayerPaint::NONE
-            && paint.spread == InkSpread::default()
-            && exact_color.is_none()
-            && snap_step.to_bits() == 1.0f32.to_bits()
-        {
-            None
-        } else {
-            Some(Box::new(TextDrawExtra {
-                layer_paint,
-                spread: paint.spread,
-                exact_color,
-                scale: 1.0,
-                snap_step,
-            }))
-        };
+        let painted_layer = !std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
+            && (layer.alpha.to_bits() != 1.0_f32.to_bits() || layer.color_filter.is_some());
+        let extra =
+            if !painted_layer && paint.spread == InkSpread::default() && exact_color.is_none() {
+                None
+            } else {
+                Some(plain_srgb8_extra(layer, paint.spread, exact_color))
+            };
         Self {
             node_id: node.node_id(),
             string,
@@ -232,11 +211,11 @@ impl TextDraw {
             text_style: node.text_style.clone(),
             style_hash: paint.style_hash,
             extra,
-            layout: node.layout.clone(),
+            layout: node.layout().clone(),
             rect,
             clip_rect,
             snap_origin,
-            font_size: node.font_size(),
+            font_size: paint.font_size,
             color_rgba8,
             flags,
         }
@@ -258,12 +237,12 @@ impl TextDraw {
             }
             None => Rect::default(),
         };
-        let (snap_origin, snap_step) = match init.snap_anchor {
+        let snap_origin = match init.snap_anchor {
             Some(anchor) => {
                 flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
-                (anchor.origin, anchor.device_pixel_step)
+                anchor.origin
             }
-            None => (Point::default(), 1.0),
+            None => Point::default(),
         };
         let (color_rgba8, exact_color) = match pack_srgb8_color(init.color) {
             Some(rgba) => (rgba, None),
@@ -273,7 +252,6 @@ impl TextDraw {
             && init.text.spread == InkSpread::default()
             && exact_color.is_none()
             && init.scale.to_bits() == 1.0f32.to_bits()
-            && snap_step.to_bits() == 1.0f32.to_bits()
         {
             None
         } else {
@@ -282,7 +260,6 @@ impl TextDraw {
                 spread: init.text.spread,
                 exact_color,
                 scale: init.scale,
-                snap_step,
             }))
         };
         Self {
@@ -299,24 +276,6 @@ impl TextDraw {
             font_size: init.font_size,
             color_rgba8,
             flags,
-        }
-    }
-
-    fn extra_mut(&mut self) -> &mut TextDrawExtra {
-        self.extra.get_or_insert_with(|| {
-            Box::new(TextDrawExtra {
-                layer_paint: LayerPaint::NONE,
-                spread: InkSpread::default(),
-                exact_color: None,
-                scale: 1.0,
-                snap_step: 1.0,
-            })
-        })
-    }
-
-    fn prune_default_extra(&mut self) {
-        if self.extra.as_deref().is_some_and(TextDrawExtra::is_default) {
-            self.extra = None;
         }
     }
 
@@ -369,11 +328,13 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn snap_origin(&self) -> Option<Point> {
+        self.has_snap_anchor().then_some(self.snap_origin)
+    }
+
+    #[inline]
     pub(crate) fn snap_anchor(&self) -> Option<SnapAnchor> {
-        self.has_snap_anchor().then(|| SnapAnchor {
-            origin: self.snap_origin,
-            device_pixel_step: self.extra.as_deref().map_or(1.0, |e| e.snap_step),
-        })
+        self.snap_origin().map(SnapAnchor::rigid)
     }
 
     pub(crate) fn set_snap_anchor(&mut self, anchor: Option<SnapAnchor>) {
@@ -381,22 +342,22 @@ impl TextDraw {
             Some(anchor) => {
                 self.flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = anchor.origin;
-                if anchor.device_pixel_step.to_bits() != 1.0f32.to_bits() {
-                    self.extra_mut().snap_step = anchor.device_pixel_step;
-                } else if let Some(extra) = self.extra.as_deref_mut() {
-                    extra.snap_step = 1.0;
-                    self.prune_default_extra();
-                }
             }
             None => {
                 self.flags &= !TEXT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = Point::default();
-                if let Some(extra) = self.extra.as_deref_mut() {
-                    extra.snap_step = 1.0;
-                    self.prune_default_extra();
-                }
             }
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_plain_extra(&self) -> bool {
+        self.extra.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn color_rgba8_bits(&self) -> u32 {
+        u32::from_ne_bytes(self.color_rgba8)
     }
 
     #[inline]
@@ -424,6 +385,15 @@ impl TextDraw {
     }
 
     #[inline]
+    pub(crate) fn raster_scale(&self, root_scale: f32) -> Option<f32> {
+        let Some(extra) = self.extra.as_deref() else {
+            return Some(root_scale);
+        };
+        let scaled = extra.scale * root_scale;
+        (scaled.is_finite() && scaled > 0.0).then_some(scaled)
+    }
+
+    #[inline]
     pub(crate) fn spread(&self) -> InkSpread {
         self.extra
             .as_deref()
@@ -432,12 +402,8 @@ impl TextDraw {
 
     #[cfg(test)]
     pub(crate) fn set_scale(&mut self, scale: f32) {
-        if scale.to_bits() != 1.0f32.to_bits() {
-            self.extra_mut().scale = scale;
-        } else if let Some(extra) = self.extra.as_deref_mut() {
-            extra.scale = 1.0;
-            self.prune_default_extra();
-        }
+        let plain = || plain_srgb8_extra(&GraphicsLayer::DEFAULT, InkSpread::default(), None);
+        self.extra.get_or_insert_with(plain).scale = scale;
     }
 
     // The text laid out in `rect` at `scale` device pixels per logical pixel.
@@ -454,6 +420,14 @@ impl TextDraw {
     }
 
     // Hashes the colors of the glyphs: `color` and the paint over it.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(
+            clippy::inline_always,
+            reason = "two-field paint hash shared by hot text cache key and cold paragraph cache"
+        )
+    )]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
         self.color().render_hash().hash(state);
         self.layer_paint().hash(state);
@@ -464,5 +438,57 @@ impl TextDraw {
     // shadows draw.
     pub(crate) fn glyph_reach(&self, rect: Rect, scale: f32) -> Rect {
         glyph_part(rect, &self.layout, scale, self.spread())
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn logical_geometry(&self, snap: SnapScale) -> Option<(Rect, f32)> {
+        if !self.has_glyphs()
+            || self.rect.width <= 0.0
+            || self.rect.height <= 0.0
+            || !snap.is_valid()
+        {
+            return None;
+        }
+        let text_scale = self.raster_scale(snap.raw())?;
+        let logical_rect = match self.snap_origin() {
+            Some(origin) => {
+                let delta = snap.delta(origin);
+                self.rect.translate(delta.x, delta.y)
+            }
+            None => self.rect,
+        };
+        Some((logical_rect, text_scale))
+    }
+
+    // Logical-space glyph reach box `[x0, y0, x1, y1]` clipped by `self.clip()`,
+    // or `[inf, inf, -inf, -inf]` when empty.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn reach_box(&self, rect: Rect) -> [f32; 4] {
+        let b = glyph_part_edges(
+            rect,
+            &self.layout,
+            self.extra
+                .as_deref()
+                .map(|extra| (extra.scale, extra.spread)),
+        );
+        let b = match self.clip() {
+            Some(clip) => [
+                b[0].max(clip.x),
+                b[1].max(clip.y),
+                b[2].min(clip.x + clip.width),
+                b[3].min(clip.y + clip.height),
+            ],
+            None => b,
+        };
+        if b[2] > b[0] && b[3] > b[1] {
+            b
+        } else {
+            [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ]
+        }
     }
 }

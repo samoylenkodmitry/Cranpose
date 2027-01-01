@@ -69,6 +69,8 @@ pub(crate) mod share_sheet;
 #[cfg(feature = "storage-space")]
 pub(crate) mod storage;
 #[cfg(feature = "renderer-wgpu")]
+mod theme;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod touch_clock;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod uri_handler;
@@ -77,3 +79,5 @@ pub(crate) mod writable_folder;
 
 #[cfg(feature = "renderer-wgpu")]
 pub use event_loop::*;
+#[cfg(feature = "renderer-wgpu")]
+pub use notifier::{notification_link, notification_request};

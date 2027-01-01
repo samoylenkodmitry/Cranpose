@@ -232,21 +232,13 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.read-fonts]
 opt-level = "z"
-[profile.release.package.zbus]
-opt-level = "z"
 [profile.release.package.zvariant]
-opt-level = "z"
-[profile.release.package.accesskit_unix]
 opt-level = "z"
 [profile.release.package.accesskit_consumer]
 opt-level = "z"
 [profile.release.package.accesskit_atspi_common]
 opt-level = "z"
-[profile.release.package.atspi]
-opt-level = "z"
 [profile.release.package.atspi-common]
-opt-level = "z"
-[profile.release.package.atspi-proxies]
 opt-level = "z"
 [profile.release.package.wayland-client]
 opt-level = "z"

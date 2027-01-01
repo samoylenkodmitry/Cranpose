@@ -1,4 +1,6 @@
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
+
+use smallvec::SmallVec;
 
 use crate::{
     DeviceError, DynCommandBuffer, DynFence, DynResource, DynSurface, DynSurfaceTexture,
@@ -22,6 +24,13 @@ pub trait DynQueue: DynResource {
         texture: Box<dyn DynSurfaceTexture>,
         damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), SurfaceError>;
+    /// Dynamic version of [Queue::copy_presented]
+    unsafe fn copy_presented(
+        &self,
+        surface: &dyn DynSurface,
+        from: u64,
+        to: &dyn DynSurfaceTexture,
+    ) -> bool;
     /// Dynamic version of [Queue::get_timestamp_period]
     unsafe fn get_timestamp_period(&self) -> f32;
     /// Dynamic version of [Queue::wait_for_idle]
@@ -46,11 +55,11 @@ impl<Q: Queue + DynResource> DynQueue for Q {
         let command_buffers = command_buffers
             .iter()
             .map(|cb| (*cb).expect_downcast_ref())
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 8]>>();
         let surface_textures = surface_textures
             .iter()
             .map(|surface| (*surface).expect_downcast_ref())
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 2]>>();
         let signal_fence = (signal_fence.0.expect_downcast_ref(), signal_fence.1);
         unsafe { Q::submit(self, &command_buffers, &surface_textures, signal_fence) }
     }
@@ -63,6 +72,16 @@ impl<Q: Queue + DynResource> DynQueue for Q {
     ) -> Result<(), SurfaceError> {
         let surface = surface.expect_downcast_ref();
         unsafe { Q::present(self, surface, texture.unbox(), damage_rects) }
+    }
+
+    unsafe fn copy_presented(
+        &self,
+        surface: &dyn DynSurface,
+        from: u64,
+        to: &dyn DynSurfaceTexture,
+    ) -> bool {
+        let surface = surface.expect_downcast_ref();
+        unsafe { Q::copy_presented(self, surface, from, to.expect_downcast_ref()) }
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {

@@ -3,6 +3,8 @@ use std::fmt::Debug;
 use cranpose_core::{enter_event_handler_scope, run_in_mutable_snapshot};
 use cranpose_foundation::{PointerButton, PointerEventKind, PointerId};
 use cranpose_render_common::{HitTestTarget, RenderScene, Renderer};
+use cranpose_ui::selection_press::SelectionPress;
+use cranpose_ui_graphics::Point;
 
 use crate::{AppShell, PointerEventTime, SurfaceMut};
 
@@ -84,6 +86,9 @@ where
             .insert(PointerButton::Primary);
 
         let (cursor_x, cursor_y) = self.surface().cursor;
+        let source = self.surface().pointer_source;
+        self.surface_mut().selection_press =
+            SelectionPress::begin(Point::new(cursor_x, cursor_y), source);
         let mut hits = self.surface().renderer.scene().hit_test(cursor_x, cursor_y);
         if self.surface().pointer_source.is_touch_like()
             && let Some(near) = self
@@ -98,7 +103,11 @@ where
             hits.insert(0, near);
         }
         let event = self.cursor_event(PointerEventKind::Down, event_time);
-        self.press_hits(hits, event, PointerId::PRIMARY)
+        let handled = self.press_hits(hits, event.clone(), PointerId::PRIMARY);
+        if let Some(press) = &mut self.surface_mut().selection_press {
+            press.note(&event);
+        }
+        handled
     }
 }
 

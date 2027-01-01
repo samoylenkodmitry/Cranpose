@@ -12,9 +12,10 @@
 //! like the text-input and focus sessions, so multiple app instances in one
 //! process do not share a clipboard.
 
-#[cfg(test)]
-use std::cell::Cell;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// A platform-provided OS clipboard. Installed by the platform runtime so that
 /// in-tree UI (the selection menu) can read/write the system clipboard.
@@ -52,9 +53,24 @@ pub trait PlatformClipboard {
     }
 }
 
+/// The moment at which a paste is offered to the app's paste observers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteTurn {
+    /// Before the focused text field gets the text: the observers take a
+    /// paste that brings files.
+    BeforeField,
+    /// After no text field took the text: the observers take what is left.
+    AfterField,
+}
+
+/// Offers the clipboard to the app's paste observers. Answers whether they
+/// took it.
+pub type OfferPaste = fn(PasteTurn) -> bool;
+
 pub(crate) struct ClipboardSessionState {
     platform: RefCell<Option<Rc<dyn PlatformClipboard>>>,
     fallback: RefCell<Option<String>>,
+    offer_paste: Cell<Option<OfferPaste>>,
 }
 
 impl ClipboardSessionState {
@@ -62,6 +78,7 @@ impl ClipboardSessionState {
         Self {
             platform: RefCell::new(None),
             fallback: RefCell::new(None),
+            offer_paste: Cell::new(None),
         }
     }
 
@@ -116,6 +133,12 @@ pub fn clear_platform_clipboard() {
     crate::render_state::with_clipboard_session(|state| state.set_platform(None));
 }
 
+/// Offers each paste of the current app context to the app's paste observers
+/// through `offer` from now on. Platform runtimes call this.
+pub fn set_offer_paste(offer: OfferPaste) {
+    crate::render_state::with_clipboard_session(|state| state.offer_paste.set(Some(offer)));
+}
+
 /// Writes `text` to the clipboard (OS clipboard when a platform is installed,
 /// otherwise the in-process fallback).
 pub fn clipboard_write_text(text: &str) {
@@ -156,9 +179,18 @@ pub fn clipboard_paste_into_focus() {
     if crate::render_state::with_clipboard_session(ClipboardSessionState::request_paste) {
         return;
     }
-    if let Some(text) = clipboard_read_text() {
-        crate::text_field_focus::dispatch_paste(&text);
-    }
+    clipboard_paste(crate::text_field_focus::dispatch_paste);
+}
+
+/// Pastes the clipboard, as the paste shortcut does. Files go to the app's
+/// paste observers, text goes to `field`, and the observers get what `field`
+/// answers `false` to. Returns whether anything took the paste.
+pub fn clipboard_paste(field: impl FnOnce(&str) -> bool) -> bool {
+    let offer = crate::render_state::with_clipboard_session(|state| state.offer_paste.get());
+    let offered = |turn| offer.is_some_and(|offer| offer(turn));
+    offered(PasteTurn::BeforeField)
+        || clipboard_read_text().is_some_and(|text| field(&text))
+        || offered(PasteTurn::AfterField)
 }
 
 /// A Compose-style handle to the system clipboard — the framework analogue of

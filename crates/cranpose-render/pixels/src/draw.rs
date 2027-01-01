@@ -2,6 +2,7 @@ use cranpose_render_common::{
     brush_sampling::{DitherAxis, DitheredLine, color_to_rgba, sample_brush_rgba},
     glyph_mask::GlyphMaskCache,
     graph_scene::RenderDiagnostics,
+    shape_outline::ShapeOutline,
     shape_sdf,
     text_fonts::TextFonts,
 };
@@ -13,10 +14,12 @@ use cranpose_ui_graphics::{
 use crate::{
     pipeline,
     pixel::{GradientColors, Pixel},
-    scene::{Outline, RasterScene, Scene},
+    scene::{RasterScene, Scene},
 };
 
+mod backdrop;
 pub(crate) mod blur;
+mod fill_rows;
 mod image;
 mod mesh;
 mod reach;
@@ -25,9 +28,13 @@ mod shadow;
 mod shape_rows;
 mod text;
 
+pub(crate) use backdrop::clear_outside;
+use backdrop::draw_backdrop;
+pub(crate) use fill_rows::rounded_holds;
+use fill_rows::{CornerRows, FillRows};
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
-use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
+use row_runs::{INK_REACH, LineRows, NO_RUN, RowRuns, arc_row_runs, stroke_row_runs};
 use shadow::{draw_shadow, placed_shadow};
 use shape_rows::{Coverage, ShapeRows};
 pub(crate) use text::rasterize_text;
@@ -141,6 +148,14 @@ pub(crate) struct ClipBounds {
 }
 
 impl ClipBounds {
+    // Farther than any item reaches.
+    pub(crate) const EVERYWHERE: Self = Self {
+        min_x: i32::MIN / 4,
+        min_y: i32::MIN / 4,
+        max_x: i32::MAX / 4,
+        max_y: i32::MAX / 4,
+    };
+
     fn within(self, limit: i32) -> bool {
         [self.min_x, self.min_y, self.max_x, self.max_y]
             .iter()
@@ -380,9 +395,12 @@ pub(crate) fn draw_raster_window<P: Pixel>(
     let window = target.window();
     // The topmost item that paints the whole window opaquely hides what
     // lies under it there: drawing starts with it.
-    let first = scene.order.iter().zip(reach).rposition(|(&item, bounds)| {
+    let mut first = scene.order.iter().zip(reach).rposition(|(&item, bounds)| {
         bounds.is_some_and(|bounds| bounds.holds(window)) && scene.covers_window(item, window)
     });
+    if first.is_some() && !scene.backdrops.is_empty() {
+        first = scene.last_cover_past_corners(reach, window);
+    }
     let cleared = first.is_none();
     if cleared {
         target.clear(clear);
@@ -436,7 +454,9 @@ pub(crate) fn draw_item<P: Pixel>(
                 draw_text(target, draw, diagnostics, text);
             }
         }
-        RenderItem::BackdropBlur(index) => P::blur_backdrop(target, &scene.backdrop_blurs[index]),
+        RenderItem::Backdrop(index) => {
+            draw_backdrop(target, &scene.backdrops[index], &scene.under_corners);
+        }
     }
 }
 
@@ -446,26 +466,7 @@ pub(crate) enum RenderItem {
     Image(usize),
     Text(usize),
     Shadow(usize),
-    BackdropBlur(usize),
-}
-
-// Blends one color over each pixel of the run `start..end` of row `py`. Out
-// of line: the rows of most gradients cover their pixels opaquely.
-#[inline(never)]
-fn blend_row<P: Pixel>(
-    target: &mut Target<'_, P>,
-    py: i32,
-    (start, end): (i32, i32),
-    color: [f32; 4],
-    blend_mode: BlendMode,
-    diagnostics: &RenderDiagnostics,
-) {
-    if color[3] > 0.0 {
-        let paint = P::paint(color, blend_mode, diagnostics);
-        for dst in target.row(py, start, end) {
-            dst.blend_paint(&paint, 1.0);
-        }
-    }
+    Backdrop(usize),
 }
 
 /// A shape where its snap puts it: its rect, the coverage of each pixel and
@@ -547,7 +548,7 @@ fn draw_shape<P: Pixel>(
         rect,
         clip_bounds,
         dither_origin,
-        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode).map(P::opaque),
+        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode),
         diagnostics,
     };
     let whole_rows = |_: f32, min_x: i32, max_x: i32| [(min_x, max_x), NO_RUN];
@@ -598,10 +599,9 @@ fn draw_shape<P: Pixel>(
             rect,
             radii: Some(radii),
         } => {
-            let fill = RoundedFill::new(*rect, radii);
-            paint.fill(|y, min_x, max_x| fill.run(y, min_x, max_x));
+            paint.fill(&FillRows::of_rounded(*rect, radii, clip_bounds));
         }
-        ShapeCoverage::Fill { radii: None, .. } => paint.fill(|_, min_x, max_x| (min_x, max_x)),
+        ShapeCoverage::Fill { radii: None, .. } => paint.fill(&FillRows::of_rect(clip_bounds)),
     }
 }
 
@@ -644,16 +644,16 @@ impl ShapeCoverage {
     fn of(draw: &crate::scene::DrawShape, rect: Rect, snap_delta: Point) -> Option<Self> {
         let shift = |point: Point| Point::new(point.x + snap_delta.x, point.y + snap_delta.y);
         let (shape, stroke) = match draw.outline {
-            Outline::Line(line) => {
+            ShapeOutline::Line(line) => {
                 return (!line.is_degenerate())
                     .then(|| Self::Line(line.placed(shift(line.start), shift(line.end), 1.0)));
             }
-            Outline::Trapezoid(trapezoid) => {
+            ShapeOutline::Trapezoid(trapezoid) => {
                 return Some(Self::Trapezoid(
                     trapezoid.translate(snap_delta.x, snap_delta.y),
                 ));
             }
-            Outline::Arc(arc) => {
+            ShapeOutline::Arc(arc) => {
                 return (!arc.is_degenerate()).then(|| {
                     Self::Arc(ArcGeometry {
                         center: shift(arc.center),
@@ -661,8 +661,8 @@ impl ShapeCoverage {
                     })
                 });
             }
-            Outline::Stroke(shape, stroke) => (shape, Some(stroke)),
-            Outline::Fill(shape) => (shape, None),
+            ShapeOutline::Stroke(shape, stroke) => (shape, Some(stroke)),
+            ShapeOutline::Fill(shape) => (shape, None),
         };
         let outset = stroke.map_or(0.0, |stroke| stroke.half_width());
         let radii = shape.map(|shape| {
@@ -700,13 +700,11 @@ impl ShapeCoverage {
 const COLUMN_BAND: usize = 64;
 
 // `unit` clamped to 0..=1 as the nearest of 256 levels, halves rounded up:
-// `whole::round(unit.clamp(0.0, 1.0) * 255.0) as u8`. Below 2^23 the
-// truncation and the fraction left are exact, and the level is never
-// negative, so a fraction from one half up is the whole step `round` takes.
+// `whole::round(unit.clamp(0.0, 1.0) * 255.0) as u8` for every float, as the
+// cast to a byte clamps too. The number below one half takes a half up all the
+// same, and one half itself would take 0.49999997 up.
 pub(crate) fn unit_byte(unit: f32) -> u8 {
-    let level = unit.clamp(0.0, 1.0) * 255.0;
-    let truncated = level as u32;
-    (truncated + u32::from(level - truncated as f32 >= 0.5)) as u8
+    (unit * 255.0 + 0.499_999_97) as u8
 }
 
 // The bytes an opaque `src` leaves on any pixel under `SrcOver`.

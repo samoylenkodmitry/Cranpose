@@ -7,7 +7,7 @@
 //! `cranpose-ui` maps a [`DrawTextStyle`] onto that richer model, and both
 //! measurement and rasterization go through that one mapping.
 
-use crate::geometry::Size;
+use crate::{float::is_finite_positive, geometry::Size};
 
 /// Font style (normal, italic, oblique)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -292,7 +292,7 @@ impl DrawTextStyle {
     /// non-positive sizes fall back to [`DrawTextStyle::DEFAULT_FONT_SIZE`] instead
     /// of producing NaN geometry.
     pub fn resolved_font_size(&self) -> f32 {
-        if self.font_size.is_finite() && self.font_size > 0.0 {
+        if is_finite_positive(self.font_size) {
             self.font_size
         } else {
             Self::DEFAULT_FONT_SIZE
@@ -312,7 +312,7 @@ impl DrawTextStyle {
     /// one. `natural` is only consulted when the style leaves it unset.
     pub fn resolved_line_height(&self, natural: f32) -> f32 {
         match self.line_height {
-            Some(height) if height.is_finite() && height > 0.0 => height,
+            Some(height) if is_finite_positive(height) => height,
             _ => natural,
         }
     }

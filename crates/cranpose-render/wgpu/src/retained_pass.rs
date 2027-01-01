@@ -7,8 +7,8 @@ use std::{ops::Range, rc::Rc};
 
 pub(crate) use catalog::{
     RetainedCatalog, RetainedCatalogEntry, RetainedCatalogUpdate, RetainedChunkKey,
-    RetainedChunkMeta, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunks,
-    ShownRecorded, ShownReset,
+    RetainedChunkMeta, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunkMask,
+    ShownChunks, ShownRecorded, ShownReset,
 };
 use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_ui_graphics::{
@@ -18,7 +18,10 @@ use cranpose_ui_graphics::{
 use crate::{
     ablation::Ablation,
     draw_pass::{RunCalls, TrackedPass},
-    frame_graph::{FrameCommandStats, TEST_READBACK, UploadMode, align_u64_to, write_mapped},
+    frame_graph::{
+        FrameCommandRecorder, FrameCommandStats, TEST_READBACK, UploadMode, align_u64_to,
+        write_mapped,
+    },
     owned::Owned,
     render::{
         GlyphInstance, GlyphQuads, GpuRenderer, PassDepth, PassFrame, TargetRect, bounded_scissor,
@@ -223,7 +226,7 @@ impl RetainedPassCache {
         self.last_ablation = ablation;
     }
 
-    pub(crate) fn end_uncullled_frame(&mut self) {
+    pub(crate) fn end_unculled_frame(&mut self) {
         self.epoch = self.epoch.saturating_add(1);
         let cutoff = self.epoch.saturating_sub(RETAINED_IDLE_EPOCHS);
         let before = self.chunks.len();
@@ -411,17 +414,32 @@ fn table_binding<'a>(
     }
 }
 
+pub(crate) struct RetainedUploadTarget<'a> {
+    pub(crate) device: &'a wgpu::Device,
+    pub(crate) layout: &'a wgpu::BindGroupLayout,
+    pub(crate) mode: RunBufferMode,
+    pub(crate) upload: UploadMode,
+    pub(crate) alignment: u64,
+    pub(crate) empty_storage: &'a EmptyRunTables,
+}
+
 // Packs staged shape tables into one vertex buffer and one table buffer on the
 // GPU, compatible with both storage and WebGL 2 uniform buffer modes.
-pub(crate) fn upload_retained_subchunk(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    (mode, upload, alignment): (RunBufferMode, UploadMode, u64),
-    empty_storage: &EmptyRunTables,
+pub(crate) fn upload_retained_subchunk<C: FrameCommandRecorder>(
+    target: &RetainedUploadTarget<'_>,
     cache: &mut RetainedPassCache,
     tables: StagedSubchunkTables<'_>,
     draws: Vec<RunDrawCall>,
+    recorder: &mut C,
 ) -> (RetainedArenaSubchunk, FrameCommandStats) {
+    let &RetainedUploadTarget {
+        device,
+        layout,
+        mode,
+        upload,
+        alignment,
+        empty_storage,
+    } = target;
     let mut stats = FrameCommandStats::default();
     let bodies: &[u8] = bytemuck::cast_slice(tables.bodies);
     let curves: &[u8] = bytemuck::cast_slice(tables.curves);
@@ -437,26 +455,26 @@ pub(crate) fn upload_retained_subchunk(
     );
     let vertex_size = align_u64_to(sides_off + sides.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT)
         .max(wgpu::COPY_BUFFER_ALIGNMENT);
-    let vertex_buffer = create_retained_buffer(
+    let vertex_target = RetainedBufferTarget::create(
         device,
         "Retained Chunk Records",
         vertex_size,
         upload,
         wgpu::BufferUsages::VERTEX,
     );
-    stats += write_mapped(&vertex_buffer, 0, bodies);
-    stats += write_mapped(&vertex_buffer, curves_off, curves);
+    stats += vertex_target.write(0, bodies);
+    stats += vertex_target.write(curves_off, curves);
     if !sides.is_empty() {
-        stats += write_mapped(&vertex_buffer, sides_off, sides);
+        stats += vertex_target.write(sides_off, sides);
     }
-    vertex_buffer.unmap();
+    let vertex_buffer = vertex_target.finish(recorder);
 
     let plan = plan_table_layout(
         mode,
         alignment,
         (brushes.len(), stops.len(), placements.len()),
     );
-    let table_buffer = create_retained_buffer(
+    let table_target = RetainedBufferTarget::create(
         device,
         "Retained Chunk Tables",
         plan.total,
@@ -464,13 +482,13 @@ pub(crate) fn upload_retained_subchunk(
         mode.usage(),
     );
     if !brushes.is_empty() {
-        stats += write_mapped(&table_buffer, plan.brushes.0, brushes);
+        stats += table_target.write(plan.brushes.0, brushes);
     }
     if !stops.is_empty() {
-        stats += write_mapped(&table_buffer, plan.stops.0, stops);
+        stats += table_target.write(plan.stops.0, stops);
     }
-    stats += write_mapped(&table_buffer, plan.placements.0, placements);
-    table_buffer.unmap();
+    stats += table_target.write(plan.placements.0, placements);
+    let table_buffer = table_target.finish(recorder);
 
     let bind_group = create_retained_bind_group(
         device,
@@ -549,46 +567,111 @@ fn create_retained_bind_group(
     })
 }
 
-fn create_retained_buffer(
-    device: &wgpu::Device,
-    label: &'static str,
-    size: u64,
-    upload: UploadMode,
-    base_usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    let usage = match upload {
-        UploadMode::Copied => base_usage | TEST_READBACK,
-        UploadMode::Mapped(_) => upload.writable(base_usage | TEST_READBACK),
-    };
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size,
-        usage,
-        mapped_at_creation: true,
-    })
+enum RetainedBufferTarget {
+    Direct(wgpu::Buffer),
+    #[cfg(not(target_arch = "wasm32"))]
+    Staged {
+        buffer: wgpu::Buffer,
+        staging: wgpu::Buffer,
+        size: u64,
+    },
+}
+
+impl RetainedBufferTarget {
+    // On native `UploadMode::Copied`, writing into a one-shot `MAP_WRITE`
+    // staging buffer and copying once into a `COPY_DST` destination avoids
+    // `wgpu-core`'s full-buffer `write_zeros()` on `mapped_at_creation`
+    // buffers without `MAP_WRITE` and avoids inflating the frame staging belt.
+    fn create(
+        device: &wgpu::Device,
+        label: &'static str,
+        size: u64,
+        upload: UploadMode,
+        base_usage: wgpu::BufferUsages,
+    ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(upload, UploadMode::Copied) {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: base_usage | wgpu::BufferUsages::COPY_DST | TEST_READBACK,
+                mapped_at_creation: false,
+            });
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Retained Chunk Upload Staging"),
+                size,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            return Self::Staged {
+                buffer,
+                staging,
+                size,
+            };
+        }
+        let usage = match upload {
+            UploadMode::Copied => base_usage | TEST_READBACK,
+            UploadMode::Mapped(_) => upload.writable(base_usage | TEST_READBACK),
+        };
+        Self::Direct(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: true,
+        }))
+    }
+
+    fn write(&self, offset: u64, bytes: &[u8]) -> FrameCommandStats {
+        let target = match self {
+            Self::Direct(buffer) => buffer,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Staged { staging, .. } => staging,
+        };
+        write_mapped(target, offset, bytes)
+    }
+
+    fn finish<C: FrameCommandRecorder>(self, recorder: &mut C) -> wgpu::Buffer {
+        #[cfg(target_arch = "wasm32")]
+        let _ = recorder;
+        match self {
+            Self::Direct(buffer) => {
+                buffer.unmap();
+                buffer
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Staged {
+                buffer,
+                staging,
+                size,
+            } => {
+                staging.unmap();
+                recorder.copy_buffer(&staging, &buffer, size);
+                crate::retired::retire_buffer(staging);
+                buffer
+            }
+        }
+    }
 }
 
 // Uploads a slice of plain glyph instances into an immutable retained vertex
 // buffer and returns the buffer, its byte size, and upload stats.
-pub(crate) fn upload_retained_glyphs(
+pub(crate) fn upload_retained_glyphs<C: FrameCommandRecorder>(
     device: &wgpu::Device,
     upload: UploadMode,
     glyphs: &[GlyphInstance],
+    recorder: &mut C,
 ) -> (wgpu::Buffer, usize, FrameCommandStats) {
     let bytes: &[u8] = bytemuck::cast_slice(glyphs);
     let size = align_u64_to(bytes.len().max(1) as u64, wgpu::COPY_BUFFER_ALIGNMENT);
-    let usage = match upload {
-        UploadMode::Copied => wgpu::BufferUsages::VERTEX | TEST_READBACK,
-        UploadMode::Mapped(_) => upload.writable(wgpu::BufferUsages::VERTEX | TEST_READBACK),
-    };
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Retained Chunk Glyphs"),
+    let target = RetainedBufferTarget::create(
+        device,
+        "Retained Chunk Glyphs",
         size,
-        usage,
-        mapped_at_creation: true,
-    });
-    let stats = write_mapped(&buffer, 0, bytes);
-    buffer.unmap();
+        upload,
+        wgpu::BufferUsages::VERTEX,
+    );
+    let stats = target.write(0, bytes);
+    let buffer = target.finish(recorder);
     (
         buffer,
         usize::try_from(size).expect("glyph buffer bytes fit usize"),
@@ -647,16 +730,17 @@ impl GpuRenderer {
         returns: &mut crate::frame_packet::RenderReturns,
     ) {
         if scope == FrameScope::Whole {
-            self.retained_chunks.end_uncullled_frame();
+            self.retained_chunks.end_unculled_frame();
         }
         returns.retained_catalog = self.retained_chunks.take_catalog_update();
         returns.retained_ready = Some(self.retained_ready());
     }
 
-    pub(crate) fn upload_staged_retained_subchunk(
+    pub(crate) fn upload_staged_retained_subchunk<C: FrameCommandRecorder>(
         &mut self,
         staged: crate::run_store::retained::StagedArenaSubchunk,
         draws: Vec<RunDrawCall>,
+        recorder: &mut C,
     ) -> RetainedArenaSubchunk {
         let (subchunk, stats, fill) = crate::run_store::retained::upload_staged_subchunk(
             &mut self.run_store,
@@ -664,6 +748,7 @@ impl GpuRenderer {
             staged,
             draws,
             &mut self.retained_chunks,
+            recorder,
         );
         self.frame_stats.record_command_stats(stats);
         if let Some(fill) = fill {

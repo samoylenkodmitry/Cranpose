@@ -98,6 +98,39 @@ pub enum LinkKey {
     Clickable(String),
 }
 
+/// A borrowed plain string paired with its precomputed [`RenderString::render_hash`],
+/// so callers can probe a table and construct a [`RenderString`] or [`AnnotatedString`]
+/// without hashing the bytes twice.
+#[derive(Clone, Copy, Debug)]
+pub struct HashedPlainStr<'a> {
+    text: &'a str,
+    hash: u64,
+}
+
+impl<'a> HashedPlainStr<'a> {
+    /// Hashes plain `text` once for table lookup and string creation.
+    #[cfg_attr(not(any(target_arch = "wasm32", target_os = "espidf")), inline)]
+    #[cfg_attr(any(target_arch = "wasm32", target_os = "espidf"), inline(never))]
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            hash: plain_render_hash(text),
+        }
+    }
+
+    /// The borrowed characters.
+    #[inline]
+    pub fn text(self) -> &'a str {
+        self.text
+    }
+
+    /// The [`RenderString::render_hash`] of this plain string.
+    #[inline]
+    pub fn render_hash(self) -> u64 {
+        self.hash
+    }
+}
+
 /// What rendering reads from an [`AnnotatedString`]: content, styles, and
 /// link identity — never the link handlers, which live UI-side only.
 ///
@@ -160,10 +193,15 @@ impl RenderString {
 
     /// Creates a plain string from borrowed `text`, stored inline when short.
     pub fn plain_str(text: &str) -> Self {
-        let hash = plain_render_hash(text);
+        Self::from_hashed_plain(HashedPlainStr::new(text))
+    }
+
+    /// Creates a plain string from `text` using its precomputed [`RenderString::render_hash`].
+    #[cfg_attr(not(any(target_arch = "wasm32", target_os = "espidf")), inline)]
+    pub fn from_hashed_plain(text: HashedPlainStr<'_>) -> Self {
         Self {
-            body: RenderBody::Plain(text.into()),
-            hash,
+            body: RenderBody::Plain(text.text.into()),
+            hash: text.hash,
         }
     }
 
@@ -185,16 +223,21 @@ impl RenderString {
 
     /// Refills a plain string in place with `text`, reusing existing heap room when present.
     pub fn refill_plain(&mut self, text: &str) {
+        self.refill_hashed_plain(HashedPlainStr::new(text));
+    }
+
+    /// Refills a plain string in place with `text` using its precomputed hash.
+    pub fn refill_hashed_plain(&mut self, text: HashedPlainStr<'_>) {
         match &mut self.body {
             RenderBody::Plain(buf) if buf.is_heap_allocated() => {
                 buf.clear();
-                buf.push_str(text);
+                buf.push_str(text.text);
             }
             RenderBody::Plain(_) | RenderBody::Styled(_) => {
-                self.body = RenderBody::Plain(text.into());
+                self.body = RenderBody::Plain(text.text.into());
             }
         }
-        self.hash = plain_render_hash(text);
+        self.hash = text.hash;
     }
 
     // Makes a plain string hold `text`, keeping short text inline or moving `text`'s room.
@@ -473,15 +516,25 @@ impl AnnotatedString {
         Builder::new()
     }
 
+    /// Creates a plain string from `text` using its precomputed hash, sharing the empty sentinel
+    /// when empty.
+    #[cfg_attr(not(any(target_arch = "wasm32", target_os = "espidf")), inline)]
+    pub fn from_hashed_plain(text: HashedPlainStr<'_>) -> Self {
+        if text.text.is_empty() {
+            return Self::default();
+        }
+        Self {
+            content: Arc::new(RenderString::from_hashed_plain(text)),
+            handlers: None,
+        }
+    }
+
     // Creates a plain string from borrowed `text` without allocating a `String` when short.
     fn from_str_plain(text: &str) -> Self {
         if text.is_empty() {
             return Self::default();
         }
-        Self {
-            content: Arc::new(RenderString::plain_str(text)),
-            handlers: None,
-        }
+        Self::from_hashed_plain(HashedPlainStr::new(text))
     }
 
     /// The characters.

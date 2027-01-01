@@ -21,26 +21,41 @@ use visuals::{caption_style, text_style, WheelGeometry, ACCENT, BORDER, INK, MUT
 
 const GUIDE: &str = include_str!("../../../../docs/guide.md");
 const GUIDE_URL: &str = "https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/guide.md";
+const SERVICES: &str = include_str!("../../../../docs/services.md");
+const SERVICES_URL: &str =
+    "https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/services.md";
+// The chapter of the guide after which the services page follows.
+const BEFORE_SERVICES: &str = "Platform services";
 const REPOSITORY_URL: &str = "https://github.com/samoylenkodmitry/Cranpose";
 const COMPACT_BREAKPOINT: f32 = 780.0;
 
 struct Chapter {
     title: &'static str,
     body: &'static str,
+    url: &'static str,
     number: String,
 }
 
 fn chapters() -> &'static [Chapter] {
     static CHAPTERS: OnceLock<Vec<Chapter>> = OnceLock::new();
     CHAPTERS.get_or_init(|| {
+        let services = SERVICES
+            .strip_prefix("# ")
+            .and_then(|page| page.split_once('\n'));
         GUIDE
             .split("\n## ")
             .skip(1)
             .filter_map(|section| section.split_once('\n'))
+            .flat_map(|(title, body)| {
+                let page = services.filter(|_| title == BEFORE_SERVICES);
+                std::iter::once((title, body, GUIDE_URL))
+                    .chain(page.map(|(title, body)| (title, body, SERVICES_URL)))
+            })
             .enumerate()
-            .map(|(index, (title, body))| Chapter {
+            .map(|(index, (title, body, url))| Chapter {
                 title,
                 body,
+                url,
                 number: format!("{:02}", index + 1),
             })
             .collect()

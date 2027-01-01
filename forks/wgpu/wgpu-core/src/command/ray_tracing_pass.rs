@@ -1,6 +1,6 @@
 use core::{convert::Infallible, fmt};
 
-use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, sync::Arc};
 
 use thiserror::Error;
 use wgt::{
@@ -330,15 +330,15 @@ impl WebGpuError for RayTracingPassError {
     }
 }
 
-struct State<'scope, 'snatch_guard, 'cmd_enc> {
+struct State<'scope, 'snatch_guard, 'cmd_enc, 'offsets> {
     pipeline: Option<Arc<RayTracingPipeline>>,
 
-    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc>,
+    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc, 'offsets>,
 
     intermediate_trackers: Tracker,
 }
 
-impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
+impl State<'_, '_, '_, '_> {
     fn is_ready(&self) -> Result<(), TraceRayError> {
         if let Some(pipeline) = self.pipeline.as_ref() {
             self.pass
@@ -766,7 +766,6 @@ pub(super) fn encode_ray_tracing_pass(
                 deferred_query_set_resolves: parent_state.deferred_query_set_resolves,
             },
             binder: Binder::new(),
-            temp_offsets: Vec::new(),
             dynamic_offset_count: 0,
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),

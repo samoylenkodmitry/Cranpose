@@ -216,6 +216,26 @@ fn player_pool_priority_eviction_never_drops_active_before_preload() {
 }
 
 #[test]
+fn media_sizes_leave_lookup_counts_and_eviction_order_intact() {
+    let dir = tempfile::tempdir().expect("cache");
+    let cache = MediaCache::open(dir.path(), 5).expect("open");
+    cache.put_bytes("first", b"12").expect("insert");
+    cache.put_bytes("second", b"345").expect("insert");
+    let before = cache.stats();
+    assert_eq!(cache.stored_bytes("first"), Some(2));
+    assert_eq!(cache.stored_bytes("third"), None);
+    assert_eq!(cache.stats(), before);
+    cache.put_bytes("third", b"6").expect("evict first");
+    assert_eq!(cache.stored_bytes("first"), None);
+    assert_eq!(cache.stored_bytes("second"), Some(3));
+    cache.put_bytes("second", b"z").expect("replace");
+    let reopened = MediaCache::open(dir.path(), 5).expect("reopen");
+    assert_eq!(reopened.stored_bytes("second"), Some(1));
+    reopened.remove("second");
+    assert_eq!(reopened.stored_bytes("second"), None);
+}
+
+#[test]
 fn media_cache_persists_evicts_lru_and_resolves_offline_items() {
     let dir = tempfile::tempdir().expect("temp cache dir");
     let cache = MediaCache::open(dir.path(), 10).expect("open cache");

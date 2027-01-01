@@ -1,13 +1,10 @@
 // How a record's points take their colours.
 
 use cranpose_ui_graphics::{
-    BRUSH_KIND_LINEAR, BRUSH_KIND_RADIAL, BRUSH_KIND_SWEEP, FRAGMENT_KIND_TRAPEZOID,
-    GradientStopRecord, ShapeRecordBody, ShapeRecordCurve,
+    BRUSH_KIND_LINEAR, BRUSH_KIND_RADIAL, BRUSH_KIND_SWEEP, GradientStopRecord, ShapeRecordBody,
 };
 
 use super::placement::{MeshPaint, MeshPlacement, MeshRecords, Point};
-
-const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
 // How a record colours a point: one colour, already painted, or a gradient
 // whose colours the paint then changes.
@@ -26,9 +23,7 @@ pub(super) enum Shade<'a> {
 impl<'a> Shade<'a> {
     pub(super) fn of(
         body: &ShapeRecordBody,
-        curve: &ShapeRecordCurve,
         placement: &'a MeshPlacement,
-        edges: [f32; 4],
         tables: MeshRecords<'a>,
     ) -> Self {
         let Some(brush) = body
@@ -43,41 +38,27 @@ impl<'a> Shade<'a> {
             .stops
             .get(start..start + brush.stop_count as usize)
             .unwrap_or_default();
-        let scale = placement.scale;
-        let rect =
-            if cranpose_ui_graphics::record_fragment_kind(body.flags) == FRAGMENT_KIND_TRAPEZOID {
-                // A slice resolves its brush against the fill's rect, which it
-                // carries in its radii.
-                [
-                    (curve.radii[0] + placement.offset[0]) * scale,
-                    (curve.radii[1] + placement.offset[1]) * scale,
-                    curve.radii[2] * scale,
-                    curve.radii[3] * scale,
-                ]
-            } else {
-                edges
-            };
-        let resolve = |value: f32, origin: f32, extent: f32| {
-            let point = if value.abs() < INFINITE_GRADIENT_POINT {
-                origin + value
-            } else if value > 0.0 {
-                origin + extent
-            } else {
-                origin
-            };
-            placement.snapped(point)
+        // The points of a gradient are places. A radial one's third value is
+        // its radius.
+        let place = |value: f32, axis: usize| {
+            placement.snapped((value + placement.offset[axis]) * placement.scale)
         };
-        // The points of a gradient lie in the rect. A radial one's third value
-        // is its radius.
-        let mut points = brush.params.map(|value| value * scale);
-        let values = if brush.kind == BRUSH_KIND_LINEAR {
-            4
+        let [first_x, first_y, second_x, second_y] = brush.params;
+        let points = if brush.kind == BRUSH_KIND_LINEAR {
+            [
+                place(first_x, 0),
+                place(first_y, 1),
+                place(second_x, 0),
+                place(second_y, 1),
+            ]
         } else {
-            2
+            [
+                place(first_x, 0),
+                place(first_y, 1),
+                second_x * placement.scale,
+                0.0,
+            ]
         };
-        for (index, value) in points.iter_mut().enumerate().take(values) {
-            *value = resolve(*value, rect[index % 2], rect[index % 2 + 2]);
-        }
         Self::Gradient {
             kind: brush.kind,
             points,

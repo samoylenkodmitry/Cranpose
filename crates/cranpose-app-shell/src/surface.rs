@@ -19,6 +19,7 @@ use cranpose_foundation::{
 use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
 use cranpose_ui::{
     LayoutTree, PlatformTextInputHandler, SemanticsTree, pointer_icon_session::PointerIconState,
+    selection_press::SelectionPress,
 };
 use cranpose_ui_graphics::{Point, PointerIcon, Size};
 use web_time::Instant;
@@ -63,6 +64,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) viewport: (f32, f32),
     pub(crate) buffer_size: (u32, u32),
     pub(crate) layout_tree: Option<LayoutTree>,
+    // The layer moves of the scene when `layout_tree` was built.
+    layout_tree_moves: u64,
     pub(crate) semantics_tree: Option<SemanticsTree>,
     /// A layout pass ran since `semantics_tree` was brought up to date, so
     /// its bounds may be out of date though no node marked its semantics.
@@ -105,6 +108,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) buttons_pressed: PointerButtons,
     pub(crate) pointer_source: PointerSource,
     pub(crate) hit_path_tracker: HitPathTracker,
+    // The press that runs, while it can still end a text selection.
+    pub(crate) selection_press: Option<SelectionPress>,
     pub(crate) hovered_nodes: Vec<NodeId>,
     pub(crate) hovered_source: PointerSource,
     pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
@@ -134,6 +139,7 @@ impl<R: Renderer> RootSurface<R> {
             viewport,
             buffer_size,
             layout_tree: None,
+            layout_tree_moves: 0,
             semantics_tree: None,
             semantics_moved: false,
             seen_layer_moves: 0,
@@ -156,6 +162,7 @@ impl<R: Renderer> RootSurface<R> {
             buttons_pressed: PointerButtons::NONE,
             pointer_source: PointerSource::Unknown,
             hit_path_tracker: HitPathTracker::new(),
+            selection_press: None,
             hovered_nodes: Vec::new(),
             hovered_source: PointerSource::Unknown,
             wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle::default(),
@@ -357,12 +364,16 @@ impl<R: Renderer> RootSurface<R> {
     }
 
     pub(crate) fn layout_tree_in_context(&mut self, app: &mut ShellApp) -> Option<&LayoutTree> {
-        if self.layout_tree.is_none() {
+        // The boxes of the tree lie where the layers draw them, and an animated
+        // layer moves without the layout pass that would drop the tree.
+        let moves = self.renderer.scene().layer_moves();
+        if self.layout_tree.is_none() || self.layout_tree_moves != moves {
             let root = self.root_node(app)?;
             let applier = app.composition.applier_handle();
             match cranpose_ui::build_layout_tree_from_applier(&applier, root) {
                 Ok(layout_tree) => {
                     self.layout_tree = layout_tree;
+                    self.layout_tree_moves = moves;
                 }
                 Err(err) => {
                     log::debug!("failed to build layout snapshot: {err}");

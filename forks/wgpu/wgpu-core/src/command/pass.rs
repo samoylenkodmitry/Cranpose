@@ -114,7 +114,7 @@ impl ImmediateState {
     }
 }
 
-pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
+pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc, 'offsets> {
     pub(crate) base: EncodingState<'snatch_guard, 'cmd_enc>,
 
     /// Immediate texture inits required because of prior discards. Need to
@@ -123,9 +123,7 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
 
     pub(crate) scope: UsageScope<'scope>,
 
-    pub(crate) binder: Binder,
-
-    pub(crate) temp_offsets: Vec<u32>,
+    pub(crate) binder: Binder<'offsets>,
 
     pub(crate) dynamic_offset_count: usize,
 
@@ -134,10 +132,10 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
     pub(crate) immediate_state: ImmediateState,
 }
 
-pub(crate) fn set_bind_group<E>(
-    state: &mut PassState,
+pub(crate) fn set_bind_group<'offsets, E>(
+    state: &mut PassState<'_, '_, '_, 'offsets>,
     device: &Arc<Device>,
-    dynamic_offsets: &[DynamicOffset],
+    dynamic_offsets: &'offsets [DynamicOffset],
     index: u32,
     num_dynamic_offsets: usize,
     bind_group: Option<Arc<BindGroup>>,
@@ -165,11 +163,7 @@ where
         .into());
     }
 
-    state.temp_offsets.clear();
-    state.temp_offsets.extend_from_slice(
-        &dynamic_offsets
-            [state.dynamic_offset_count..state.dynamic_offset_count + num_dynamic_offsets],
-    );
+    let offsets = &dynamic_offsets[state.dynamic_offset_count..][..num_dynamic_offsets];
     state.dynamic_offset_count += num_dynamic_offsets;
 
     if let Some(bind_group) = bind_group {
@@ -177,11 +171,11 @@ where
         // render passes, and is used to fail submission of the command buffer if
         // any resource in any of the bind groups has been destroyed, whether or
         // not the bind group is actually used by the pipeline.
-        let bind_group = state.base.tracker.bind_groups.insert_single(bind_group);
+        let bind_group = state.base.tracker.bind_groups.insert_unless_last(bind_group);
 
         bind_group.same_device(device)?;
 
-        bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
+        bind_group.validate_dynamic_bindings(index, offsets)?;
 
         if merge_bind_groups {
             // Merge the bind group's resources into the tracker. We only do this
@@ -196,12 +190,12 @@ where
 
         state
             .binder
-            .assign_group(index as usize, bind_group, &state.temp_offsets);
+            .assign_group(index as usize, bind_group, offsets);
     } else {
-        if !state.temp_offsets.is_empty() {
+        if !offsets.is_empty() {
             return Err(BindError::DynamicOffsetCountNotZero {
                 group: index,
-                actual: state.temp_offsets.len(),
+                actual: offsets.len(),
             }
             .into());
         }

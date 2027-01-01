@@ -520,3 +520,40 @@ fn many_animated_blurred_shadows_reuse_pass_local_scratch_without_allocating_tex
         &reference.pixels,
     );
 }
+
+// Glass reads the page beneath it, so such a page draws into a texture of its
+// own where no shader can sample the presented image, as a WebGL canvas. That
+// texture goes once plain pages drew straight into their images for a while.
+#[test]
+fn plain_pages_let_go_of_the_texture_that_glass_read() {
+    let Ok(mut renderer) = support::headless_renderer_unencoded() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let device = renderer.try_device().expect("a device").clone();
+    let (texture, view) = support::render_target(
+        &device,
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+    );
+    let mut pooled = |page: &LayerNode| {
+        renderer.scene_mut().describe(page);
+        support::render_drawn(&mut renderer, &texture, &view).expect("a frame");
+        let stats = renderer.last_frame_stats().expect("frame stats");
+        stats.offscreen_pool_bytes
+    };
+    let page = u64::from(FRAME_WIDTH) * u64::from(FRAME_HEIGHT) * 4;
+    assert!(pooled(&glass_page()) >= page, "the page beneath the glass");
+    let plain = |blue: u8| {
+        let mut children = support::striped_page(FRAME_WIDTH, FRAME_HEIGHT);
+        let band = rect(0.0, 0.0, 40.0, 40.0);
+        children.push(solid_rect(band, Color::from_rgba_u8(20, 20, blue, 255)));
+        support::page_graph(FRAME_WIDTH, FRAME_HEIGHT, children)
+    };
+    let left = (0..=130).map(|blue| pooled(&plain(blue))).last();
+    assert_eq!(left, Some(0), "no texture is left for the plain pages");
+}

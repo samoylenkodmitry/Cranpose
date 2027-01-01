@@ -108,6 +108,9 @@ public class CranposeActivity extends NativeActivity {
     private boolean cranposeDragHovers;
     private static native void nativeOnTrimMemory(int level);
     private static native void nativeOnPermissionsResult(String results);
+    private static native void nativeOnScreenshotCaptured();
+    private static native void nativeOnPlayerDisplayModeChanged(int mode);
+    private Object cranposeScreenCaptureCallback;
 
     /** Callback registered by an optional declared service that needs the result Intent. */
     public interface ServiceActivityResultHandler {
@@ -148,7 +151,129 @@ public class CranposeActivity extends NativeActivity {
             }
         });
     }
+    public void cranposeSetScreenCaptureProtected(boolean enabled) {
+        runOnUiThread(() -> {
+            if (enabled) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        });
+    }
     public void cranposeMoveToBackground() { moveTaskToBack(true); }
+
+    private static final int DISPLAY_MODE_NORMAL = 0;
+    private static final int DISPLAY_MODE_FULLSCREEN = 1;
+    private static final int DISPLAY_MODE_PICTURE_IN_PICTURE = 2;
+    private static final String ANDROID_XML_NS = "http://schemas.android.com/apk/res/android";
+    private Boolean cachedManifestSupportsPip;
+
+    /** Reports whether this device and manifest allow Picture-in-Picture mode. */
+    public boolean cranposeSupportsPictureInPicture() {
+        if (Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        if (!getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false;
+        }
+        if (cachedManifestSupportsPip == null) {
+            cachedManifestSupportsPip = manifestDeclaresPictureInPicture();
+        }
+        return cachedManifestSupportsPip;
+    }
+
+    private boolean manifestDeclaresPictureInPicture() {
+        String fullClass = getComponentName().getClassName();
+        String localClass = getLocalClassName();
+        String simpleSuffix = "." + getClass().getSimpleName();
+        try (android.content.res.XmlResourceParser parser =
+                getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int event = parser.getEventType();
+            while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (event == org.xmlpull.v1.XmlPullParser.START_TAG
+                        && "activity".equals(parser.getName())) {
+                    String name = parser.getAttributeValue(ANDROID_XML_NS, "name");
+                    if (name != null
+                            && (name.equals(fullClass)
+                                    || name.equals(localClass)
+                                    || name.endsWith(simpleSuffix))) {
+                        return parser.getAttributeBooleanValue(
+                                ANDROID_XML_NS, "supportsPictureInPicture", false);
+                    }
+                }
+                event = parser.next();
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    /** Transitions system chrome or enters Picture-in-Picture for player display modes. */
+    public boolean cranposeRequestPlayerDisplayMode(int mode) {
+        if (mode == DISPLAY_MODE_PICTURE_IN_PICTURE) {
+            if (Build.VERSION.SDK_INT < 26 || !cranposeSupportsPictureInPicture()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    android.app.PictureInPictureParams params =
+                            new android.app.PictureInPictureParams.Builder()
+                                    .setAspectRatio(new android.util.Rational(16, 9))
+                                    .build();
+                    enterPictureInPictureMode(params);
+                } catch (Exception error) {
+                    android.util.Log.w("cranpose", "enterPictureInPictureMode failed", error);
+                    nativeOnPlayerDisplayModeChanged(DISPLAY_MODE_NORMAL);
+                }
+            });
+            return true;
+        }
+        if (mode == DISPLAY_MODE_FULLSCREEN || mode == DISPLAY_MODE_NORMAL) {
+            final boolean immersive = mode == DISPLAY_MODE_FULLSCREEN;
+            runOnUiThread(() -> applyPlayerFullscreen(immersive));
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyPlayerFullscreen(boolean immersive) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller == null) {
+                return;
+            }
+            if (immersive) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else {
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int mask = View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            decor.setSystemUiVisibility(immersive ? (flags | mask) : (flags & ~mask));
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean isInPictureInPictureMode, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        try {
+            nativeOnPlayerDisplayModeChanged(
+                    isInPictureInPictureMode
+                            ? DISPLAY_MODE_PICTURE_IN_PICTURE
+                            : DISPLAY_MODE_NORMAL);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
 
     // The bar appearance flags the theme gave this window, restored for
     // SystemBarIcons::FollowSystem; read before the first change.
@@ -261,6 +386,8 @@ public class CranposeActivity extends NativeActivity {
 
     private long pendingToken;
     private CranposeAccessibilityProvider cranposeAccessibilityProvider;
+    private final CranposeAccessibilityUpdates cranposeAccessibilityUpdates =
+            new CranposeAccessibilityUpdates();
     private CranposeCamera cranposeCamera;
     private boolean cranposeCameraRequested;
     private boolean cranposeCameraPermissionPending;
@@ -475,6 +602,11 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnAccessibilityTreeLost();
     /** A reader read the tree the provider holds, once a tree, or acted on it. */
     private static native void nativeOnAccessibilityRead();
+    /**
+     * Asks the app for its whole tree and waits until it queued one, for
+     * {@code boundMs} at most.
+     */
+    private static native void nativeAwaitAccessibilityTree(int boundMs);
 
     private static native void nativeOnAccessibilityStateChanged(boolean enabled);
     private static native void nativeOnScreenReaderStateChanged(boolean running);
@@ -489,7 +621,8 @@ public class CranposeActivity extends NativeActivity {
     /**
      * Mirrors {@link AccessibilityManager}'s state into the native frame loop,
      * which skips the whole semantics snapshot/encode/publish pipeline while
-     * no assistive technology is running.
+     * no assistive technology is running. The host gets its provider as soon
+     * as a service runs, so that the first read finds it.
      */
     private void trackAccessibilityState() {
         AccessibilityManager manager =
@@ -497,13 +630,17 @@ public class CranposeActivity extends NativeActivity {
         if (manager == null) {
             return;
         }
-        cranposeAccessibilityStateListener =
-                CranposeActivity::nativeOnAccessibilityStateChanged;
+        cranposeAccessibilityStateListener = this::onAccessibilityState;
         manager.addAccessibilityStateChangeListener(cranposeAccessibilityStateListener);
-        nativeOnAccessibilityStateChanged(manager.isEnabled());
+        onAccessibilityState(manager.isEnabled());
         cranposeScreenReaderListener = CranposeActivity::nativeOnScreenReaderStateChanged;
         manager.addTouchExplorationStateChangeListener(cranposeScreenReaderListener);
         nativeOnScreenReaderStateChanged(manager.isTouchExplorationEnabled());
+    }
+
+    private void onAccessibilityState(boolean enabled) {
+        if (enabled) cranposeAccessibilityProvider();
+        nativeOnAccessibilityStateChanged(enabled);
     }
 
     /**
@@ -536,26 +673,9 @@ public class CranposeActivity extends NativeActivity {
         runOnUiThread(() -> getWindow().getDecorView().announceForAccessibility(text));
     }
 
-    /**
-     * The array the app writes its accessibility updates into, kept from one
-     * update to the next while the UI thread is done reading it: a new array
-     * for every update was garbage that the Java heap of a foreground process
-     * keeps resident.
-     */
-    private byte[] accessibilityBuffer;
-    /** Whether the UI thread has yet to read the update in the kept array. */
-    private volatile boolean accessibilityBufferQueued;
-
-    /**
-     * An array of at least {@code length} bytes for the next update: the kept
-     * one, unless the UI thread has yet to read the update before.
-     */
+    /** An array of at least {@code length} bytes for the app's next update. */
     public byte[] cranposeAccessibilityBuffer(int length) {
-        if (accessibilityBufferQueued) return new byte[length];
-        if (accessibilityBuffer == null || accessibilityBuffer.length < length) {
-            accessibilityBuffer = new byte[length + length / 4];
-        }
-        return accessibilityBuffer;
+        return cranposeAccessibilityUpdates.buffer(length);
     }
 
     /**
@@ -565,48 +685,50 @@ public class CranposeActivity extends NativeActivity {
      * order, then the count of move numbers and {@code id, left, top, right,
      * bottom} runs for the controls that only moved, then the records of the
      * controls that are new or say something else; every other control keeps
-     * what it had.
+     * what it had. An update that is not {@code whole} holds the focused
+     * control alone: no service has read the tree yet.
      */
-    public void cranposeUpdateAccessibilityElements(byte[] update, int length) {
-        boolean kept = update == accessibilityBuffer;
-        if (kept) accessibilityBufferQueued = true;
+    public void cranposeUpdateAccessibilityElements(byte[] update, int length, boolean whole) {
+        cranposeAccessibilityUpdates.add(update, length, whole);
         // Read inside the posted task: the caller is the native frame loop,
         // whose budget the reading must not consume; the UI thread is idle in
         // this architecture.
-        runOnUiThread(() -> {
+        runOnUiThread(() -> cranposeAccessibilityProvider().readUpdates());
+    }
+
+    /** The provider of the virtual views, made with the first call. */
+    private CranposeAccessibilityProvider cranposeAccessibilityProvider() {
+        if (cranposeAccessibilityProvider == null) {
             View host = getWindow().getDecorView();
-            if (cranposeAccessibilityProvider == null) {
-                host.postDelayed(CranposeActivity::collectStartupGarbage,
-                        ACCESSIBILITY_STARTUP_GC_DELAY_MS);
-                cranposeAccessibilityProvider = new CranposeAccessibilityProvider(host);
-                host.setFocusable(true);
-                host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                host.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                    @Override
-                    public AccessibilityNodeProvider getAccessibilityNodeProvider(View ignored) {
-                        return cranposeAccessibilityProvider;
-                    }
-                });
-            }
-            boolean complete;
-            try {
-                complete = cranposeAccessibilityProvider.update(update, length);
-            } finally {
-                if (kept) accessibilityBufferQueued = false;
-            }
-            if (!complete) nativeOnAccessibilityTreeLost();
-        });
+            cranposeAccessibilityProvider =
+                    new CranposeAccessibilityProvider(host, cranposeAccessibilityUpdates);
+            host.setFocusable(true);
+            host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            host.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override
+                public AccessibilityNodeProvider getAccessibilityNodeProvider(View ignored) {
+                    return cranposeAccessibilityProvider;
+                }
+            });
+        }
+        return cranposeAccessibilityProvider;
     }
 
     /**
-     * How long after the accessibility bridge first publishes its tree the
-     * Java heap is collected once. Mirroring the tree is this host's one
+     * How long after the accessibility bridge first publishes its whole tree
+     * the Java heap is collected once. Mirroring the tree is this host's one
      * stream of Java allocation, and the heap it grows to by then stays
      * resident in a foreground process: on the Mate 20 X, workspace quotes
      * held 22 MB of Java heap PSS at 30 s with 1.5 MB live, and one
      * collection brought it to 2 MB for the rest of the run.
      */
     private static final long ACCESSIBILITY_STARTUP_GC_DELAY_MS = 3000;
+
+    /**
+     * How long a service's first read waits for the app's tree. Android gives
+     * the service 5 seconds for a read and the app 5 seconds for a touch.
+     */
+    private static final int ACCESSIBILITY_TREE_BOUND_MS = 500;
 
     private static void collectStartupGarbage() {
         new Thread(Runtime.getRuntime()::gc, "cranpose-heap-gc").start();
@@ -884,7 +1006,16 @@ public class CranposeActivity extends NativeActivity {
     private static final class CranposeAccessibilityProvider extends AccessibilityNodeProvider {
         private static final int HOST_ID = View.NO_ID;
         private final View host;
+        private final CranposeAccessibilityUpdates queued;
         private ArrayList<CranposeAccessibilityElement> elements = new ArrayList<>();
+        /** Whether {@link #elements} hold the whole tree, or the focused control alone. */
+        private boolean whole;
+        private boolean wasWhole;
+        /**
+         * Whether an event is on its way: the view root reads the control that
+         * takes accessibility focus, and that is no read of a service.
+         */
+        private boolean sending;
         private int focusedId = HOST_ID;
         /**
          * Whether a read of, or an action on, the tree the provider holds was
@@ -935,8 +1066,37 @@ public class CranposeActivity extends NativeActivity {
             }
         }
 
-        CranposeAccessibilityProvider(View host) {
+        CranposeAccessibilityProvider(View host, CranposeAccessibilityUpdates queued) {
             this.host = host;
+            this.queued = queued;
+        }
+
+        /** Takes in the updates that the app has queued. */
+        void readUpdates() {
+            boolean complete = true;
+            for (CranposeAccessibilityUpdates.Update next = queued.next(); next != null;
+                    next = queued.next()) {
+                try {
+                    complete &= update(next.message, next.length, next.whole);
+                } finally {
+                    queued.read(next);
+                }
+            }
+            if (!complete) nativeOnAccessibilityTreeLost();
+        }
+
+        /**
+         * Gets the whole tree for a service that reads while this host holds
+         * the focused control alone. When the app does not answer in time, the
+         * service finds the host without controls and the tree follows with
+         * an event, after which services read again.
+         */
+        private void wantWholeTree() {
+            if (whole || sending) return;
+            readUpdates();
+            if (whole) return;
+            nativeAwaitAccessibilityTree(ACCESSIBILITY_TREE_BOUND_MS);
+            readUpdates();
         }
 
         /**
@@ -947,7 +1107,7 @@ public class CranposeActivity extends NativeActivity {
          * control here or the update is cut short, so the app sends every
          * record again.
          */
-        boolean update(byte[] update, int length) {
+        boolean update(byte[] update, int length, boolean whole) {
             // byId holds the tree the reader has; the resent controls are
             // read over theirs in it, and indexing the next tree rebuilds it.
             for (CranposeAccessibilityElement element : elements) element.changed = false;
@@ -992,6 +1152,12 @@ public class CranposeActivity extends NativeActivity {
                 if (element.update != updates && spare.size() < next.size()) spare.add(element);
             }
             nextElements = elements;
+            this.whole = whole;
+            if (whole && !wasWhole) {
+                wasWhole = true;
+                host.postDelayed(CranposeActivity::collectStartupGarbage,
+                        ACCESSIBILITY_STARTUP_GC_DELAY_MS);
+            }
             setElements(next);
             return complete;
         }
@@ -1128,6 +1294,8 @@ public class CranposeActivity extends NativeActivity {
         }
 
         private void noteRead() {
+            if (sending) return;
+            wantWholeTree();
             if (!readReported) noteUse();
         }
 
@@ -1176,6 +1344,7 @@ public class CranposeActivity extends NativeActivity {
                         corner[0] + host.getWidth(), corner[1] + host.getHeight()));
                 info.setEnabled(host.isEnabled());
                 info.setVisibleToUser(host.isShown());
+                if (!whole) return info;
                 for (CranposeAccessibilityElement element : elements) {
                     if (element.scrollParent < 0) info.addChild(host, element.id);
                 }
@@ -1337,6 +1506,7 @@ public class CranposeActivity extends NativeActivity {
 
         @Override
         public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+            wantWholeTree();
             noteUse();
             CranposeAccessibilityElement element = find(virtualViewId);
             if (element == null) return false;
@@ -1642,7 +1812,12 @@ public class CranposeActivity extends NativeActivity {
             } else {
                 event.setSource(host, id);
             }
-            host.getParent().requestSendAccessibilityEvent(host, event);
+            sending = true;
+            try {
+                host.getParent().requestSendAccessibilityEvent(host, event);
+            } finally {
+                sending = false;
+            }
         }
     }
 
@@ -2816,6 +2991,7 @@ public class CranposeActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        unregisterCranposeScreenCaptureCallback();
         cranposeWebViews.setVisible(false);
         cranposePaused = true;
         if (cranposeBackgroundActive) {
@@ -2838,8 +3014,35 @@ public class CranposeActivity extends NativeActivity {
         cranposePaused = false;
         cranposeEverResumed = true;
         resumeCranposeCamera();
+        registerCranposeScreenCaptureCallback();
         cranposeBackgroundServiceHandler.removeCallbacks(cranposeBackgroundServiceAsk);
         CranposeBackgroundService.stop(this);
+    }
+
+    private void registerCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback != null) {
+            return;
+        }
+        try {
+            Activity.ScreenCaptureCallback callback =
+                    () -> nativeOnScreenshotCaptured();
+            registerScreenCaptureCallback(getMainExecutor(), callback);
+            cranposeScreenCaptureCallback = callback;
+        } catch (SecurityException ignored) {
+            // App manifest does not declare DETECT_SCREEN_CAPTURE.
+        }
+    }
+
+    private void unregisterCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback == null) {
+            return;
+        }
+        try {
+            unregisterScreenCaptureCallback(
+                    (Activity.ScreenCaptureCallback) cranposeScreenCaptureCallback);
+        } catch (IllegalStateException | SecurityException ignored) {
+        }
+        cranposeScreenCaptureCallback = null;
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean cranposeTrimHookInstalled =
@@ -3795,6 +3998,14 @@ public class CranposeActivity extends NativeActivity {
 
     public void cranposeUpdateWebView(long id, String url, boolean placed, float x, float y, float width, float height) {
         cranposeWebViews.update(id, url, placed, x, y, width, height);
+    }
+
+    public void cranposeSetWebViewInitScript(long id, String script) {
+        cranposeWebViews.setInitScript(id, script);
+    }
+
+    public void cranposeEvalWebViewJs(long id, String script) {
+        cranposeWebViews.evalJs(id, script);
     }
 
     public void cranposeRemoveWebView(long id) { cranposeWebViews.remove(id); }

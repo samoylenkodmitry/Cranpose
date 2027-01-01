@@ -2,7 +2,8 @@
 //! copy of this crate. esp-idf-sys configures its CMake project once and
 //! runs it again only when its own settings change, so an application that
 //! moves to another Cranpose revision keeps the components of the revision
-//! it first built: the old IRAM function list and C code. Sets
+//! it first built: the old IRAM function list and C code. Links again when
+//! that list or the order of the code in flash changes. Sets
 //! `cfg(esp32_classic)` for the classic ESP32, which has no PSRAM on the
 //! boards Cranpose runs on.
 
@@ -15,6 +16,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=components/cranpose_hot_code");
     println!("cargo::rustc-check-cfg=cfg(esp32_classic)");
     if env::var("TARGET").as_deref() == Ok("xtensa-esp32-espidf") {
         println!("cargo::rustc-cfg=esp32_classic");

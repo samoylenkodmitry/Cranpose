@@ -380,7 +380,7 @@ fn a_child_drawn_in_place_draws_its_children_at_their_z_under_composed_transform
     assert!(push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),
-        SegmentTransform::IDENTITY,
+        SegmentTransform::Identity,
         2.0,
         Some((1, 2, 3, 4)),
         0,
@@ -445,7 +445,7 @@ fn layers_drawn_in_place_past_the_resolve_depth_are_left_out() {
     assert!(!push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),
-        SegmentTransform::IDENTITY,
+        SegmentTransform::Identity,
         1.0,
         None,
         0,
@@ -496,7 +496,7 @@ fn a_scaled_child_drawn_in_place_draws_at_its_parent_s_scale_times_its_own() {
     assert!(push_in_place(
         &mut parts,
         (layer, &layer.children()[0]),
-        SegmentTransform::IDENTITY,
+        SegmentTransform::Identity,
         2.0,
         None,
         0,

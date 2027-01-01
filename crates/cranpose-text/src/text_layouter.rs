@@ -46,6 +46,12 @@ use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator};
 
 #[path = "text_layouter/ascii.rs"]
 mod ascii;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[path = "text_layouter/short_ascii.rs"]
+mod short_ascii;
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use short_ascii::ShortPlainAsciiRequest;
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch
 /// storage from one layout to the next.
@@ -68,6 +74,8 @@ pub struct TextLayouter {
     spare_glyphs: LaidGlyphs,
     faces: crate::small_one::SmallOneWord<Typeface>,
     line_box: LastLineBox,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    short_ascii: short_ascii::ShortAsciiCache,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
     #[cfg(feature = "hyphenation")]
@@ -425,6 +433,8 @@ impl TextLayouter {
     /// file of a font the app no longer has goes with its last layout.
     pub fn forget_faces(&mut self) {
         self.shaper.forget_faces();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.short_ascii.clear();
     }
 
     /// Begins a layout pass, as a frame's first layout does: sizes the
@@ -440,6 +450,8 @@ impl TextLayouter {
     /// text took.
     pub fn rest(&mut self) {
         self.glyphs.rest();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.short_ascii.clear();
     }
 
     /// The dictionaries `Hyphens.Auto` hyphenates words by.

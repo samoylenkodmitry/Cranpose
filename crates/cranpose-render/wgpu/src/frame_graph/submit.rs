@@ -6,8 +6,9 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use super::{
-    frame_graph_pass_telemetry_threshold_ms, pass_timing::PassTimer, take_render_pass_labels,
-    take_upload_write_calls,
+    frame_graph_pass_telemetry_threshold_ms,
+    pass_timing::{PassTimer, tool_label},
+    take_render_pass_labels, take_upload_write_calls,
 };
 use crate::draw_cost::DrawClock;
 
@@ -25,7 +26,7 @@ impl FrameCuts {
         clock: &Arc<DrawClock>,
     ) {
         let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Frame after a heavy draw's part"),
+            label: tool_label(Some("Frame after a heavy draw's part")),
         });
         let part = std::mem::replace(encoder, next).finish();
         self.0.push((part, Arc::clone(clock)));
@@ -36,24 +37,44 @@ impl FrameCuts {
     }
 }
 
+// What a frame handed to the GPU.
+pub(super) struct SubmittedFrame {
+    pub(super) submission: Option<wgpu::SubmissionIndex>,
+    // The buffer writes that it carried.
+    pub(super) upload_writes: u32,
+    pub(super) submit_count: u32,
+    pub(super) command_buffers: u32,
+}
+
 // Submits the frame: what `before_passes` copies, the parts that `cuts`
-// holds and `encoder`. Returns how many buffer writes it carried.
+// holds and `encoder`. The copies share the command buffer of the passes: one
+// more costs the driver a pool, a begin and an end each frame.
 pub(super) fn submit_frame(
     queue: &wgpu::Queue,
     mut before_passes: Option<wgpu::CommandEncoder>,
-    (cuts, encoder): (FrameCuts, wgpu::CommandEncoder),
+    (cuts, mut encoder): (FrameCuts, wgpu::CommandEncoder),
     pass_timer: Option<&PassTimer>,
-) -> (Option<wgpu::SubmissionIndex>, u32) {
+) -> SubmittedFrame {
+    let submit_count = 1 + cuts.count();
+    let mut command_buffers = submit_count;
     for (part, clock) in cuts.0 {
         let copies = before_passes.take().map(wgpu::CommandEncoder::finish);
+        command_buffers += u32::from(copies.is_some());
         queue.submit(copies.into_iter().chain(std::iter::once(part)));
         clock.submitted(queue);
     }
-    let submitted = submit_with_timing(queue, encoder, before_passes);
+    let before_passes = before_passes.and_then(|copies| encoder.record_first(copies));
+    command_buffers += u32::from(before_passes.is_some());
+    let (submission, upload_writes) = submit_with_timing(queue, encoder, before_passes);
     if let Some(timer) = pass_timer {
         timer.frame_submitted(queue);
     }
-    submitted
+    SubmittedFrame {
+        submission,
+        upload_writes,
+        submit_count,
+        command_buffers,
+    }
 }
 
 pub(super) fn submit(

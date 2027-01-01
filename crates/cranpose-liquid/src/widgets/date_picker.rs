@@ -38,6 +38,11 @@ pub struct CalendarDate {
     pub day: u8,
 }
 
+// The Gregorian leap cycle repeats every 400 years. Counting from March
+// places the leap day at the end of each year.
+const DAYS_PER_ERA: i64 = 146_097;
+const UNIX_EPOCH_OFFSET: i64 = 719_468;
+
 impl CalendarDate {
     /// The date, or `None` when the month has no such day.
     pub fn new(year: i32, month: u8, day: u8) -> Option<Self> {
@@ -51,9 +56,9 @@ impl CalendarDate {
     /// clock in its time zone and passes it here.
     pub fn from_unix_days(days: i64) -> Self {
         // Howard Hinnant's civil_from_days.
-        let shifted = days + 719_468;
-        let era = shifted.div_euclid(146_097);
-        let day_of_era = shifted.rem_euclid(146_097);
+        let shifted = days + UNIX_EPOCH_OFFSET;
+        let era = shifted.div_euclid(DAYS_PER_ERA);
+        let day_of_era = shifted.rem_euclid(DAYS_PER_ERA);
         let year_of_era =
             (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
         let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
@@ -68,25 +73,23 @@ impl CalendarDate {
         Self { year, month, day }
     }
 
+    /// The signed number of days since 1970-01-01 for this Gregorian date.
+    /// This is the inverse of [`Self::from_unix_days`] for a valid date.
+    pub fn unix_days(self) -> i64 {
+        // Howard Hinnant's days_from_civil.
+        let year = i64::from(self.year) - i64::from(self.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let month_index = (i64::from(self.month) - 3).rem_euclid(12);
+        let day_of_year = (153 * month_index + 2) / 5 + i64::from(self.day) - 1;
+        let day_of_era = 365 * year_of_era + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * DAYS_PER_ERA + day_of_era - UNIX_EPOCH_OFFSET
+    }
+
     /// The day of the week, 1 for Monday through 7 for Sunday.
     pub fn weekday(self) -> u8 {
-        // Sakamoto's method, 0 for Sunday.
-        const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-        let year = if self.month < 3 {
-            self.year - 1
-        } else {
-            self.year
-        };
-        let sunday_first = (year + year.div_euclid(4) - year.div_euclid(100)
-            + year.div_euclid(400)
-            + OFFSETS[usize::from(self.month - 1)]
-            + i32::from(self.day))
-        .rem_euclid(7);
-        if sunday_first == 0 {
-            7
-        } else {
-            sunday_first as u8
-        }
+        // The Unix epoch was a Thursday.
+        (self.unix_days() + 3).rem_euclid(7) as u8 + 1
     }
 }
 
@@ -208,6 +211,19 @@ const YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
 /// A reader hears each day as its full date and whether it is picked.
 #[composable]
 pub fn LiquidDatePicker(state: LiquidDatePickerState, today: CalendarDate, modifier: Modifier) {
+    LiquidDatePickerWithDayContent(state, today, modifier, |_, _| {});
+}
+
+/// The month picker with a slot behind each day number for a marker or a preview.
+/// The slot receives the date and whether it is selected. The picker keeps the
+/// date label, keyboard focus and selection action. Content should be decorative.
+#[composable]
+pub fn LiquidDatePickerWithDayContent(
+    state: LiquidDatePickerState,
+    today: CalendarDate,
+    modifier: Modifier,
+    day_content: impl Fn(CalendarDate, bool) + Clone + 'static,
+) {
     let text = rememberCalendarText();
     let choosing_month = rememberMutableStateOf(|| false);
     Column(modifier, ColumnSpec::default(), move || {
@@ -217,11 +233,12 @@ pub fn LiquidDatePicker(state: LiquidDatePickerState, today: CalendarDate, modif
             choosing_month,
         );
         let text = text.clone();
+        let day_content = day_content.clone();
         Crossfade(choosing_month.get(), spring(1.0, 300.0), move |choosing| {
             if choosing {
                 MonthWheels(state, text.months());
             } else {
-                MonthGrid(state, today, text.clone());
+                MonthGrid(state, today, text.clone(), day_content.clone());
             }
         });
     });
@@ -340,7 +357,12 @@ fn draw_centered(scope: &mut dyn DrawScope, chevron: Chevron, color: Color) {
 
 // The weekdays and the days of the shown month.
 #[composable]
-fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarText) {
+fn MonthGrid(
+    state: LiquidDatePickerState,
+    today: CalendarDate,
+    text: CalendarText,
+    day_content: impl Fn(CalendarDate, bool) + Clone + 'static,
+) {
     let shown = state.displayed_month();
     let selected = state.selected();
     let day_in_month = |day| CalendarDate {
@@ -365,6 +387,7 @@ fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarTe
             WeekdayNames(weekdays.clone());
             for week in 0..weeks {
                 let days = Rc::clone(&days);
+                let day_content = day_content.clone();
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::default(),
@@ -380,6 +403,7 @@ fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarTe
                                     selected == Some(*date),
                                     *date == today,
                                     state,
+                                    day_content.clone(),
                                 ),
                                 None => {
                                     Box(
@@ -495,6 +519,7 @@ fn DayCell(
     selected: bool,
     today: bool,
     state: LiquidDatePickerState,
+    day_content: impl Fn(CalendarDate, bool) + 'static,
 ) {
     let colors = liquid_colors();
     let (dot, digits, weight) = match (selected, today) {
@@ -521,6 +546,7 @@ fn DayCell(
             .content_description(description),
         BoxSpec::default().content_alignment(Alignment::CENTER),
         move || {
+            day_content(date, selected);
             Text(
                 date.day.to_string(),
                 Modifier::empty().hide_from_accessibility(),

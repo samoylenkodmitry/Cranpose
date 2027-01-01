@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::{
-    annotated_string::{AnnotatedString, RenderString},
+    annotated_string::{AnnotatedString, HashedPlainStr, RenderString},
     text_layout_body::{CachedBody, TextLayoutBody},
 };
 
@@ -42,6 +42,12 @@ impl<T> Retired<T> {
             passes: 0,
             bound,
         }
+    }
+
+    /// Whether the pool holds no retired items.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     /// Keeps `item` for a later take.
@@ -92,9 +98,26 @@ impl Retired<CachedBody> {
     /// laid out later. Equal texts share one layout and each gives it up:
     /// the pool holds it once, as a layout held twice is never free.
     pub fn retire_layout(&mut self, body: TextLayoutBody) {
-        if !body.is_in_shared_cache() && body.strong_count() <= PASSING_HOLDERS {
-            self.retire(CachedBody::new(body));
+        if body.is_in_shared_cache() {
+            return;
         }
+        let holders = body.strong_count();
+        if holders > PASSING_HOLDERS {
+            return;
+        }
+        // The previous scene still holds the layouts at the back. When
+        // they occupy half a full pool, keep the free front for this pass.
+        if self.items.len() == self.bound
+            && holders > 1
+            && self
+                .items
+                .front()
+                .is_some_and(|old| !old.body().shares_lines())
+            && self.items[self.bound / 2].body().shares_lines()
+        {
+            return;
+        }
+        self.retire(CachedBody::new(body));
     }
 
     /// A kept layout that nothing else holds any more.
@@ -129,7 +152,15 @@ impl Retired<Arc<RenderString>> {
     /// A plain string of `text`, in the room of a retired string when
     /// nothing holds one any more.
     pub fn plain(&mut self, text: &str) -> AnnotatedString {
-        self.plain_of(Plain::Borrowed(text))
+        if text.is_empty() {
+            return AnnotatedString::default();
+        }
+        self.plain_of(Plain::Hashed(HashedPlainStr::new(text)))
+    }
+
+    /// Like [`Self::plain`], reusing a precomputed [`HashedPlainStr`] hash.
+    pub fn plain_hashed(&mut self, text: HashedPlainStr<'_>) -> AnnotatedString {
+        self.plain_of(Plain::Hashed(text))
     }
 
     /// [`Self::plain`] of a string the caller gives up, whose room the
@@ -150,28 +181,28 @@ impl Retired<Arc<RenderString>> {
             && let Some(render) = Arc::get_mut(&mut content)
         {
             match text {
-                Plain::Borrowed(text) => render.refill_plain(text),
+                Plain::Hashed(text) => render.refill_hashed_plain(text),
                 Plain::Owned(text) => render.replace_plain(text),
             }
             return AnnotatedString::from(content);
         }
         match text {
-            Plain::Borrowed(text) => AnnotatedString::from(text),
+            Plain::Hashed(text) => AnnotatedString::from_hashed_plain(text),
             Plain::Owned(text) => AnnotatedString::new(text),
         }
     }
 }
 
-// A plain text a retired string takes: copied, or given up with its room.
+// A plain text a retired string takes: copied with its hash, or given up with its room.
 enum Plain<'a> {
-    Borrowed(&'a str),
+    Hashed(HashedPlainStr<'a>),
     Owned(String),
 }
 
 impl Plain<'_> {
     fn as_str(&self) -> &str {
         match self {
-            Self::Borrowed(text) => text,
+            Self::Hashed(text) => text.text(),
             Self::Owned(text) => text,
         }
     }

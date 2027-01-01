@@ -2079,7 +2079,8 @@ fn parent_data_uses_resolved_layout_properties() {
     let node_id = applier.create(Box::new(layout_node));
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
-    let mut children = LayoutChildren::with_capacity(1);
+    let mut children = LayoutChildren::default();
+    let parent_id = NodeId(999);
     let state = builder
         .state
         .applier
@@ -2088,6 +2089,7 @@ fn parent_data_uses_resolved_layout_properties() {
             let parts = Rc::clone(node.layout_parts());
             let mut dropped_parent_data = DeferredParentDataDrop::default();
             children.bind(
+                parent_id,
                 (0, node_id),
                 LayoutChildBinding {
                     parts: &parts,
@@ -2101,7 +2103,11 @@ fn parent_data_uses_resolved_layout_properties() {
         })
         .expect("node available");
     let child_states = [state];
-    let list = ChildMeasurableList::new(&child_states, &builder.state, ChildPass::Measure);
+    let list = ChildMeasurableList::new(
+        layout_child_measure_state::ChildStates::Slice(&child_states),
+        &builder.state,
+        ChildPass::Measure,
+    );
     let measurable = Measurables::new(&list).at(0);
     let flex_data = measurable.flex_parent_data();
     assert_eq!(flex_data.weight, 1.0);

@@ -380,20 +380,15 @@ pub(crate) fn rememberShape<const N: usize>(
     make: impl Fn([f32; N]) -> Mesh,
 ) -> Arc<Mesh> {
     let made = remember(|| Rc::new(RefCell::new(None::<([f32; N], Arc<Mesh>)>))).with(Rc::clone);
-    let mut made = made.borrow_mut();
-    match made.as_ref() {
-        Some((known, mesh))
-            if known
-                .iter()
-                .zip(size)
-                .all(|(known, side)| (known - side).abs() < 0.5) =>
-        {
-            Arc::clone(mesh)
-        }
-        _ => {
-            let mesh = Arc::new(make(size));
-            *made = Some((size, Arc::clone(&mesh)));
-            mesh
-        }
+    if let Some((known, mesh)) = made.borrow().as_ref()
+        && known
+            .iter()
+            .zip(size)
+            .all(|(known, side)| (known - side).abs() < 0.5)
+    {
+        return Arc::clone(mesh);
     }
+    let mesh = Arc::new(make(size));
+    made.replace(Some((size, Arc::clone(&mesh))));
+    mesh
 }

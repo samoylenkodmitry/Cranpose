@@ -27,6 +27,23 @@ impl<T> DenseIdMap<T> {
         self.entries.get_mut(id).and_then(Option::as_mut)
     }
 
+    #[inline]
+    pub(super) fn insert_fresh(&mut self, id: usize, value: T) {
+        if id == self.entries.len() {
+            self.entries.push(Some(value));
+            self.len += 1;
+            return;
+        }
+        self.insert_fresh_slow(id, value);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_fresh_slow(&mut self, id: usize, value: T) {
+        let previous = self.insert(id, value);
+        debug_assert!(previous.is_none(), "fresh slot must be vacant");
+    }
+
     pub(super) fn insert(&mut self, id: usize, value: T) -> Option<T> {
         self.ensure_index(id);
         let entry = &mut self.entries[id];

@@ -27,7 +27,7 @@ mod record_chain;
 mod snapshot_state_list;
 mod state_watchers;
 
-pub(crate) use derived_state::DerivedState;
+pub(crate) use derived_state::{Compute, Derivation, DerivedState};
 use readable_record::{ReadNotice, StateReadFailure, readable_record_for_active_snapshot};
 #[cfg(test)]
 pub(crate) use record_apply::box_typed_merge;
@@ -56,6 +56,7 @@ impl ObjectId {
 pub struct StateRecord {
     snapshot_id: Cell<SnapshotId>,
     tombstone: Cell<bool>,
+    awaits_cleanup: Cell<bool>,
     value: RefCell<Option<Box<dyn RecordValue>>>,
 }
 
@@ -101,6 +102,7 @@ impl StateRecord {
         Rc::new(Self {
             snapshot_id: Cell::new(snapshot_id),
             tombstone: Cell::new(false),
+            awaits_cleanup: Cell::new(false),
             value: RefCell::new(Some(value)),
         })
     }
@@ -125,11 +127,9 @@ impl StateRecord {
         self.tombstone.set(tombstone);
     }
 
-    /// Takes the value out of a record that no read reaches any more, for
-    /// the caller to drop once the operation that cleared it is done: its
-    /// destructor may read or write state. A value without drop glue holds
-    /// nothing to release and stays, so the record's next write stores over
-    /// it in place instead of boxing a new value.
+    // Takes the value of a record that no read reaches any more. The caller
+    // drops it once the chain is consistent: its destructor may use state. A
+    // value without drop glue stays, for the next write to store over.
     #[must_use = "drop the cleared value once the record chain is consistent"]
     pub(crate) fn clear_value(&self) -> Option<Box<dyn RecordValue>> {
         let mut value = self.value.borrow_mut();

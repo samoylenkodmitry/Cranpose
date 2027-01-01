@@ -244,7 +244,7 @@ fn a_lens_that_meets_a_shape_draws_without_it_until_both_land() {
             ..GlassDynamics::default()
         };
         let colors = LiquidColors::dark(Color::BLUE);
-        let glass = Glass::regular()
+        let glass = Glass::frosted()
             .blur_radius(0.0)
             .shadow(false)
             .no_clip()
