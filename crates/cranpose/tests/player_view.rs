@@ -11,8 +11,8 @@ use cranpose::{
     KeyEvent, MediaByteSource, MediaItem, MediaProperties, Player, PlayerBackendFactory,
     PlayerError, PlayerEvent, PlayerObserver, PlayerSink, PlayerState, RepeatMode,
     prelude::{
-        AudioPlayerBar, AudioPlayerSpec, Key, MediaPlayback, Modifier, PlayMedia, Text, TextStyle,
-        VideoPlayer, VideoPlayerSpec,
+        AudioPlayerBar, AudioPlayerSpec, Key, MediaPlayback, Modifier, PlayMedia, PlayMediaAt,
+        Text, TextStyle, VideoPlayer, VideoPlayerSpec,
     },
     rememberPlayerWith,
 };
@@ -486,6 +486,42 @@ fn video_of(player: Player) {
 
 fn bar_of(player: Player) {
     AudioPlayerBar(player, Modifier::empty(), AudioPlayerSpec::default(), || {});
+}
+
+#[test]
+fn replacing_a_ready_or_ended_item_opens_one_stream_at_the_saved_position() {
+    let _bars = system_bars();
+    let factory = TestFactory::new();
+    let players = Arc::clone(&factory);
+    let request = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&request);
+    let mut robot = screen(move || {
+        let seconds = cranpose_core::rememberMutableStateOf(|| 0_u64);
+        slot.set(Some(seconds));
+        let players = Arc::clone(&players) as Arc<dyn PlayerBackendFactory>;
+        let player = rememberPlayerWith(|builder| builder.with_backend_factory(players));
+        let position = seconds.value();
+        PlayMediaAt(
+            player,
+            MediaItem::new(format!("https://example.com/{position}.mp4")),
+            MediaPlayback::Once,
+            Duration::from_secs(position),
+        );
+    });
+    let request = request.get().expect("screen");
+    for (state, position) in [(PlayerState::Ready, 21), (PlayerState::Ended, 42)] {
+        factory.sink().set_playback_state(state);
+        request.set(position);
+        robot.wait_for_idle();
+    }
+    assert_eq!(
+        *factory.starts.lock().expect("stream starts"),
+        [
+            Duration::ZERO,
+            Duration::from_secs(21),
+            Duration::from_secs(42)
+        ]
+    );
 }
 
 #[test]

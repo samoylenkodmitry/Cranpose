@@ -222,7 +222,8 @@ impl Player {
         if self.core.is_released() {
             return;
         }
-        let (current_index, active_item, should_open, start, cmd_ev) = {
+        let mut events = Vec::new();
+        let (active_item, should_open, start) = {
             let mut snap = self.core.state.lock();
             snap.playlist = items;
             snap.current_index = if snap.playlist.is_empty() {
@@ -240,21 +241,29 @@ impl Player {
             snap.buffered_position = Duration::ZERO;
             let active_item = snap.playlist.get(snap.current_index).cloned();
             let should_open = snap.playback_state != PlayerState::Idle && active_item.is_some();
+            if active_item.is_some() {
+                events.push(PlayerEvent::MediaItemTransition {
+                    index: snap.current_index,
+                });
+            }
+            // The replacement has no frames yet. Keeping Ended here also lets
+            // play() rewind and reopen this item while the backend prepares it.
+            if should_open && snap.playback_state != PlayerState::Buffering {
+                let was_playing = snap.effective_is_playing();
+                snap.playback_state = PlayerState::Buffering;
+                events.push(PlayerEvent::PlaybackStateChanged(PlayerState::Buffering));
+                if was_playing {
+                    events.push(PlayerEvent::IsPlayingChanged(false));
+                }
+            }
             let start = StartPlayback::from_play_when_ready(snap.play_when_ready);
-            let cmd_ev = snap.refresh_commands(false);
-            (snap.current_index, active_item, should_open, start, cmd_ev)
+            if let Some(ev) = snap.refresh_commands(false) {
+                events.push(ev);
+            }
+            (active_item, should_open, start)
         };
         self.core.clock.seek(start_position);
         self.core.clock.pause();
-        let mut events = Vec::new();
-        if active_item.is_some() {
-            events.push(PlayerEvent::MediaItemTransition {
-                index: current_index,
-            });
-        }
-        if let Some(ev) = cmd_ev {
-            events.push(ev);
-        }
         self.core.emit(&events);
         if should_open && let Some(item) = active_item {
             self.core.open_active_item(&item, start_position, start);
