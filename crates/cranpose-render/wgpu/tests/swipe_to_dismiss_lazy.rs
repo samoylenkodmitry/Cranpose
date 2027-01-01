@@ -104,6 +104,7 @@ fn swipe_to_dismiss_rows_render_inside_lazy_column() {
 }
 
 const ROW_HEIGHT: f32 = 60.0;
+const ROW_MIDDLE: usize = 30;
 
 // A row without a ground of its own over a red action.
 #[composable]
@@ -136,7 +137,7 @@ fn ClearRow() {
 
 // The columns of the row that show the action.
 fn action_columns(pixels: &[u8]) -> Vec<usize> {
-    let start = (ROW_HEIGHT as usize / 2) * FRAME_WIDTH as usize * 4;
+    let start = ROW_MIDDLE * FRAME_WIDTH as usize * 4;
     pixels[start..start + FRAME_WIDTH as usize * 4]
         .as_chunks::<4>()
         .0
