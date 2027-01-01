@@ -44,7 +44,7 @@ fn settings_follow_the_active_host_without_granting_access() {
     let _guard = serial();
     let notifier = default_notifier();
     let permission = Arc::new(Permission::default());
-    set_platform_notifier(permission.clone());
+    set_platform_notifier(Arc::<Permission>::clone(&permission));
     assert!(notifier.supports_settings());
     assert!(!permission.opened.load(Ordering::Relaxed));
     assert!(notifier.open_settings());
