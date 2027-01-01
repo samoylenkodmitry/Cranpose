@@ -12,6 +12,8 @@
 //! The network goes through `local_http_client()`, so an app enables the
 //! `http-native` (or `web-http`) feature as it does for its own requests.
 
+mod gif_image;
+
 use std::{
     future::Future,
     path::PathBuf,
@@ -25,6 +27,7 @@ use cranpose_core::{
 use cranpose_macros::composable;
 use cranpose_ui_graphics::ImageBitmap;
 use futures_util::future::{FutureExt, Shared, WeakShared};
+pub use gif_image::{GifPlayback, rememberGifImage};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::async_io::Signal;
@@ -412,10 +415,16 @@ fn decode(encoded: Encoded, max_width: u32, max_height: u32) -> LoadResult {
         .map_err(|error| ImageLoadError::Decode(error.to_string()))
 }
 
+async fn decode_off_thread(encoded: Encoded, max_width: u32, max_height: u32) -> LoadResult {
+    on_decode_thread(move || decode(encoded, max_width, max_height)).await
+}
+
 /// Decodes on a worker thread, so a large image never holds a frame. The
 /// browser has no threads to hand the work to.
 #[cfg(not(target_arch = "wasm32"))]
-async fn decode_off_thread(encoded: Encoded, max_width: u32, max_height: u32) -> LoadResult {
+async fn on_decode_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ImageLoadError> + Send + 'static,
+) -> Result<T, ImageLoadError> {
     let signal = Signal::new();
     let done = signal.clone();
     // Held while a caller waits: a job whose callers all left is skipped.
@@ -425,7 +434,7 @@ async fn decode_off_thread(encoded: Encoded, max_width: u32, max_height: u32) ->
         if waiter.strong_count() == 0 {
             done.close();
         } else {
-            done.set(decode(encoded, max_width, max_height));
+            done.set(work());
         }
     });
     if decode_queue().send(job).is_err() {
@@ -441,8 +450,10 @@ async fn decode_off_thread(encoded: Encoded, max_width: u32, max_height: u32) ->
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn decode_off_thread(encoded: Encoded, max_width: u32, max_height: u32) -> LoadResult {
-    decode(encoded, max_width, max_height)
+async fn on_decode_thread<T>(
+    work: impl FnOnce() -> Result<T, ImageLoadError>,
+) -> Result<T, ImageLoadError> {
+    work()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
