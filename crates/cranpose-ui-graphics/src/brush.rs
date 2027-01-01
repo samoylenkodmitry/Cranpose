@@ -67,9 +67,15 @@ pub struct ScopeBrush<'a> {
 impl ScopeBrush<'_> {
     /// The brush with the scope's edges in place of its infinite coordinates.
     pub fn resolved(self) -> Brush {
+        self.placed(|point| point, |radius| radius)
+    }
+
+    /// The [`resolved`](Self::resolved) brush with each point of its gradient
+    /// through `point` and the radius of a radial one through `radius`.
+    pub fn placed(self, point: impl Fn(Point) -> Point, radius: impl Fn(f32) -> f32) -> Brush {
         self.brush.clone().map_geometry(
-            |point| resolved_point(point, self.area),
-            |radius| resolved_radius(radius, self.area),
+            |at| point(resolved_point(at, self.area)),
+            |reach| radius(resolved_radius(reach, self.area)),
         )
     }
 }
@@ -223,8 +229,15 @@ impl Brush {
     /// The brush of a scope as large as `area`, laid over `area`: its points,
     /// which count from the top-left corner of `area`, become points beside
     /// it, and the infinite ones the edges of `area`.
+    #[inline]
     pub fn over(self, area: Rect) -> Self {
-        self.translate(area.x, area.y).in_scope(area).resolved()
+        if let Self::Solid(_) = self {
+            return self;
+        }
+        self.map_geometry(
+            |point| resolved_point(Point::new(point.x + area.x, point.y + area.y), area),
+            |radius| resolved_radius(radius, area),
+        )
     }
 
     /// The brush moved by `dx`, `dy`. An infinite coordinate stays infinite.

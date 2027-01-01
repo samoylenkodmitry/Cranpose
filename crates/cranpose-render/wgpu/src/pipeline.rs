@@ -713,7 +713,7 @@ pub(crate) fn push_text_style_draws(
 const DRAW_PRIMITIVE_TEXT_NODE_ID: NodeId = NodeId(0);
 
 fn loose_shape(primitive: &DrawPrimitive, layer: &GraphicsLayer) -> Option<DrawPrimitive> {
-    let painted = |brush: &Brush| resolve_layer_brush(brush, layer).into_brush();
+    let painted = |brush: &Brush| resolve_layer_brush(brush, layer);
     Some(match primitive {
         DrawPrimitive::Rect {
             rect,
