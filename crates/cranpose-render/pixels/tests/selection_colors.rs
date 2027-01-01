@@ -180,6 +180,7 @@ fn a_field_highlights_every_line_it_shows_wherever_it_pans() {
     shell.set_cursor(PRESS.0, PRESS.1);
     shell.pointer_pressed();
     shell.pointer_released();
+    shell.update();
     let state = shown.get().expect("a composed field");
     shell
         .app_context()
