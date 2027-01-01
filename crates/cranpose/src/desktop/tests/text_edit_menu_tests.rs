@@ -6,7 +6,7 @@ use cranpose_ui::{
     BasicSecureTextField, BasicTextField, Modifier, Point, PointerButton, Rect,
     SecureTextFieldOptions, Size, Text, TextFieldState, TextMenuAction as UiTextMenuAction,
     TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest, TextRange, TextStyle,
-    widgets::{SelectionContainer, local_selection_registrar},
+    widgets::{PopupHost, SelectionContainer, local_selection_registrar},
 };
 
 use super::{
@@ -302,7 +302,9 @@ fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, Tex
             let state =
                 cranpose_core::remember(|| TextFieldState::new(initial)).with(|state| *state);
             captured.set(Some(state));
-            BasicTextField(state, field_place(), TextStyle::default());
+            PopupHost(move || {
+                BasicTextField(state, field_place(), TextStyle::default());
+            });
         },
     );
     shell.set_buffer_size(400, 200);
