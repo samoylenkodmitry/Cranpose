@@ -20,9 +20,8 @@ pub(super) fn corner_steps(radii: &[f32; 4]) -> [usize; 4] {
 // Empty until a record needs one.
 #[derive(Default)]
 pub(super) struct CornerArcs {
-    // The vectors of the four corners side by side, clockwise from the
-    // top-left one: one group of them for each step.
-    units: Vec<[Point; 4]>,
+    // Each outline reads one whole arc before it starts the next corner.
+    units: Vec<Point>,
 }
 
 // Where each corner's arc begins, clockwise from the top-left corner.
@@ -34,21 +33,28 @@ const ARC_STARTS: [f32; 4] = [
 ];
 
 impl CornerArcs {
-    // The vectors of arcs of `steps`: one more than the steps.
-    fn of(&mut self, steps: usize) -> &[[Point; 4]] {
+    fn of(&mut self, steps: usize, corner: usize) -> &[Point] {
         if self.units.is_empty() {
-            for steps in 0..=MOST_STEPS {
+            self.build();
+        }
+        // Four arcs of each shorter length precede this set of corners.
+        let first = (2 * steps + corner) * (steps + 1);
+        &self.units[first..=first + steps]
+    }
+
+    #[cold]
+    fn build(&mut self) {
+        self.units
+            .reserve_exact(2 * (MOST_STEPS + 1) * (MOST_STEPS + 2));
+        for steps in 0..=MOST_STEPS {
+            for start in ARC_STARTS {
                 self.units.extend((0..=steps).map(|step| {
-                    ARC_STARTS.map(|start| {
-                        let turned = std::f32::consts::FRAC_PI_2 * step as f32;
-                        let angle = start + turned / steps.max(1) as f32;
-                        [angle.cos(), angle.sin()]
-                    })
+                    let turned = std::f32::consts::FRAC_PI_2 * step as f32;
+                    let angle = start + turned / steps.max(1) as f32;
+                    [angle.cos(), angle.sin()]
                 }));
             }
         }
-        let first = steps * (steps + 1) / 2;
-        &self.units[first..=first + steps]
     }
 }
 
@@ -96,13 +102,14 @@ impl RoundedRect {
                 0.0
             };
             let center = [x + x_in * radius, y + y_in * radius];
-            ring.extend(arcs.of(steps[corner]).iter().map(|units| {
-                let [cos, sin] = units[corner];
-                Corner {
-                    at: [center[0] + cos * radius, center[1] + sin * radius],
-                    ..like
-                }
-            }));
+            ring.extend(
+                arcs.of(steps[corner], corner)
+                    .iter()
+                    .map(|&[cos, sin]| Corner {
+                        at: [center[0] + cos * radius, center[1] + sin * radius],
+                        ..like
+                    }),
+            );
         }
     }
 }
