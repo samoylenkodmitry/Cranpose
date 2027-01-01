@@ -178,18 +178,6 @@ impl ParagraphGlyphCache {
         }
     }
 
-    fn clear_slot(&mut self, idx: usize) {
-        if self.entries[idx].take().is_some() {
-            self.active -= 1;
-        }
-    }
-
-    fn set_slot(&mut self, idx: usize, entry: RetainedParagraph) {
-        if self.entries[idx].replace(entry).is_none() {
-            self.active += 1;
-        }
-    }
-
     pub(super) fn clear(&mut self) {
         if self.active == 0 {
             return;
@@ -252,25 +240,27 @@ impl ParagraphGlyphCache {
             return ParagraphEmitOutcome::Emitted;
         };
         // Resetting the atlas before a retry clears all the slots.
-        let previous = input.slot.and_then(|i| {
-            let entry = self.entries.get_mut(i)?.as_mut()?;
-            Some((i, entry))
-        });
+        let previous = input.slot.filter(|_| self.active > 0);
         let paint_hash = input.keys.paint;
-        if previous.is_none()
-            && !probe_admits(
-                stage.seen,
-                node_id,
-                paint_hash ^ mix64(stage.atlas.generation()),
-                &text_draw.layout,
-                stage.frame,
-            )
-        {
+        let slot = match previous {
+            Some(i) => self.entries.get_mut(i),
+            None => {
+                if !probe_admits(
+                    stage.seen,
+                    node_id,
+                    paint_hash ^ mix64(stage.atlas.generation()),
+                    &text_draw.layout,
+                    stage.frame,
+                ) {
+                    return ParagraphEmitOutcome::Fallback;
+                }
+                pick_eviction_slot(&mut self.entries, stage.frame)
+            }
+        };
+        let Some(slot) = slot else {
             return ParagraphEmitOutcome::Fallback;
-        }
-        let text = (text_draw, input.raster_rect, input.text_scale);
-        let draw = (input.kind, scissor, input.viewport);
-        let idx = if let Some((i, entry)) = previous {
+        };
+        if let Some(entry) = slot.as_mut().filter(|_| previous.is_some()) {
             entry.run.last_frame.set(stage.frame);
             if entry.paint_hash == paint_hash {
                 let (matched, suffix) =
@@ -280,8 +270,8 @@ impl ParagraphGlyphCache {
                     entry.last_key = input.keys.run;
                     return emit_matched_plan(
                         (entry, &self.matches, suffix),
-                        text,
-                        draw,
+                        (text_draw, input.raster_rect, input.text_scale),
+                        (input.kind, scissor, input.viewport),
                         stage,
                         (glyph_instances, glyph_cmds),
                         upload,
@@ -289,45 +279,42 @@ impl ParagraphGlyphCache {
                 }
             }
             if !entry.matched_once {
-                self.clear_slot(i);
+                *slot = None;
+                self.active -= 1;
                 let epoch = stage.frame >> 5;
                 seen_put(stage.seen, cooldown_tag(node_id, epoch));
                 seen_put(stage.seen, cooldown_tag(node_id, epoch.wrapping_add(1)));
                 return ParagraphEmitOutcome::Fallback;
             }
-            Some(i)
-        } else {
-            None
-        };
-        self.replace_entry(
-            (idx, paint_hash, input.keys.run),
-            text,
-            draw,
-            stage,
-            glyph_cmds,
-            upload,
-        )
+        }
+        let empty = slot.is_none();
+        let outcome = Self::replace_entry(slot, &input, scissor, stage, glyph_cmds, upload);
+        match outcome {
+            ParagraphEmitOutcome::Emitted if empty => self.active += 1,
+            ParagraphEmitOutcome::Fallback if previous.is_some() && !empty => {
+                *slot = None;
+                self.active -= 1;
+            }
+            _ => {}
+        }
+        outcome
     }
 
     fn replace_entry(
-        &mut self,
-        (idx, paint_hash, key): (Option<usize>, u64, TextGlyphRunCacheKey),
-        text: (&TextDraw, Rect, f32),
-        draw: (GlyphQuads, TargetRect, ViewportUniformParams),
+        slot: &mut Option<RetainedParagraph>,
+        input: &ParagraphDrawInput<'_>,
+        scissor: TargetRect,
         stage: &mut GlyphStage<'_>,
         glyph_cmds: &mut GlyphCmdSink<'_>,
         upload: &mut FrameUploads<'_>,
     ) -> ParagraphEmitOutcome {
-        let Some(slot) = idx.or_else(|| pick_eviction_slot(&self.entries, stage.frame)) else {
-            return ParagraphEmitOutcome::Fallback;
-        };
-        let (text_draw, raster_rect, text_scale) = text;
+        let text_draw = input.text_draw;
         let lines = 0..text_draw.layout.line_count();
         let mut quad_ends = Vec::with_capacity(lines.len());
         let staged = stage.arena.staged();
         let staged_start = staged.len();
         match write_glyph_lines_once(
-            text,
+            (text_draw, input.raster_rect, input.text_scale),
             lines,
             [0.0, 0.0],
             staged,
@@ -336,12 +323,7 @@ impl ParagraphGlyphCache {
         ) {
             GlyphLineWrite::Ok => {}
             GlyphLineWrite::AtlasFull => return ParagraphEmitOutcome::AtlasFull,
-            GlyphLineWrite::Unsupported => {
-                if let Some(i) = idx {
-                    self.clear_slot(i);
-                }
-                return ParagraphEmitOutcome::Fallback;
-            }
+            GlyphLineWrite::Unsupported => return ParagraphEmitOutcome::Fallback,
         }
         let atlas_generation = stage.atlas.generation();
         let Some(run) = TextResources::place_retained_run(
@@ -351,33 +333,30 @@ impl ParagraphGlyphCache {
             atlas_generation,
             stage.frame,
         ) else {
-            if let Some(i) = idx {
-                self.clear_slot(i);
-            }
             return ParagraphEmitOutcome::Fallback;
         };
         let entry = RetainedParagraph {
             node_id: text_draw.node_id,
-            paint_hash,
-            last_key: key,
+            paint_hash: input.keys.paint,
+            last_key: input.keys.run,
             matched_once: false,
             run,
             quad_ends,
             layout: text_draw.layout.clone(),
         };
-        let vis = vis_y_bounds(draw.1, draw.2.offset[1], raster_rect.y);
+        let vis = vis_y_bounds(scissor, input.viewport.offset[1], input.raster_rect.y);
         let can_cull = can_cull_lines(text_draw);
         let mut local_sink = GlyphCmdSink::new(glyph_cmds.cmds);
         emit_retained_line_run(
             &entry,
             0..entry.quad_ends.len(),
             0,
-            (raster_rect, text_scale, vis, can_cull),
-            draw,
+            (input.raster_rect, input.text_scale, vis, can_cull),
+            (input.kind, scissor, input.viewport),
             stage.atlas,
             &mut local_sink,
         );
-        self.set_slot(slot, entry);
+        *slot = Some(entry);
         ParagraphEmitOutcome::Emitted
     }
 }
@@ -591,22 +570,21 @@ fn cooldown_tag(node_id: NodeId, epoch: u64) -> u64 {
 }
 
 fn pick_eviction_slot(
-    entries: &[Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
+    entries: &mut [Option<RetainedParagraph>; MAX_RETAINED_PARAGRAPHS],
     frame: u64,
-) -> Option<usize> {
-    let mut oldest = 0;
-    let mut oldest_frame = u64::MAX;
-    for (i, slot) in entries.iter().enumerate() {
+) -> Option<&mut Option<RetainedParagraph>> {
+    let mut oldest = None;
+    for slot in entries {
         let Some(entry) = slot.as_ref() else {
-            return Some(i);
+            return Some(slot);
         };
         let last_frame = entry.run.last_frame.get();
-        if last_frame < oldest_frame {
-            oldest_frame = last_frame;
-            oldest = i;
+        if oldest.as_ref().is_none_or(|&(time, _)| last_frame < time) {
+            oldest = Some((last_frame, slot));
         }
     }
-    (frame.saturating_sub(oldest_frame) > 1).then_some(oldest)
+    let (time, slot) = oldest?;
+    (frame.saturating_sub(time) > 1).then_some(slot)
 }
 
 fn vis_y_bounds(scissor: TargetRect, offset_y: f32, origin_y: f32) -> (f32, f32) {
