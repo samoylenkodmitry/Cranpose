@@ -1559,7 +1559,8 @@ def run(args, apps, server, stage):
                      'max_other_cores': args.max_others,
                      'max_idle_other_cores': getattr(args, 'max_idle', MAX_IDLE_OTHERS),
                      'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S),
-                     'first_frame_reader': FIRST_FRAME_READER_VERSION, 'page_files': PAGE_FILES},
+                     'first_frame_reader': FIRST_FRAME_READER_VERSION, 'page_files': PAGE_FILES,
+                     'app_order': versions.APP_ORDER_VERSION},
         'scenarios': scenarios,
     }
 
