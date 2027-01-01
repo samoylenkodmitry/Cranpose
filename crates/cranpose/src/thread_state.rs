@@ -19,6 +19,12 @@ pub(crate) struct CranposeThreadState {
     ))]
     pub(crate) notification_delegate:
         RefCell<Option<objc2::rc::Retained<crate::apple::notifier::NotificationDelegate>>>,
+    #[cfg(all(
+        target_os = "windows",
+        feature = "desktop-shell",
+        feature = "renderer-wgpu"
+    ))]
+    pub(crate) toast_server: OnceCell<crate::desktop::windows_notifications::activation::Server>,
     pub(crate) window_state_local: OnceCell<CompositionLocal<Option<WindowState>>>,
     pub(crate) native_view_host: OnceCell<CompositionLocal<NativeViewHost>>,
     pub(crate) input_connection_local:
@@ -98,6 +104,12 @@ impl CranposeThreadState {
                 )
             ))]
             notification_delegate: RefCell::new(None),
+            #[cfg(all(
+                target_os = "windows",
+                feature = "desktop-shell",
+                feature = "renderer-wgpu"
+            ))]
+            toast_server: OnceCell::new(),
             window_state_local: OnceCell::new(),
             native_view_host: OnceCell::new(),
             input_connection_local: OnceCell::new(),

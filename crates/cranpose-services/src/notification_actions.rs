@@ -78,6 +78,11 @@ static CATEGORIES: RwLock<Option<Arc<[NotificationCategory]>>> = RwLock::new(Non
 
 /// Replaces the application's notification categories. Returns false without changing
 /// registration if category or action identifiers are empty or ambiguous.
+///
+/// Call this on the UI thread at startup. On unpackaged Windows desktops this
+/// registers the executable for per-user notification activation after exit.
+/// The local route cache stores identifiers and links for pending notifications.
+/// The cache excludes titles, message bodies and inline replies.
 #[must_use]
 pub fn set_notification_categories(categories: Vec<NotificationCategory>) -> bool {
     if categories.iter().enumerate().any(|(index, group)| {
