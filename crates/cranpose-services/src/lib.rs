@@ -524,9 +524,9 @@ pub use share_sheet::{
 #[cfg(all(any(unix, windows), not(target_os = "hermit"), not(target_os = "zkvm")))]
 pub use sockets::StdSocketProvider;
 pub use sockets::{
-    DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
-    TcpStreamHandle, UdpReadListener, UdpSocket, UdpSocketHandle, clear_platform_sockets,
-    set_platform_sockets, sockets,
+    DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef,
+    SocketReadyListener, TcpConnection, TcpStreamHandle, UdpReadListener, UdpSocket,
+    UdpSocketHandle, clear_platform_sockets, set_platform_sockets, sockets,
 };
 pub use speech::{
     SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,
