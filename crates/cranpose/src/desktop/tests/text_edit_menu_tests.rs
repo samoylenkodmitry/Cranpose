@@ -332,7 +332,11 @@ fn a_right_click_into_a_field_without_the_focus_draws_the_menu_that_opens_the_sy
     let _: bool = shell
         .primary()
         .mouse_button_released(PointerButton::Secondary);
-    let _: FrameUpdateResult = shell.update();
+    // The field takes the focus in one frame, and its menu opens in the next.
+    for _ in 0..2 {
+        assert!(shell.needs_redraw(), "the click asks for the frame");
+        let _: FrameUpdateResult = shell.update();
+    }
     assert!(
         bridge.take_pending().is_none(),
         "a right click opens the menu that Cranpose draws"

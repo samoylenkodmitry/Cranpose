@@ -75,7 +75,7 @@ fn copied(robot: &mut Robot) -> Option<String> {
 // Takes the lower handle beside its middle on either side.
 fn check_end_handle(robot: &mut Robot) {
     let handle = hold_first_word(robot);
-    assert_eq!(copied(robot).as_deref(), Some("alpha"));
+    assert_eq!(copied(robot).as_deref(), Some("alpha"), "the held word");
     for by in [BESIDE, -BESIDE] {
         drag(robot, beside(handle, by), 0.0);
         assert_eq!(
@@ -86,7 +86,11 @@ fn check_end_handle(robot: &mut Robot) {
     }
     let travel = text_width(robot.shell_mut(), " beta");
     drag(robot, beside(handle, BESIDE), travel);
-    assert_eq!(copied(robot).as_deref(), Some("alpha beta"));
+    assert_eq!(
+        copied(robot).as_deref(),
+        Some("alpha beta"),
+        "the handle follows the finger"
+    );
 }
 
 #[test]
