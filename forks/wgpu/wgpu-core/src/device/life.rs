@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -30,8 +30,8 @@ struct ActiveSubmission {
     /// submission has completed.
     index: SubmissionIndex,
 
-    /// Buffers to be mapped once this submission has completed.
-    mapped: Vec<Arc<Buffer>>,
+    // Number of consecutive mapping requests that wait for this submission.
+    map_count: usize,
 
     /// BLASes to have their compacted size read back once this submission has completed.
     compact_read_back: Vec<Arc<Blas>>,
@@ -131,13 +131,11 @@ impl WaitIdleError {
 /// -   When the device is polled, the following `LifetimeTracker` methods decide
 ///     what should happen next:
 ///
-///     1)  `triage_submissions` moves entries in `self.active[i]` for completed
-///         submissions to `self.ready_to_map`.  At this point, both
-///         `self.active` and `self.ready_to_map` are up to date with the given
-///         submission index.
+///     1)  `triage_submissions` extends the ready prefix of `mappings`
+///         by the number of requests in each completed submission.
 ///
-///     2)  `handle_mapping` drains `self.ready_to_map` and actually maps the
-///         buffers, collecting a list of notification closures to call.
+///     2)  `handle_mapping` drains that prefix in order and collects the
+///         callbacks for the buffers it maps.
 ///
 /// Only calling [`Buffer::map_async`] clones a new `Arc` for the
 /// buffer. This new `Arc` is only dropped by `handle_mapping`.
@@ -150,9 +148,11 @@ pub(crate) struct LifetimeTracker {
     /// to particular entries.
     active: Vec<ActiveSubmission>,
 
-    /// Buffers the user has asked us to map, and which are not used by any
-    /// queue submission still in flight.
-    ready_to_map: Vec<Arc<Buffer>>,
+    // Ready requests come first. Each active submission owns the next
+    // map_count entries in submission order. Completing a submission only
+    // advances the boundary, even when several finish on the same poll.
+    mappings: VecDeque<Arc<Buffer>>,
+    ready_count: usize,
 
     /// BLASes the user has asked us to prepare to compact, and which are not used by any
     /// queue submission still in flight.
@@ -169,7 +169,8 @@ impl LifetimeTracker {
     pub fn new() -> Self {
         Self {
             active: Vec::new(),
-            ready_to_map: Vec::new(),
+            mappings: VecDeque::new(),
+            ready_count: 0,
             ready_to_compact: Vec::new(),
             work_done_closures: SmallVec::new(),
         }
@@ -184,7 +185,7 @@ impl LifetimeTracker {
     pub fn track_submission(&mut self, index: SubmissionIndex, encoders: EncodersInFlight) {
         self.active.push(ActiveSubmission {
             index,
-            mapped: Vec::new(),
+            map_count: 0,
             compact_read_back: Vec::new(),
             encoders,
             work_done_closures: SmallVec::new(),
@@ -193,32 +194,32 @@ impl LifetimeTracker {
 
     /// Schedule a buffer for mapping.
     ///
-    /// The buffer will be added either to a pending submission, or to `self.ready_to_map`.
-    /// If it is added to a pending submission, returns the index of that submission.
+    /// A request follows all earlier requests for the last submission that
+    /// used its buffer. An idle buffer goes at the end of the ready prefix.
     pub(crate) fn map(&mut self, buffer: &Arc<Buffer>) -> Option<SubmissionIndex> {
-        let submission = self
-            .active
-            .iter_mut()
-            .rev()
-            .find(|a| a.contains_buffer(buffer));
-
-        let maybe_submission_index = submission.as_ref().map(|s| s.index);
-
-        if let Some(a) = submission {
-            // An empty ready list can carry the next submission's mappings.
-            // A pending read must stay ready even if a submission is in flight.
-            if a.mapped.is_empty() && self.ready_to_map.is_empty() {
-                a.mapped = core::mem::take(&mut self.ready_to_map);
+        let mut at = self.mappings.len();
+        let mut pending = None;
+        for submission in self.active.iter_mut().rev() {
+            if submission.contains_buffer(buffer) {
+                submission.map_count += 1;
+                pending = Some(submission.index);
+                break;
             }
-            a.mapped.push(buffer.clone());
-        } else {
-            if self.ready_to_map.capacity() == 0 {
-                self.ready_to_map.reserve_exact(16);
-            }
-            self.ready_to_map.push(buffer.clone());
+            at -= submission.map_count;
+        }
+        if pending.is_none() {
+            self.ready_count += 1;
         }
 
-        maybe_submission_index
+        if self.mappings.capacity() == 0 {
+            self.mappings.reserve_exact(16);
+        }
+        if at == self.mappings.len() {
+            self.mappings.push_back(buffer.clone());
+        } else {
+            self.mappings.insert(at, buffer.clone());
+        }
+        pending
     }
 
     pub(crate) fn prepare_compact(&mut self, blas: &Arc<Blas>) -> Option<SubmissionIndex> {
@@ -287,14 +288,10 @@ impl LifetimeTracker {
     /// Assume that all submissions up through `last_done` have completed.
     ///
     /// -   Buffers used by those submissions are now ready to map, if requested.
-    ///     Add any buffers in the submission's [`mapped`] list to
-    ///     [`self.ready_to_map`], where [`LifetimeTracker::handle_mapping`]
-    ///     will find them.
+    ///     The requests join the ready prefix for `handle_mapping`.
     ///
     /// Return a list of [`SubmittedWorkDoneClosure`]s to run.
     ///
-    /// [`mapped`]: ActiveSubmission::mapped
-    /// [`self.ready_to_map`]: LifetimeTracker::ready_to_map
     /// [`SubmittedWorkDoneClosure`]: crate::device::queue::SubmittedWorkDoneClosure
     #[must_use]
     pub fn triage_submissions(
@@ -308,11 +305,7 @@ impl LifetimeTracker {
 
         let mut work_done_closures: SmallVec<_> = self.work_done_closures.drain(..).collect();
         for a in self.active.drain(..done_count) {
-            if self.ready_to_map.is_empty() && a.mapped.capacity() > self.ready_to_map.capacity() {
-                self.ready_to_map = a.mapped;
-            } else {
-                self.ready_to_map.extend(a.mapped);
-            }
+            self.ready_count += a.map_count;
             self.ready_to_compact.extend(a.compact_read_back);
             {
                 // This involves actually decrementing the ref count of all command buffer
@@ -363,7 +356,7 @@ impl LifetimeTracker {
         }
     }
 
-    /// Map the buffers in `self.ready_to_map`.
+    /// Map the buffers in the ready prefix.
     ///
     /// Return a list of mapping notifications to send.
     ///
@@ -373,13 +366,13 @@ impl LifetimeTracker {
         &mut self,
         snatch_guard: &SnatchGuard,
     ) -> Vec<super::BufferMapPendingClosure> {
-        if self.ready_to_map.is_empty() {
+        if self.ready_count == 0 {
             return Vec::new();
         }
-        let mut pending_callbacks: Vec<super::BufferMapPendingClosure> =
-            Vec::with_capacity(self.ready_to_map.len());
+        let ready = core::mem::take(&mut self.ready_count);
+        let mut pending_callbacks = Vec::with_capacity(ready);
 
-        for buffer in self.ready_to_map.drain(..) {
+        for buffer in self.mappings.drain(..ready) {
             match buffer.map(snatch_guard) {
                 Some(cb) => pending_callbacks.push(cb),
                 None => continue,

@@ -44,9 +44,10 @@ The belt takes the batch before it calls the device.
 Core buffers put the mapping callback and its status conversion in one
 box. WebGPU and custom backends use their own callback interfaces.
 
-The queue in `cranpose-wgpu-core` lends its empty list of ready buffers
-to a pending submission. The completed submission returns that list.
-An earlier read keeps its place when the ready list has entries.
+The queue in `cranpose-wgpu-core` keeps pending buffer maps in submission
+order. Ready requests occupy the front of the queue. Each submission
+holds a count. Completion advances the boundary by that count. A read
+of an idle buffer joins the ready requests even during a submission.
 
 The encoder retains one reference for consecutive bindings of the same
 group. Each binding still validates its dynamic offsets. Submission checks
@@ -105,7 +106,7 @@ buffer or texture tracker to the device's high-water index on its first transfer
 or buffer clear, keeps a recycling `TrackerIndexAllocator` free list sized to
 its high-water index (minimum 64 once a resource type recycles), reserves a
 16-entry floor on `CommandAllocator::free_encoders` and
-`LifetimeTracker::ready_to_map` on first use, exposes the GL
+`LifetimeTracker::mappings` on first use, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
 the shader module's IR without a copy, keeps ray tracing behind the
 `ray-tracing` feature and writes its log of API calls and resources in builds

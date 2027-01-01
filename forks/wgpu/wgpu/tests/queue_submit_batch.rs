@@ -121,6 +121,43 @@ fn canceled_read_reports_an_error_and_allows_the_next_read() {
 }
 
 #[test]
+fn interleaved_reads_keep_the_bytes_of_each_submission_and_idle_buffer() {
+    let (device, queue, lost) = noop_device();
+    let targets: Vec<_> = (0..24).map(|_| patterned(&device)).collect();
+    for round in 0..3_u8 {
+        for batch in [0, 1] {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for index in (batch..targets.len()).step_by(3) {
+                let source = filled(&device, round + index as u8);
+                encoder.copy_buffer_to_buffer(&source, 0, &targets[index], 0, SIZE);
+            }
+            queue.submit([encoder.finish()]);
+        }
+        for target in targets.iter().rev() {
+            target
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("read"));
+        }
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("both batches finish");
+        for (index, target) in targets.iter().enumerate() {
+            let expected = if index % 3 == 2 {
+                PATTERN
+            } else {
+                round + index as u8
+            };
+            assert_eq!(
+                &*target.slice(..).get_mapped_range().expect("mapped"),
+                &[expected; SIZE as usize]
+            );
+            target.unmap();
+        }
+    }
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
 fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
     let (device, queue, lost) = noop_device();
     let target = patterned(&device);
