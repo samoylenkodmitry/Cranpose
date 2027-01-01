@@ -74,9 +74,7 @@ impl NotificationClip {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&staged)?;
-        let written = file.write_all(&wave);
-        drop(file);
+        let written = options.open(&staged)?.write_all(&wave);
         let result = written.and_then(|()| fs::rename(&staged, path));
         if result.is_err() {
             let _ = fs::remove_file(staged);
