@@ -120,6 +120,7 @@ desktop-shell = [
     "cranpose-services/file-picker-native",
     "cranpose-services/system-theme",
     "cranpose-services/notifier-native",
+    "dep:objc2-user-notifications",
 ]
 # Runs the application inside another program's window (an IDE tool window,
 # an editor panel): frames are drawn off screen and streamed to the host over
@@ -679,6 +680,21 @@ objc2-core-location = { version = "0.3.2", default-features = false, optional = 
 ] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-user-notifications = { version = "0.3", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "UNUserNotificationCenter",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationRequest",
+    "UNNotificationContent",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNError",
+] }
 # WebAuthn passkeys (`apple::passkeys`), under `passkeys`.
 objc2-authentication-services = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
@@ -1048,21 +1064,6 @@ objc2-core-video = { version = "0.3", default-features = false, optional = true,
     "CVImageBuffer",
     "CVBuffer",
     "CVReturn",
-] }
-objc2-user-notifications = { version = "0.3", default-features = false, optional = true, features = [
-    "std",
-    "block2",
-    "UNUserNotificationCenter",
-    "UNNotification",
-    "UNNotificationAction",
-    "UNNotificationCategory",
-    "UNNotificationRequest",
-    "UNNotificationContent",
-    "UNNotificationResponse",
-    "UNNotificationSettings",
-    "UNNotificationSound",
-    "UNNotificationTrigger",
-    "UNError",
 ] }
 # Media playback (`ios_media`): AVAudioSession for the category and the
 # interruptions, and MediaPlayer for the lock screen and the remote commands.

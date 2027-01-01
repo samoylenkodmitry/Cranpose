@@ -21,6 +21,8 @@ pub(super) fn register(capabilities: &AppCapabilities) {
 
     #[cfg(target_os = "linux")]
     super::linux_notifications::register();
+    #[cfg(target_os = "macos")]
+    crate::apple::notifier::register();
 
     super::power::register();
 
