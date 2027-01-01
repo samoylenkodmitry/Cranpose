@@ -3,7 +3,8 @@
 //! such a frame lays out: every card holds a path of many slices with a
 //! gradient, one of a single colour, and a stroked outline, and the page's
 //! edges cut the outer cards. Background pipeline builds are held for the whole
-//! run. `--case=meshes` draws 400 turning meshes. `--case=mesh-grid` draws
+//! run. `--case=rounded-wall` draws 6,144 stroked cards with sharp inner corners.
+//! `--case=meshes` draws 400 turning meshes. `--case=mesh-grid` draws
 //! 2,304. Each mesh has its own buffers. `--steady-ledger` prints the counts
 //! for `scripts/perf/steady_ledger.sh`. A plain run prints the frame time.
 
@@ -78,10 +79,7 @@ fn wave(card: Rect, depth: f32, phase: f32) -> Path {
     path
 }
 
-fn page(phase: usize) -> LayerNode {
-    let size = Size::new(WIDTH as f32, HEIGHT as f32);
-    let mut recording = CommandRecording::default();
-    let mut scope = DrawScopeDefault::new(size, &mut recording);
+fn waves(scope: &mut DrawScopeDefault<'_>, size: Size, phase: usize) {
     // Half a card more than the page holds, so its edges cut the outer ones.
     let cell = Size::new(
         size.width / (COLUMNS as f32 - 0.5),
@@ -98,7 +96,7 @@ fn page(phase: usize) -> LayerNode {
         let radii = CornerRadii::uniform(18.0);
         let turn = phase as f32 * 0.4 + index as f32;
         scope.draw_round_rect_at(card, Brush::solid(Color(0.12, 0.14, 0.2, 1.0)), radii);
-        let paths: &mut dyn DrawScope = &mut scope;
+        let paths: &mut dyn DrawScope = scope;
         paths.draw_path(
             &wave(card, 0.1, turn),
             Brush::linear_gradient(vec![Color(0.2, 0.7, 0.9, 1.0), Color(0.1, 0.2, 0.5, 1.0)]),
@@ -116,6 +114,35 @@ fn page(phase: usize) -> LayerNode {
             Stroke::new(3.0),
         );
     }
+}
+
+fn rounded_wall(scope: &mut DrawScopeDefault<'_>, size: Size, phase: usize) {
+    const ACROSS: u32 = 64;
+    const DOWN: u32 = 96;
+    let cell = Size::new(size.width / ACROSS as f32, size.height / DOWN as f32);
+    for row in 0..DOWN {
+        for column in 0..ACROSS {
+            let card = Rect {
+                x: column as f32 * cell.width + 3.0 + phase as f32 * 0.25,
+                y: row as f32 * cell.height + 3.0,
+                width: cell.width - 7.0,
+                height: cell.height - 6.0,
+            };
+            scope.draw_round_rect_at_stroked(
+                card,
+                Brush::solid(Color(0.8, 0.85, 0.9, 1.0)),
+                CornerRadii::uniform(2.0),
+                Stroke::new(4.0),
+            );
+        }
+    }
+}
+
+fn page(phase: usize, draw: fn(&mut DrawScopeDefault<'_>, Size, usize)) -> LayerNode {
+    let size = Size::new(WIDTH as f32, HEIGHT as f32);
+    let mut recording = CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(size, &mut recording);
+    draw(&mut scope, size, phase);
     LayerNode {
         cache_policy: CachePolicy::None,
         size,
@@ -290,7 +317,14 @@ fn main() {
     let started = LedgerRegion::new();
     let mut page = Page::new(match grid {
         Some(columns) => scenes(columns),
-        None => (0..PHASES).map(page).collect(),
+        None => {
+            let draw = if std::env::args().any(|arg| arg == "--case=rounded-wall") {
+                rounded_wall
+            } else {
+                waves
+            };
+            (0..PHASES).map(|phase| page(phase, draw)).collect()
+        }
     });
     // The pipeline of the stand-ins builds with the renderer's first ones.
     assert!(
