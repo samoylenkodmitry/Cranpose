@@ -241,7 +241,9 @@ impl ScrollTarget for LazyListState {
     fn invalidate(&self) {}
 
     fn current_offset(&self) -> f32 {
-        self.first_visible_item_scroll_offset_non_reactive()
+        // The last move of a finger may wait for the next measure. A release
+        // that overlooks it rests that far from its target.
+        self.first_visible_item_scroll_offset_non_reactive() - self.peek_scroll_delta()
     }
 
     fn can_scroll(&self) -> bool {
