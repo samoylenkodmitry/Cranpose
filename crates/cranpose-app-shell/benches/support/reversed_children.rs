@@ -11,15 +11,17 @@ pub(crate) fn ReversedChildrenRoot(handle: Rc<Cell<Option<MutableState<usize>>>>
     let step = rememberMutableStateOf(|| 0usize);
     handle.set(Some(step));
     let children = 2_048 / parents;
-    for _ in 0..parents {
+    for row in 0..parents {
+        let first = row * children;
         Box(Modifier::empty(), BoxSpec::default(), move || {
             let reversed = step.get() % 2 == 1;
             for index in 0..children {
-                let key = if reversed {
-                    children - 1 - index
-                } else {
-                    index
-                };
+                let key = first
+                    + if reversed {
+                        children - 1 - index
+                    } else {
+                        index
+                    };
                 with_key(&key, || {
                     let _node = Spacer(Modifier::empty());
                 });
