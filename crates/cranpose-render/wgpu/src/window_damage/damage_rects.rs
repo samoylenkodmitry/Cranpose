@@ -566,31 +566,24 @@ struct Merge<'a> {
 // fall back to merging without unbounded work.
 const MAX_OVERLAP_SPLITS: u8 = 32;
 
+#[derive(Default)]
 struct PendingRects {
-    rects: [DeviceRect; MAX_DAMAGE_RECTS],
-    len: usize,
+    // Most adds leave no pieces. Only the first piece needs the stack.
+    pieces: Option<DamageRects>,
     splits: u8,
 }
 
 impl PendingRects {
-    fn new() -> Self {
-        Self {
-            rects: DamageRects::EMPTY.rects,
-            len: 0,
-            splits: 0,
-        }
-    }
-
-    fn push(&mut self, rect: DeviceRect) {
-        if let Some(slot) = self.rects.get_mut(self.len) {
-            *slot = rect;
-            self.len += 1;
-        }
+    fn fits(&self, extra: usize) -> bool {
+        self.pieces
+            .as_ref()
+            .is_none_or(|pieces| usize::from(pieces.len) + extra <= MAX_DAMAGE_RECTS)
     }
 
     fn pop(&mut self) -> Option<DeviceRect> {
-        self.len = self.len.checked_sub(1)?;
-        self.rects.get(self.len).copied()
+        let pieces = self.pieces.as_mut()?;
+        pieces.len = pieces.len.checked_sub(1)?;
+        Some(pieces.rects[usize::from(pieces.len)])
     }
 }
 
@@ -641,7 +634,7 @@ impl Merge<'_> {
         if self.held.holds(rect) {
             return;
         }
-        let mut pending = PendingRects::new();
+        let mut pending = PendingRects::default();
         self.place(rect, &mut pending);
         while let Some(piece) = pending.pop() {
             if !self.held.holds(piece) {
@@ -765,19 +758,13 @@ impl Merge<'_> {
         };
         let extra = pieces.len - usize::from(trim_rect);
         let max_pieces = 1 + usize::from(usize::from(self.held.len) + 1 < MAX_DAMAGE_RECTS);
-        if pieces.len <= max_pieces && pending.len + extra <= MAX_DAMAGE_RECTS {
+        if pieces.len <= max_pieces && pending.fits(extra) {
             pending.splits += 1;
-            let mut start = if trim_rect {
-                1
-            } else {
+            if !trim_rect {
                 self.take(at, added);
-                0
-            };
-            while start < pieces.len {
-                if let Some(&piece) = pieces.rects.get(start) {
-                    pending.push(piece);
-                }
-                start += 1;
+            }
+            for &piece in &pieces.rects[usize::from(trim_rect)..pieces.len] {
+                pending.pieces.get_or_insert_default().push(piece);
             }
             return OverlapStep::Continue(if trim_rect { pieces.rects[0] } else { rect });
         }
