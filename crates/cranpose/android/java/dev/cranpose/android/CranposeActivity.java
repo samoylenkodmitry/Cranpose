@@ -375,6 +375,7 @@ public class CranposeActivity extends NativeActivity {
     /** Permissions the person refused once, by name: see onRequestPermissionsResult. */
     static final String REFUSED_PERMISSIONS = "dev.cranpose.refused_permissions";
     private static final int REQUEST_CAMERA = REQUEST_BASE + 0x100;
+    static final int REQUEST_MICROPHONE = REQUEST_BASE + 0x300;
     private static final int FLAG_FOLDER = 1;
     private static final int FLAG_WRITABLE = 4;
     private static final int FLAG_SAVE = 8;
@@ -3095,6 +3096,11 @@ public class CranposeActivity extends NativeActivity {
                         .append(grantResults[at] == android.content.pm.PackageManager.PERMISSION_GRANTED
                                 ? '1' : '0')
                         .append('\n');
+            }
+            // An interrupted prompt may return two empty arrays. Notify the
+            // waiting microphone control without storing a refusal.
+            if (requestCode == REQUEST_MICROPHONE && results.length() == 0) {
+                results.append(android.Manifest.permission.RECORD_AUDIO).append("\t0\n");
             }
             refused.apply();
             nativeOnPermissionsResult(results.toString());

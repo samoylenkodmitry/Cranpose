@@ -22,7 +22,6 @@ import android.provider.Settings;
  */
 public final class CranposeMicrophone {
     private static final String PERMISSION = "android.permission.RECORD_AUDIO";
-    private static final int REQUEST_CODE = 0x0C9A0000 + 0x300;
 
     private CranposeMicrophone() {}
 
@@ -50,7 +49,7 @@ public final class CranposeMicrophone {
     /** Shows the system prompt. Called only on the application's explicit request. */
     public static void cranposeMicrophoneRequestPermission(Activity activity) {
         activity.runOnUiThread(() ->
-                activity.requestPermissions(new String[] {PERMISSION}, REQUEST_CODE));
+                activity.requestPermissions(new String[] {PERMISSION}, CranposeActivity.REQUEST_MICROPHONE));
     }
 
     /** Opens this application's page in the system settings. */
