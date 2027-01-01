@@ -28,26 +28,27 @@ pub struct MovedSceneNode {
 }
 
 impl GeometrySceneNodes {
-    /// Returns the storage of a completed pass to its context. Changes
-    /// recorded since the pass was taken stay pending for the next pass.
-    pub fn recycle(self, context: &super::AppContext) {
-        if self.reshaped.capacity() != 0 {
+    /// Clears a completed pass and returns its resize and move lists to
+    /// layout. Changes recorded during routing stay pending.
+    pub fn recycle(&mut self, context: &super::AppContext) {
+        if !self.reshaped.is_empty() {
+            // The number of animated sizes that cross a pixel boundary
+            // varies each frame. Use the same spare fraction as GrowthSlack.
+            self.reshaped.reserve(self.reshaped.len() / 8);
             context
                 .state
                 .geometry_scene_nodes
                 .borrow_mut()
-                .recycle(self.reshaped);
+                .recycle(&mut self.reshaped);
         }
-        if self.moved.capacity() != 0 {
+        if !self.moved.is_empty() {
             context
                 .state
                 .moved_scene_nodes
                 .borrow_mut()
-                .recycle(self.moved);
+                .recycle(&mut self.moved);
         }
-        if self.unplaced.capacity() != 0 {
-            context.placement_pass().recycle_unplaced(self.unplaced);
-        }
+        self.unplaced.clear();
     }
 
     /// Whether the pass changed no node's geometry.

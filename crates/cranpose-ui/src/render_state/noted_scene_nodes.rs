@@ -57,26 +57,23 @@ impl<T: NotedNode> NotedSceneNodes<T> {
 
     // Moves the nodes into `output`, dropping what `output` held.
     pub(super) fn take_into(&mut self, output: &mut Vec<T>) {
-        if !self.nodes.is_empty() {
-            self.take += 1;
-        }
         output.clear();
+        if self.nodes.is_empty() {
+            trim_spare(&mut self.nodes, 0);
+            return;
+        }
+        self.take += 1;
         trim_spare(output, self.nodes.len());
         std::mem::swap(&mut self.nodes, output);
     }
 
-    pub(super) fn recycle(&mut self, mut nodes: Vec<T>) {
-        if !self.nodes.is_empty() || self.nodes.capacity() >= nodes.capacity() {
-            return;
-        }
+    pub(super) fn recycle(&mut self, nodes: &mut Vec<T>) {
         let count = nodes.len();
-        // Leave at least the eighth of headroom used by GrowthSlack. Nodes that
-        // cross a pixel boundary differ even on consecutive animation frames.
-        let spare = count / 8;
-        nodes.reserve(spare);
         nodes.clear();
-        trim_spare(&mut nodes, count + spare);
-        self.nodes = nodes;
+        if self.nodes.is_empty() && self.nodes.capacity() < nodes.capacity() {
+            trim_spare(nodes, count);
+            std::mem::swap(&mut self.nodes, nodes);
+        }
     }
 }
 

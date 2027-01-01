@@ -142,6 +142,7 @@ where
             routing_scratch: shell_frame::SurfaceRoutingScratch::default(),
             pending_dirty_nodes: Vec::new(),
             pending_lane_nodes: Vec::new(),
+            geometry_scene_nodes: cranpose_ui::GeometrySceneNodes::default(),
             rest: shell_frame::RestTrim::empty(),
             refresh_inspector: None,
         }

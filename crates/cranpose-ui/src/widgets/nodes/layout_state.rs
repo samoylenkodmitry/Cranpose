@@ -74,14 +74,6 @@ impl PlacementPass {
         std::mem::swap(&mut *self.left_unplaced.borrow_mut(), output);
     }
 
-    pub(crate) fn recycle_unplaced(&self, mut nodes: Vec<NodeId>) {
-        let mut pending = self.left_unplaced.borrow_mut();
-        if pending.is_empty() && pending.capacity() < nodes.capacity() {
-            nodes.clear();
-            *pending = nodes;
-        }
-    }
-
     /// The running pass, when it has left a node unplaced that it found placed.
     pub(crate) fn with_unplaced_nodes(&self) -> Option<u32> {
         (self.unplaced.get() > 0).then(|| self.id.get())

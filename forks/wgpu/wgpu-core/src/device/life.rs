@@ -1,4 +1,4 @@
-use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{sync::Arc, vec::Vec};
 
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -151,7 +151,7 @@ pub(crate) struct LifetimeTracker {
     // Ready requests come first. Each active submission owns the next
     // map_count entries in submission order. Completing a submission only
     // advances the boundary, even when several finish on the same poll.
-    mappings: VecDeque<Arc<Buffer>>,
+    mappings: Vec<Arc<Buffer>>,
     ready_count: usize,
 
     /// BLASes the user has asked us to prepare to compact, and which are not used by any
@@ -169,7 +169,7 @@ impl LifetimeTracker {
     pub fn new() -> Self {
         Self {
             active: Vec::new(),
-            mappings: VecDeque::new(),
+            mappings: Vec::new(),
             ready_count: 0,
             ready_to_compact: Vec::new(),
             work_done_closures: SmallVec::new(),
@@ -215,7 +215,7 @@ impl LifetimeTracker {
             self.mappings.reserve_exact(16);
         }
         if at == self.mappings.len() {
-            self.mappings.push_back(buffer.clone());
+            self.mappings.push(buffer.clone());
         } else {
             self.mappings.insert(at, buffer.clone());
         }

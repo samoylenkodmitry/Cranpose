@@ -41,11 +41,11 @@ fn returning_an_earlier_pass_keeps_the_next_resize() {
             .expect("layout");
     };
     layout(80.0);
-    let first = cranpose_ui::take_geometry_scene_nodes();
+    let mut first = cranpose_ui::take_geometry_scene_nodes();
     assert!(first.reshaped.contains(&root));
     layout(140.0);
     first.recycle(&context);
-    let second = cranpose_ui::take_geometry_scene_nodes();
+    let mut second = cranpose_ui::take_geometry_scene_nodes();
     assert!(second.reshaped.contains(&root));
     second.recycle(&context);
     assert!(cranpose_ui::take_geometry_scene_nodes().is_empty());
