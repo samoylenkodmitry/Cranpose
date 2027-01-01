@@ -298,7 +298,7 @@ fn main() {
             .wait_for_background_pipelines(Duration::from_secs(60)),
         "the renderer's first pipelines are built"
     );
-    let _held = grid.is_none().then(CompileHoldGuard::install);
+    let builds = grid.is_none().then(CompileHoldGuard::install);
     let start = started.change();
     for _ in 0..warmup {
         page.frame();
@@ -328,7 +328,9 @@ fn main() {
         );
         return;
     }
-    // The page's teardown is no part of the counts.
+    // Callgrind counts through process exit. Dropping the guard here would
+    // wake the compiler while it still counts the page's frames.
+    std::mem::forget(builds);
     std::mem::forget(page);
     let held = LEDGER.stats();
     println!(
