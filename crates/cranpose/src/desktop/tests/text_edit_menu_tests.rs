@@ -312,7 +312,6 @@ fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_
     let (mut shell, state) = build_text_field_shell("hello world");
     let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
 
-    state.set_selection(TextRange::new(0, 5));
     let _: bool = shell.set_cursor(40.0, 28.0);
     let _: bool = shell
         .primary()
@@ -320,6 +319,7 @@ fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_
     let _: bool = shell
         .primary()
         .mouse_button_released(PointerButton::Secondary);
+    state.set_selection(TextRange::new(0, 5));
     let _: FrameUpdateResult = shell.update();
     assert!(
         bridge.take_pending().is_none(),
