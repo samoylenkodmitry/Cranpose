@@ -137,33 +137,30 @@ impl StagedWrites {
         let written = std::mem::take(&mut self.frame_bytes);
         // A small upload still needs one whole chunk. Only larger
         // workloads can give back storage while writes continue.
-        if written.max(self.retained_workload) <= STAGING_CHUNK_BYTES {
-            if written == 0 && self.belt.is_some() {
-                self.belt = None;
+        let high = written.max(self.retained_workload);
+        let mut keep = written;
+        if high <= STAGING_CHUNK_BYTES {
+            if written != 0 || self.belt.is_none() {
+                return;
             }
-            return;
-        }
-        self.window_peak = self.window_peak.max(written);
-        self.window_frames = self.window_frames.saturating_add(1);
-        if written.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
-            self.belt = None;
-            self.retained_workload = written;
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else if self.window_frames >= BURST_WINDOW_FRAMES {
-            if self.retained_workload > STAGING_CHUNK_BYTES * 2
-                && self.window_peak.saturating_mul(2) < self.retained_workload
-            {
-                self.belt = None;
-                self.retained_workload = self.window_peak;
-            } else {
-                self.retained_workload = self.retained_workload.max(self.window_peak);
+        } else if written.saturating_mul(SHRINK_FACTOR) >= self.retained_workload {
+            self.retained_workload = high;
+            self.window_peak = self.window_peak.max(written);
+            self.window_frames += 1;
+            if self.window_frames < BURST_WINDOW_FRAMES {
+                return;
             }
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else {
-            self.retained_workload = self.retained_workload.max(written);
+            keep = self.window_peak;
+            if high <= STAGING_CHUNK_BYTES * 2 || keep.saturating_mul(2) >= high {
+                self.window_peak = 0;
+                self.window_frames = 0;
+                return;
+            }
         }
+        self.belt = None;
+        self.retained_workload = keep;
+        self.window_peak = 0;
+        self.window_frames = 0;
     }
 
     pub(super) fn trim_idle(&mut self) {
