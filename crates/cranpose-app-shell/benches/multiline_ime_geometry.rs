@@ -8,7 +8,7 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, remember, rememberMutableStateOf};
-use cranpose_foundation::text::{TextFieldLineLimits, TextFieldState};
+use cranpose_foundation::text::{TextFieldBuffer, TextFieldLineLimits, TextFieldState};
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, Box, BoxSpec, Column, ColumnSpec,
     FocusRequester, Modifier, Size,
@@ -129,7 +129,7 @@ fn compose_multiline_note(
 fn step_once(
     shell: &mut AppShell<GraphRenderer>,
     tick: MutableState<usize>,
-    field: TextFieldBuffer, TextFieldState,
+    field: TextFieldState,
     mode: BenchMode,
     step: usize,
 ) {
