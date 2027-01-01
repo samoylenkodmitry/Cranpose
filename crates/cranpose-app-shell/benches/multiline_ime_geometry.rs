@@ -129,7 +129,7 @@ fn compose_multiline_note(
 fn step_once(
     shell: &mut AppShell<GraphRenderer>,
     tick: MutableState<usize>,
-    field: TextFieldState,
+    field: TextFieldBuffer, TextFieldState,
     mode: BenchMode,
     step: usize,
 ) {
@@ -207,7 +207,7 @@ fn main() {
     let field = state_slot.get().expect("field state captured");
     if args.mode == BenchMode::PanSelected {
         shell.app_context().enter(|| {
-            field.edit(|buffer| buffer.select_all());
+            field.edit(TextFieldBuffer::select_all);
         });
         shell.update();
     }
