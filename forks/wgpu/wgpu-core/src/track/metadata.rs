@@ -35,7 +35,10 @@ impl<T: Clone> ResourceMetadata<T> {
     }
 
     pub(super) fn clear(&mut self) {
-        self.resources.clear();
+        // The pool reuses this table. Only the owned slots hold references.
+        for index in iterate_bitvec_indices(&self.owned) {
+            self.resources[index] = None;
+        }
         self.owned.fill(false);
     }
 
@@ -192,21 +195,17 @@ fn resize_bitvec<B: bit_vec::BitBlock>(vec: &mut BitVec<B>, size: usize) {
 fn iterate_bitvec_indices(ownership: &BitVec<usize>) -> impl Iterator<Item = usize> + '_ {
     const BITS_PER_BLOCK: usize = usize::BITS as usize;
 
-    let size = ownership.len();
-
-    ownership
-        .blocks()
-        .enumerate()
-        .filter(|&(_, word)| word != 0)
-        .flat_map(move |(word_index, mut word)| {
-            let bit_start = word_index * BITS_PER_BLOCK;
-            let bit_end = (bit_start + BITS_PER_BLOCK).min(size);
-
-            (bit_start..bit_end).filter(move |_| {
-                let active = word & 0b1 != 0;
-                word >>= 1;
-
-                active
-            })
-        })
+    let mut words = ownership.blocks().enumerate();
+    let mut bits = 0usize;
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        while bits == 0 {
+            let (index, word) = words.next()?;
+            start = index * BITS_PER_BLOCK;
+            bits = word;
+        }
+        let index = start + bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        (index < ownership.len()).then_some(index)
+    })
 }
