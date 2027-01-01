@@ -22,7 +22,8 @@ type Charset = *mut c_void;
 struct FontSet {
     len: c_int,
     _room: c_int,
-    fonts: *mut Pattern,
+    // `None` in a set without fonts.
+    fonts: Option<NonNull<Pattern>>,
 }
 
 const MATCH: c_int = 0;
@@ -133,12 +134,14 @@ impl Library {
     }
 
     fn files_with(&self, fonts: NonNull<FontSet>, ch: char) -> Vec<NumberedFont> {
-        // SAFETY: fontconfig made the set, which lives for ever and has `len`
-        // fonts.
-        let fonts = unsafe {
-            let set = fonts.as_ref();
-            std::slice::from_raw_parts(set.fonts, usize::try_from(set.len).unwrap_or(0))
+        // SAFETY: fontconfig made the set, which lives for ever.
+        let set = unsafe { fonts.as_ref() };
+        let Some(fonts) = set.fonts else {
+            return Vec::new();
         };
+        let len = usize::try_from(set.len).unwrap_or(0);
+        // SAFETY: the set has `len` fonts, which live as long as it does.
+        let fonts = unsafe { std::slice::from_raw_parts(fonts.as_ptr(), len) };
         fonts
             .iter()
             .filter_map(|&font| self.file_with(font, ch))
