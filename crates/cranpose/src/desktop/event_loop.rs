@@ -14,7 +14,7 @@ use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, WgpuTextSystem};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position},
-    event::{ButtonSource, DeviceEvent, DeviceId, ElementState, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     icon::{Icon, RgbaIcon},
     window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId},
@@ -29,7 +29,6 @@ use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     accessibility_options::OptionsSource,
     frame_wake::{FrameWakes, window_frame_waker},
-    input::dispatch_keyboard_input,
     native_window_show::{WINIT_SHOWS_NEW_WINDOWS, show_again, show_created},
     requested_size::requested_size,
     x11_window_client::NativeWindowPlatformProbe,
@@ -43,8 +42,7 @@ use crate::{
     },
     wgpu_surface::{PresentStep, SurfaceFrame, current_surface_texture, surface_present_step},
     winit_pointer::{
-        is_primary_pointer_button, other_mouse_button, pointer_source_from_button,
-        pointer_source_from_winit,
+        is_primary_pointer_button, pointer_source_from_button, pointer_source_from_winit,
     },
 };
 
@@ -181,6 +179,8 @@ mod release_elsewhere;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+#[path = "text_sync.rs"]
+mod text_sync;
 #[cfg(all(
     target_os = "linux",
     not(target_arch = "wasm32"),
@@ -209,6 +209,7 @@ use release_elsewhere::ReleaseElsewhere;
 #[cfg(feature = "robot")]
 use robot_driver::RobotTurn;
 use robot_seat::{RobotSeat, RobotWindowPresents};
+use text_sync::{cancel_app_input, cancel_surface_input, dispatch_mouse_wheel};
 use unreported_button::{ButtonChange, UnreportedButton};
 
 struct DesktopGpuContext {
@@ -243,6 +244,7 @@ struct NativeWindowSurface {
     pending_outer_positions: PendingNativeWindowPositions,
     active_drag: Option<NativeWindowPollingDragSession>,
     held_press: Option<PhysicalPosition<f64>>,
+    ime: Rc<DesktopImeTracker>,
     robot: RobotWindowPresents,
 }
 
@@ -442,6 +444,7 @@ impl NativeWindowSurface {
         surface_config: wgpu::SurfaceConfiguration,
         surface_caps: wgpu::SurfaceCapabilities,
         viewport: (f32, f32),
+        ime: Rc<DesktopImeTracker>,
     ) -> Self {
         let mut platform = DesktopWinitPlatform::default();
         platform.set_scale_factor(window.scale_factor());
@@ -474,6 +477,7 @@ impl NativeWindowSurface {
             pending_outer_positions: PendingNativeWindowPositions::default(),
             active_drag: None,
             held_press: None,
+            ime,
             robot: RobotWindowPresents::default(),
         }
     }
@@ -562,6 +566,7 @@ struct App {
     last_redraw_empty: bool,
     primary_redraw_pending: bool,
     primary_surface_dirty: bool,
+    primary_text: text_sync::PrimaryText,
     #[cfg(target_os = "macos")]
     application_menu: super::macos_menu::ApplicationMenu,
     integration: super::integration::Integration,
@@ -669,8 +674,9 @@ impl App {
             last_redraw_empty: false,
             primary_redraw_pending: false,
             primary_surface_dirty: false,
+            primary_text: text_sync::PrimaryText::default(),
             #[cfg(target_os = "macos")]
-            application_menu: super::macos_menu::ApplicationMenu::Owed,
+            application_menu: super::macos_menu::ApplicationMenu::new(event_proxy.clone()),
             integration,
             #[cfg(all(
                 feature = "desktop-menus",
@@ -1071,6 +1077,15 @@ impl App {
             )
         ))]
         let menu_bar_due = self.application_menu_installed();
+        #[cfg(all(
+            feature = "desktop-menus",
+            any(
+                target_os = "macos",
+                target_os = "windows",
+                all(target_os = "linux", not(target_arch = "wasm32"))
+            )
+        ))]
+        let mut reinstall_application_menu = false;
         if let (Some(app), Some(platform)) = (self.app.as_mut(), &self.platform) {
             let scale_factor = platform.scale_factor();
             self.integration
@@ -1083,14 +1098,31 @@ impl App {
                     all(target_os = "linux", not(target_arch = "wasm32"))
                 )
             ))]
-            self.native_menus
-                .serve(app, &self.event_proxy, menu_bar_due, self.window.as_deref());
+            {
+                reinstall_application_menu = self.native_menus.serve(
+                    app,
+                    &self.event_proxy,
+                    menu_bar_due,
+                    self.window.as_deref(),
+                );
+            }
         }
+        #[cfg(all(feature = "desktop-menus", target_os = "macos"))]
+        if reinstall_application_menu {
+            self.application_menu.reinstall();
+        }
+        #[cfg(all(feature = "desktop-menus", not(target_os = "macos")))]
+        let _: bool = reinstall_application_menu;
+        #[cfg(target_os = "macos")]
+        self.serve_macos_edit_menu();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.drain_pending_desktop_text_menu();
+        self.sync_desktop_ime();
     }
 
     #[cfg(all(feature = "desktop-menus", target_os = "macos"))]
     fn application_menu_installed(&self) -> bool {
-        self.application_menu == super::macos_menu::ApplicationMenu::Installed
+        self.application_menu.is_installed()
     }
 
     #[cfg(all(feature = "desktop-menus", not(target_os = "macos")))]
@@ -1703,9 +1735,7 @@ impl App {
             (surface_config.width, surface_config.height),
             viewport,
         );
-        if let Some(mut surface) = app.surface(RootId::Window(root_id)) {
-            DesktopTextInput::install(&mut surface, &window);
-        }
+        let ime = text_sync::install_native_ime(app, root_id, &window);
         self.sync_native_window_density(app, scale_factor);
         trace_step("surface");
 
@@ -1719,6 +1749,7 @@ impl App {
             surface_config,
             surface_caps,
             viewport,
+            ime,
         );
         self.present_first_native_frame(app, &mut native);
         Ok(native)
@@ -2624,38 +2655,6 @@ impl App {
         }
     }
 
-    fn deliver_native_surface_event(
-        &mut self,
-        app: &mut AppShell<WgpuRenderer>,
-        event_loop: &dyn ActiveEventLoop,
-        native: &NativeWindowSurface,
-        event: WindowEvent,
-    ) -> Option<WindowEvent> {
-        let Some(mut surface) = native_surface(app, native) else {
-            return Some(event);
-        };
-        if self.drag_and_drop.handle(
-            event_loop,
-            native.window.as_ref(),
-            native.platform.scale_factor(),
-            &event,
-            &mut surface,
-        ) {
-            return None;
-        }
-        match event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                dispatch_keyboard_input(&mut surface, self.current_modifiers, event);
-            }
-            WindowEvent::Ime(ime_event) => dispatch_ime_event(&mut surface, ime_event),
-            WindowEvent::PointerLeft { .. } if native.active_drag.is_none() => {
-                surface.cancel_gesture_unless_pressed();
-            }
-            event => return Some(event),
-        }
-        None
-    }
-
     fn sync_native_window_density(&self, app: &mut AppShell<WgpuRenderer>, scale_factor: f64) {
         if let Some(density) = native_window_density_update(self.primary_visible(), scale_factor) {
             app.set_density(density);
@@ -2908,20 +2907,6 @@ impl App {
                         finish_drag_after_insert = released.finish_drag;
                         sync_after_event |= released.sync_after_event;
                     }
-                }
-            }
-            WindowEvent::PointerButton { state, button, .. } => {
-                Self::refresh_native_cursor_from_platform_pointer(
-                    &self.native_window_platform_probe,
-                    app,
-                    native,
-                );
-                if let Some(mut surface) = native_surface(app, native) {
-                    dispatch_other_mouse_button(
-                        &mut surface,
-                        (&button, state),
-                        native.last_cursor_position,
-                    );
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -4014,82 +3999,6 @@ fn native_window_density_update(primary_visible: bool, scale_factor: f64) -> Opt
         .then_some(scale_factor as f32)
 }
 
-fn dispatch_mouse_wheel(
-    surface: &mut SurfaceMut<'_, WgpuRenderer>,
-    platform: &DesktopWinitPlatform,
-    current_modifiers: winit::keyboard::ModifiersState,
-    cursor_position: Option<(f32, f32)>,
-    delta: winit::event::MouseScrollDelta,
-) -> bool {
-    platform.scroll_delta(delta).is_some_and(|logical_delta| {
-        let wheel = crate::winit_wheel::wheel_scroll_from_winit(
-            logical_delta,
-            current_modifiers,
-            wheel_uptime_millis(),
-        );
-        match cursor_position {
-            Some((x, y)) => surface.wheel_scrolled_at(x, y, wheel),
-            None => surface.wheel_scrolled(wheel),
-        }
-    })
-}
-
-fn wheel_uptime_millis() -> u64 {
-    use std::sync::OnceLock;
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
-
-/// Sends a press or release of a mouse button other than the left one to
-/// `surface`; a middle press also pastes the primary selection, as Linux
-/// desktops do. Any other button of a pen or a touch does nothing.
-fn dispatch_other_mouse_button(
-    surface: &mut SurfaceMut<'_, WgpuRenderer>,
-    (button, state): (&ButtonSource, ElementState),
-    cursor_position: Option<(f32, f32)>,
-) {
-    let Some(button) = other_mouse_button(button) else {
-        return;
-    };
-    match state {
-        ElementState::Pressed => {
-            if button == cranpose_ui::PointerButton::Middle {
-                dispatch_middle_click_paste(surface, cursor_position);
-            }
-            surface.mouse_button_pressed(button);
-        }
-        ElementState::Released => {
-            surface.mouse_button_released(button);
-        }
-    }
-}
-
-fn dispatch_middle_click_paste(
-    surface: &mut SurfaceMut<'_, WgpuRenderer>,
-    cursor_position: Option<(f32, f32)>,
-) {
-    if let Some((x, y)) = cursor_position {
-        surface.set_cursor(x, y);
-    }
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(target_os = "android"),
-        not(target_os = "ios")
-    ))]
-    if let Some(text) = surface.shell().get_primary_selection() {
-        surface.on_paste(&text);
-    }
-}
-
-fn cancel_app_input(app: &mut AppShell<WgpuRenderer>) {
-    cancel_surface_input(&mut app.primary());
-}
-
-fn cancel_surface_input(surface: &mut SurfaceMut<'_, WgpuRenderer>) {
-    surface.cancel_gesture();
-    surface.on_ime_preedit("", None);
-}
-
 fn notify_native_window_moved(events: &NativeWindowEvents, x: f32, y: f32) {
     if let Some(on_moved) = &events.on_moved {
         on_moved(x, y);
@@ -4176,7 +4085,7 @@ fn monitor_refresh_interval(window: &Arc<dyn Window>) -> Duration {
         })
 }
 
-use super::text_input::{DesktopTextInput, dispatch_ime_event};
+use super::text_input::DesktopImeTracker;
 
 impl Drop for App {
     fn drop(&mut self) {
@@ -4340,7 +4249,7 @@ impl ApplicationHandler for App {
         let tools = &self.settings.developer_tools;
         app.set_dev_options(tools.overlay_options(self.frame_pacing_mode()));
 
-        DesktopTextInput::install(&mut app.primary(), &window);
+        self.install_primary_text_input(&mut app, &window);
 
         self.install_primary_frame_waker(&mut app, &window);
 
@@ -4440,6 +4349,24 @@ impl ApplicationHandler for App {
         if dnd.handle(event_loop, &**window, scale, &event, &mut app.primary()) {
             return;
         }
+        let Some(event) = text_sync::deliver_primary_surface_event(
+            app,
+            &mut text_sync::PrimarySurfaceEventContext {
+                window,
+                platform,
+                probe: &self.native_window_platform_probe,
+                current_modifiers: self.current_modifiers,
+                last_cursor_position: &mut self.last_cursor_position,
+                last_frame_start_time: &mut self.last_frame_start_time,
+                redraw_pending: &mut self.primary_redraw_pending,
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                text_menu: self.primary_text.menu.as_ref(),
+                ime: self.primary_text.ime.as_deref(),
+            },
+            event,
+        ) else {
+            return;
+        };
         match event {
             WindowEvent::CloseRequested => self.begin_exit(event_loop),
             WindowEvent::SurfaceResized(s) => primary.apply_resize(
@@ -4585,29 +4512,7 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::PointerButton { state, button, .. } => {
-                Self::refresh_primary_cursor_from_platform_pointer(
-                    &self.native_window_platform_probe,
-                    window,
-                    platform,
-                    app,
-                    &mut self.last_cursor_position,
-                );
-                dispatch_other_mouse_button(
-                    &mut app.primary(),
-                    (&button, state),
-                    self.last_cursor_position,
-                );
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                dispatch_keyboard_input(&mut app.primary(), self.current_modifiers, event);
-            }
-            WindowEvent::Focused(focused) => {
-                on_primary_focus(app, focused);
-            }
-            WindowEvent::Ime(ime_event) => {
-                dispatch_ime_event(&mut app.primary(), ime_event);
-            }
+            WindowEvent::Focused(focused) => on_primary_focus(app, focused),
             WindowEvent::PointerLeft { .. } => {
                 app.cancel_gesture_unless_pressed();
             }
@@ -4623,6 +4528,10 @@ impl ApplicationHandler for App {
                 let primary_surface_dirty_before_update = self.primary_surface_dirty;
                 app.set_density(platform.scale_factor() as f32);
                 let update_result = update_primary_app(app, &registry, primary_update_mode);
+                text_sync::note_primary_layout_update(
+                    self.primary_text.ime.as_deref(),
+                    update_result,
+                );
                 let content = wrapped_content(&self.settings, app);
                 wrap_primary_window_for_frame(
                     app,
