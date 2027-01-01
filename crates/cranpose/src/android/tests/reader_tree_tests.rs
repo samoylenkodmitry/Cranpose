@@ -28,6 +28,11 @@ thread_local! {
     static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
 }
 
+// A build without a font gives a text no size, and no reader hears of it.
+fn line() -> Modifier {
+    Modifier::empty().width(200.0).height(12.0)
+}
+
 #[composable]
 fn PageContent() {
     let page = remember(|| Page {
@@ -39,15 +44,11 @@ fn PageContent() {
     PAGE.set(Some(page.clone()));
     Column(Modifier::empty(), ColumnSpec::default(), move || {
         for row in 0..20 {
-            Text(
-                format!("Row {row}"),
-                Modifier::empty(),
-                TextStyle::default(),
-            );
+            Text(format!("Row {row}"), line(), TextStyle::default());
         }
         Text(
             format!("Count {}", page.count.get()),
-            Modifier::empty().live_region(LiveRegionMode::Polite),
+            line().live_region(LiveRegionMode::Polite),
             TextStyle::default(),
         );
         BasicTextField(
