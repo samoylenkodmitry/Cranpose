@@ -105,6 +105,18 @@ fn a_caret_where_a_line_wraps_ends_the_upper_line() {
 }
 
 #[test]
+fn a_right_to_left_line_runs_from_its_right_end() {
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let geometry = laid_out(&mut tall_field(text));
+    let (start, end) = (geometry.caret_rect(0), geometry.caret_rect(text.len()));
+    assert!(start.x > end.x, "{start:?} and {end:?}");
+    assert_eq!(hit(&geometry, 4), Some(4));
+    let first_letter = geometry.range_rect(TextRange::new(0, 2));
+    assert_eq!(first_letter.x, geometry.caret_rect(2).x);
+    assert!((first_letter.x + first_letter.width - start.x).abs() < 0.01);
+}
+
+#[test]
 fn offsets_count_the_text_and_not_what_the_field_shows() {
     let mut field = FocusedField::new(
         "123456",
