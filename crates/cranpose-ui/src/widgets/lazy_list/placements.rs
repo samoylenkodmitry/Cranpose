@@ -160,12 +160,7 @@ pub(super) fn apply_overscroll_bounce(
     config: &cranpose_foundation::lazy::LazyListMeasureConfig,
     overscroll_offset: f32,
 ) {
-    let reverse_scrolling = if axis.is_vertical() {
-        config.reverse_layout
-    } else {
-        config.reverse_layout ^ config.is_rtl
-    };
-    let bounce = if reverse_scrolling {
+    let bounce = if config.reverse_scrolling() {
         -overscroll_offset
     } else {
         overscroll_offset
