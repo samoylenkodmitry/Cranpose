@@ -111,6 +111,7 @@ desktop-shell = [
     "dep:dispatch2",
     "dep:windows-sys",
     "dep:windows",
+    "dep:windows-registry",
     "dep:accesskit_atspi_common",
     "dep:atspi-common",
     "cranpose-platform-desktop-winit",
@@ -630,6 +631,10 @@ windows-sys = { version = "0.101", optional = true, features = [
 windows = { version = "0.62", optional = true, features = [
     "Networking_Connectivity",
     "Foundation",
+    "Foundation_Collections",
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Storage",
     "System_Power",
     # The playing item in the system media controls (`media_controls`).
     "Media",
@@ -654,6 +659,7 @@ wgpu = { workspace = true, optional = true, features = [
     "std",
     "dx12",
 ] }
+windows-registry = { version = "0.6", optional = true }
 
 # Apple targets share the Darwin kernel and Mach task info bindings.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))'.dependencies]
