@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -137,16 +137,11 @@ impl WaitIdleError {
 ///     2)  `handle_mapping` drains that prefix in order and collects the
 ///         callbacks for the buffers it maps.
 ///
-/// Only calling [`Buffer::map_async`] clones a new `Arc` for the
-/// buffer. This new `Arc` is only dropped by `handle_mapping`.
+/// The tracker holds a reference to each buffer until `handle_mapping`.
 pub(crate) struct LifetimeTracker {
-    /// Resources used by queue submissions still in flight. One entry per
-    /// submission, with older submissions appearing before younger.
-    ///
-    /// Entries are added by `track_submission` and drained by
-    /// `LifetimeTracker::triage_submissions`. Lots of methods contribute data
-    /// to particular entries.
-    active: Vec<ActiveSubmission>,
+    // Submissions finish in order. Removing the oldest must leave the
+    // resources of the newer submissions in place.
+    active: VecDeque<ActiveSubmission>,
 
     // Ready requests come first. Each active submission owns the next
     // map_count entries in submission order. Completing a submission only
@@ -168,7 +163,7 @@ pub(crate) struct LifetimeTracker {
 impl LifetimeTracker {
     pub fn new() -> Self {
         Self {
-            active: Vec::new(),
+            active: VecDeque::new(),
             mappings: Vec::new(),
             ready_count: 0,
             ready_to_compact: Vec::new(),
@@ -183,7 +178,7 @@ impl LifetimeTracker {
 
     /// Start tracking resources associated with a new queue submission.
     pub fn track_submission(&mut self, index: SubmissionIndex, encoders: EncodersInFlight) {
-        self.active.push(ActiveSubmission {
+        self.active.push_back(ActiveSubmission {
             index,
             map_count: 0,
             compact_read_back: Vec::new(),
@@ -300,11 +295,11 @@ impl LifetimeTracker {
     ) -> SmallVec<[SubmittedWorkDoneClosure; 1]> {
         profiling::scope!("triage_submissions");
 
-        debug_assert!(self.active.is_sorted_by_key(|a| a.index));
-        let done_count = self.active.partition_point(|a| a.index <= last_done);
+        debug_assert!(self.active.iter().is_sorted_by_key(|a| a.index));
 
         let mut work_done_closures: SmallVec<_> = self.work_done_closures.drain(..).collect();
-        for a in self.active.drain(..done_count) {
+        while self.active.front().is_some_and(|a| a.index <= last_done) {
+            let a = self.active.pop_front().expect("the front submission is complete");
             self.ready_count += a.map_count;
             self.ready_to_compact.extend(a.compact_read_back);
             {
@@ -342,7 +337,7 @@ impl LifetimeTracker {
         &mut self,
         closure: SubmittedWorkDoneClosure,
     ) -> Option<SubmissionIndex> {
-        match self.active.last_mut() {
+        match self.active.back_mut() {
             Some(active) => {
                 active.work_done_closures.push(closure);
                 Some(active.index)

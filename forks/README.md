@@ -47,8 +47,9 @@ request owns one reference until completion. Only a failed request
 sets the error flag. Core defers application callbacks until it releases
 the queue locks. WebGPU and custom backends use their usual callbacks.
 
-The queue in `cranpose-wgpu-core` keeps pending buffer maps in submission
-order. Ready requests occupy the front of the queue. Each submission
+The queue in `cranpose-wgpu-core` removes completed submissions from
+the front of a deque. The newer submissions stay in place. A separate
+list holds pending buffer maps in submission order. Each submission
 holds a count. Completion advances the boundary by that count. A read
 of an idle buffer joins the ready requests even during a submission.
 
