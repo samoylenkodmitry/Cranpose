@@ -7,15 +7,11 @@ use cranpose_ui_graphics::{ColorFilter, GraphicsLayer, Point, Rect};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SnapAnchor {
     pub origin: Point,
-    pub device_pixel_step: f32,
 }
 
 impl SnapAnchor {
     pub(crate) fn rigid(origin: Point) -> Self {
-        Self {
-            origin,
-            device_pixel_step: 1.0,
-        }
+        Self { origin }
     }
 }
 
@@ -58,15 +54,6 @@ const PLACEMENT_FLAG_HAS_ROUNDING: u8 = 1 << 2;
 struct PlacementEffects {
     color_filter: Option<Arc<ColorFilter>>,
     alpha: f32,
-    snap_step: f32,
-}
-
-impl PlacementEffects {
-    fn is_default(&self) -> bool {
-        self.color_filter.is_none()
-            && self.alpha.to_bits() == 1.0f32.to_bits()
-            && self.snap_step.to_bits() == 1.0f32.to_bits()
-    }
 }
 
 // Where a recording's record space lands in the scene: the logical
@@ -91,39 +78,14 @@ impl Placement {
     fn canonical_effects(
         color_filter: Option<Arc<ColorFilter>>,
         alpha: f32,
-        snap_step: f32,
     ) -> Option<Box<PlacementEffects>> {
-        if color_filter.is_none()
-            && alpha.to_bits() == 1.0f32.to_bits()
-            && snap_step.to_bits() == 1.0f32.to_bits()
-        {
+        if color_filter.is_none() && alpha.to_bits() == 1.0f32.to_bits() {
             None
         } else {
             Some(Box::new(PlacementEffects {
                 color_filter,
                 alpha,
-                snap_step,
             }))
-        }
-    }
-
-    fn effects_mut(&mut self) -> &mut PlacementEffects {
-        self.effects.get_or_insert_with(|| {
-            Box::new(PlacementEffects {
-                color_filter: None,
-                alpha: 1.0,
-                snap_step: 1.0,
-            })
-        })
-    }
-
-    fn prune_default_effects(&mut self) {
-        if self
-            .effects
-            .as_deref()
-            .is_some_and(PlacementEffects::is_default)
-        {
-            self.effects = None;
         }
     }
 
@@ -139,10 +101,8 @@ impl Placement {
 
     #[inline]
     pub(crate) fn snap_anchor(&self) -> Option<SnapAnchor> {
-        self.has_snap_anchor().then(|| SnapAnchor {
-            origin: self.snap_origin,
-            device_pixel_step: self.effects.as_deref().map_or(1.0, |e| e.snap_step),
-        })
+        self.has_snap_anchor()
+            .then_some(SnapAnchor::rigid(self.snap_origin))
     }
 
     pub(crate) fn set_snap_anchor(&mut self, anchor: Option<SnapAnchor>) {
@@ -150,20 +110,10 @@ impl Placement {
             Some(anchor) => {
                 self.flags |= PLACEMENT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = anchor.origin;
-                if anchor.device_pixel_step.to_bits() != 1.0f32.to_bits() {
-                    self.effects_mut().snap_step = anchor.device_pixel_step;
-                } else if let Some(effects) = self.effects.as_deref_mut() {
-                    effects.snap_step = 1.0;
-                    self.prune_default_effects();
-                }
             }
             None => {
                 self.flags &= !PLACEMENT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = Point::default();
-                if let Some(effects) = self.effects.as_deref_mut() {
-                    effects.snap_step = 1.0;
-                    self.prune_default_effects();
-                }
             }
         }
     }
@@ -183,12 +133,8 @@ impl Placement {
 
     #[cfg(test)]
     pub(crate) fn set_alpha(&mut self, alpha: f32) {
-        if alpha.to_bits() != 1.0f32.to_bits() {
-            self.effects_mut().alpha = alpha;
-        } else if let Some(effects) = self.effects.as_deref_mut() {
-            effects.alpha = 1.0;
-            self.prune_default_effects();
-        }
+        let filter = self.effects.take().and_then(|effects| effects.color_filter);
+        self.effects = Self::canonical_effects(filter, alpha);
     }
 
     #[inline]
@@ -281,19 +227,19 @@ impl Placement {
             }
             None => Rect::default(),
         };
-        let (snap_origin, snap_step) = match snap_anchor {
+        let snap_origin = match snap_anchor {
             Some(anchor) => {
                 flags |= PLACEMENT_FLAG_HAS_SNAP_ANCHOR;
-                (anchor.origin, anchor.device_pixel_step)
+                anchor.origin
             }
-            None => (Point::default(), 1.0),
+            None => Point::default(),
         };
         Self {
             offset,
             clip_rect,
             rounding_rect: Rect::default(),
             snap_origin,
-            effects: Self::canonical_effects(color_filter, alpha, snap_step),
+            effects: Self::canonical_effects(color_filter, alpha),
             rounding_radius: 0.0,
             flags,
         }
@@ -327,12 +273,7 @@ impl Placement {
 
     #[cfg(test)]
     pub(crate) fn with_color_filter(mut self, filter: Option<Arc<ColorFilter>>) -> Self {
-        if filter.is_some() {
-            self.effects_mut().color_filter = filter;
-        } else if let Some(effects) = self.effects.as_deref_mut() {
-            effects.color_filter = None;
-            self.prune_default_effects();
-        }
+        self.effects = Self::canonical_effects(filter, self.alpha());
         self
     }
 

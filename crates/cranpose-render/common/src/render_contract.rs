@@ -15,6 +15,7 @@ use crate::{
     scene_store::{Item, SceneStore},
 };
 
+mod decoration_brush;
 mod draw_groups;
 mod draw_text_brush;
 mod far_path;
@@ -102,10 +103,12 @@ pub enum SharedRenderCase {
     PaintedDrawGroups,
     /// `DrawScope` text filled with a gradient brush across its extent.
     GradientDrawText,
+    /// Lines under and through a text whose brush is a gradient.
+    GradientTextDecorations,
 }
 
 /// Every `SharedRenderCase`, for running the whole contract.
-pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 14] = [
+pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 15] = [
     SharedRenderCase::RoundedRect,
     SharedRenderCase::PrimitiveClip,
     SharedRenderCase::TranslatedSubtree,
@@ -120,6 +123,7 @@ pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 14] = [
     SharedRenderCase::DrawScopeGroups,
     SharedRenderCase::PaintedDrawGroups,
     SharedRenderCase::GradientDrawText,
+    SharedRenderCase::GradientTextDecorations,
 ];
 
 impl SharedRenderCase {
@@ -140,6 +144,7 @@ impl SharedRenderCase {
             Self::DrawScopeGroups => "draw_scope_groups",
             Self::PaintedDrawGroups => "painted_draw_groups",
             Self::GradientDrawText => "gradient_draw_text",
+            Self::GradientTextDecorations => "gradient_text_decorations",
         }
     }
 
@@ -181,6 +186,9 @@ impl SharedRenderCase {
             Self::DrawScopeGroups => vec![draw_groups::draw_groups_fixture()],
             Self::PaintedDrawGroups => vec![draw_groups::painted_groups_fixture()],
             Self::GradientDrawText => vec![draw_text_brush::gradient_text_fixture()],
+            Self::GradientTextDecorations => {
+                vec![decoration_brush::gradient_decorations_fixture()]
+            }
         }
     }
 
@@ -262,6 +270,16 @@ impl SharedRenderCase {
                     panic!("gradient_draw_text expects exactly one rendered frame");
                 };
                 draw_text_brush::assert_gradient_text_frame(
+                    &frame.pixels,
+                    frame.width,
+                    frame.height,
+                );
+            }
+            Self::GradientTextDecorations => {
+                let [frame] = frames else {
+                    panic!("gradient_text_decorations expects exactly one rendered frame");
+                };
+                decoration_brush::assert_gradient_decorations_frame(
                     &frame.pixels,
                     frame.width,
                     frame.height,
