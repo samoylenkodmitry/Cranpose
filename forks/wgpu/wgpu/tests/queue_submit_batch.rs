@@ -121,34 +121,28 @@ fn canceled_read_reports_an_error_and_allows_the_next_read() {
 }
 
 #[test]
-fn shared_maps_report_success_and_cancellation_once_each() {
-    struct Observer(std::sync::mpsc::Sender<Result<(), ()>>);
-
-    impl wgpu::BufferMapObserver for Observer {
-        fn mapped(&self) {
-            self.0.send(Ok(())).unwrap();
-        }
-
-        fn failed(&self) {
-            self.0.send(Err(())).unwrap();
-        }
-    }
-
+fn a_canceled_batch_waits_for_its_other_reads_and_can_be_reused() {
     let (device, _queue, lost) = noop_device();
     let first = patterned(&device);
     let second = patterned(&device);
-    let (sender, results) = std::sync::mpsc::channel();
-    let observer = Arc::new(Observer(sender));
+    let mut batch = wgpu::BufferMapBatch::default();
     for target in [&first, &second] {
-        target.slice(..).map_async_shared(wgpu::MapMode::Read, observer.clone());
+        target.slice(..).map_async_batched(wgpu::MapMode::Read, batch.clone());
     }
     first.unmap();
-    second.slice(..).map_async_shared(wgpu::MapMode::Read, observer);
+    assert!(batch.take_result().is_none());
+    let mut duplicate = wgpu::BufferMapBatch::default();
+    second.slice(..).map_async_batched(wgpu::MapMode::Read, duplicate.clone());
+    assert!(duplicate.take_result().unwrap().is_err());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    assert_eq!(results.try_iter().collect::<Vec<_>>(), [Err(()), Err(()), Ok(())]);
+    assert!(batch.take_result().unwrap().is_err());
     assert_eq!(&*second.slice(..).get_mapped_range().unwrap(), &[PATTERN; SIZE as usize]);
     second.unmap();
-    assert_eq!(contents(&device, &first), [PATTERN; SIZE as usize]);
+    first.slice(..).map_async_batched(wgpu::MapMode::Read, batch.clone());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    batch.take_result().unwrap().unwrap();
+    assert_eq!(&*first.slice(..).get_mapped_range().unwrap(), &[PATTERN; SIZE as usize]);
+    first.unmap();
     assert!(!lost.load(Ordering::SeqCst));
 }
 

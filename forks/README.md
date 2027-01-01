@@ -42,9 +42,10 @@ frame needed a single chunk. The callbacks hold the lock only for a push.
 The belt takes the batch before it calls the device.
 
 Core buffers put a one-shot mapping callback and its status conversion
-in one box. The renderer shares one observer across the upload buffers
-of a frame. Core keeps its reference until each request completes.
-WebGPU and custom backends pass the observer through their callbacks.
+in one box. The renderer polls the upload buffers as a batch. Every
+request owns one reference until completion. Only a failed request
+sets the error flag. Core defers application callbacks until it releases
+the queue locks. WebGPU and custom backends use their usual callbacks.
 
 The queue in `cranpose-wgpu-core` keeps pending buffer maps in submission
 order. Ready requests occupy the front of the queue. Each submission

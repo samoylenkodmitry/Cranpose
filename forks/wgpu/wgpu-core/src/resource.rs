@@ -12,6 +12,7 @@ use core::{
     num::NonZeroU64,
     ops::Range,
     ptr::NonNull,
+    sync::atomic::AtomicBool,
 };
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -27,7 +28,7 @@ use crate::{
     api_log,
     binding_model::{BindGroup, BindingError},
     device::{
-        queue, resource::DeferredDestroy, BufferMapObserver, BufferMapPendingClosure, Device,
+        queue, resource::DeferredDestroy, BufferMapPendingClosure, Device,
         DeviceError, MapCallback,
         DeviceMismatch, MissingDownlevelFlags, MissingFeatures,
     },
@@ -603,13 +604,13 @@ impl Drop for Buffer {
                 false
             }
             BufferMapState::Waiting(buffer_pending_mapping) => {
-                if buffer_pending_mapping.callback.is_some() {
+                if let Some(callback) = buffer_pending_mapping.callback {
                     let result = Err(BufferAccessError::DestroyedResource(
                         DestroyedResourceError(self.error_ident()),
                     ));
-                    self.device
-                        .deferred_buffer_map_pending_closures
-                        .push((buffer_pending_mapping.callback, result));
+                    if let Some(pending) = callback.complete(result) {
+                        self.device.deferred_buffer_map_pending_closures.push(pending);
+                    }
                 }
                 false
             }
@@ -827,15 +828,15 @@ impl Buffer {
         self.schedule_map(mode, offset, size, callback.map(MapCallback::Once))
     }
 
-    /// Schedule a map with an observer shared by several requests.
-    pub fn map_async_shared(
+    /// Schedule a map that retains the batch flag until completion and sets it on error.
+    pub fn map_async_batched(
         self: &Arc<Self>,
         mode: MapMode,
         offset: wgt::BufferAddress,
         size: wgt::BufferAddress,
-        observer: Arc<dyn BufferMapObserver>,
+        failed: Arc<AtomicBool>,
     ) -> Option<SubmissionIndex> {
-        self.schedule_map(mode, offset, Some(size), Some(MapCallback::Shared(observer)))
+        self.schedule_map(mode, offset, Some(size), Some(MapCallback::Batch(failed)))
     }
 
     // Both callback kinds use the same validation and queue path.
@@ -861,35 +862,17 @@ impl Buffer {
             .map_err(|(callback, err)| {
                 self.device
                     .handle_error(err.clone(), Some(&self.label), "Buffer::map_async");
-                if let Some(callback) = callback {
-                    callback.fire(Err(err));
+                if let Some((Some(callback), status)) = callback.and_then(|cb| cb.complete(Err(err))) {
+                    callback(status);
                 }
             })
             .ok()
     }
 
-    /// Try to schedule buffer mapping.
-    ///
-    /// The outcome of this function is one of the following:
-    /// - If there is a queue, and nothing pending in the queue that uses the
-    ///   buffer in question, the buffer is added to `Queue::ready_to_map`, and
-    ///   will be mapped the next time `Device::maintain` is called. The
-    ///   queue assumes responsibility for calling the callback, and this
-    ///   function returns `Ok(0)`, but the buffer has not yet been mapped.
-    /// - If there is a queue, and something is pending in the queue that uses
-    ///   the buffer in question, the buffer is scheduled for mapping after that
-    ///   submission completes. The queue assumes responsibility for calling the
-    ///   callback, and this function returns `Ok(index)` with the index of the
-    ///   submission that must complete. The buffer has not yet been mapped.
-    /// - If there is no queue, the buffer is mapped and the callback is called
-    ///   immediately. The return value is `Ok(0)`.
-    /// - Regardless of the queue state, if there is an error that terminates
-    ///   the buffer mapping attempt, this function returns the callback along
-    ///   with the error, and the caller is responsible for calling the
-    ///   callback.
-    ///
-    /// A return value of `Ok(0)` means that mapping does not need to wait on the queue, but
-    /// it does not mean that the buffer has already been mapped.
+    // The queue owns each accepted request. It maps an idle buffer on the next
+    // poll. A busy buffer waits for its last submission. Both an idle buffer
+    // and an immediate map without a queue return zero. Only the latter calls
+    // the callback here. The caller handles errors returned with the callback.
     fn try_map_async<M>(
         self: &Arc<Self>,
         mode: M,
@@ -1038,10 +1021,9 @@ impl Buffer {
             Ok(index)
         } else {
             // We don't have a queue, so go ahead and map the buffer.
-            // We can safely unwrap below since we just set the `map_state` to `BufferMapState::Waiting`.
-            let (callback, status) = self.map(&device.snatchable_lock.read()).unwrap();
-            if let Some(callback) = callback {
-                callback.fire(status);
+            let pending = self.map(&device.snatchable_lock.read());
+            if let Some((Some(callback), status)) = pending {
+                callback(status);
             }
             Ok(0)
         }
@@ -1145,8 +1127,7 @@ impl Buffer {
             BufferMapState::Idle | BufferMapState::Waiting(_) => Err(BufferAccessError::NotMapped),
         }
     }
-    /// This function returns [`None`] only if [`Self::map_state`] is not [`BufferMapState::Waiting`].
-    /// Other errors are returned within `BufferMapPendingClosure`.
+    // Only a user callback needs deferred delivery.
     #[must_use]
     pub(crate) fn map(&self, snatch_guard: &SnatchGuard) -> Option<BufferMapPendingClosure> {
         // Hold the lock on `map_state` until we have updated it with the
@@ -1203,7 +1184,8 @@ impl Buffer {
             };
             Ok(pending_mapping.mode)
         };
-        Some((pending_mapping.callback, status))
+        drop(map_state);
+        pending_mapping.callback?.complete(status)
     }
 
     // Note: This must not be called while holding a lock.
@@ -1211,7 +1193,7 @@ impl Buffer {
         profiling::scope!("unmap", "Buffer");
         api_log!("Buffer::unmap {:?}", Arc::as_ptr(self));
         if let Some((Some(callback), status)) = self.unmap_inner() {
-            callback.fire(status);
+            callback(status);
         }
     }
 
@@ -1309,7 +1291,7 @@ impl Buffer {
             }
             BufferMapState::Idle => None,
             BufferMapState::Waiting(pending) => {
-                Some((pending.callback, Err(BufferAccessError::MapAborted)))
+                pending.callback?.complete(Err(BufferAccessError::MapAborted))
             }
             BufferMapState::Active {
                 mapping,

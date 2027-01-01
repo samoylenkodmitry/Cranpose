@@ -9,23 +9,28 @@ use core::{
     hash::{Hash, Hasher},
     num::NonZero,
     ops::{Bound, Range, RangeBounds},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use hashbrown::HashSet;
 
 use crate::util::Mutex;
 use crate::*;
 
-#[cfg(wgpu_core)]
-pub use wgc::device::BufferMapObserver;
+/// A group of buffer mappings that the caller polls together.
+///
+/// Keep one handle and pass a clone to each [`BufferSlice::map_async_batched`].
+/// Each outstanding clone keeps the batch pending.
+#[derive(Clone, Debug, Default)]
+pub struct BufferMapBatch(Arc<AtomicBool>);
 
-/// Receives the results of one or more buffer map requests.
-#[cfg(not(wgpu_core))]
-pub trait BufferMapObserver: Send + Sync {
-    /// The buffer now permits mapped access.
-    fn mapped(&self);
-
-    /// The request failed or the application canceled it.
-    fn failed(&self);
+impl BufferMapBatch {
+    /// Returns `None` until all requests have finished. Takes the combined result
+    /// and resets the batch for reuse. A canceled request fails the batch.
+    pub fn take_result(&mut self) -> Option<Result<(), BufferAsyncError>> {
+        // Exclusive access synchronizes with the last request's release.
+        let failed = Arc::get_mut(&mut self.0)?.get_mut();
+        Some(if core::mem::take(failed) { Err(BufferAsyncError) } else { Ok(()) })
+    }
 }
 
 /// Handle to a GPU-accessible buffer.
@@ -661,24 +666,25 @@ impl<'a> BufferSlice<'a> {
         self.buffer.inner.map_async(mode, range, Box::new(callback));
     }
 
-    /// Requests the same mapping as [`Self::map_async`] with a shared observer.
-    /// Each request delivers one result, including a canceled request.
-    pub fn map_async_shared(&self, mode: MapMode, observer: Arc<dyn BufferMapObserver>) {
+    /// Requests the same mapping as [`Self::map_async`] and reports the
+    /// result through [`BufferMapBatch::take_result`].
+    pub fn map_async_batched(&self, mode: MapMode, batch: BufferMapBatch) {
         let Some(range) = self.begin_mapping(mode) else {
-            observer.failed();
+            batch.0.store(true, Ordering::Release);
             return;
         };
         #[cfg(wgpu_core)]
         if let Some(core) = self.buffer.inner.as_core_opt() {
-            core.wgpu_buffer.map_async_shared(mode, range.start, self.size, observer);
+            core.wgpu_buffer.map_async_batched(mode, range.start, self.size, batch.0);
             return;
         }
         self.buffer.inner.map_async(
             mode,
             range,
-            Box::new(move |result| match result {
-                Ok(()) => observer.mapped(),
-                Err(_) => observer.failed(),
+            Box::new(move |result| {
+                if result.is_err() {
+                    batch.0.store(true, Ordering::Release);
+                }
             }),
         );
     }

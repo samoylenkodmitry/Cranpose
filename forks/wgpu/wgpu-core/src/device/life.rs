@@ -370,12 +370,14 @@ impl LifetimeTracker {
             return Vec::new();
         }
         let ready = core::mem::take(&mut self.ready_count);
-        let mut pending_callbacks = Vec::with_capacity(ready);
+        let mut pending_callbacks = Vec::new();
 
         for buffer in self.mappings.drain(..ready) {
-            match buffer.map(snatch_guard) {
-                Some(cb) => pending_callbacks.push(cb),
-                None => continue,
+            if let Some(callback) = buffer.map(snatch_guard) {
+                if pending_callbacks.is_empty() {
+                    pending_callbacks.reserve_exact(ready);
+                }
+                pending_callbacks.push(callback);
             }
         }
         pending_callbacks

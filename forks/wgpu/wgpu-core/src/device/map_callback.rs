@@ -1,30 +1,26 @@
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use super::BufferMapPendingClosure;
 use crate::resource::{BufferAccessResult, BufferMapCallback};
-
-/// Receives the results of one or more buffer map requests.
-pub trait BufferMapObserver: Send + Sync {
-    /// The buffer now permits mapped access.
-    fn mapped(&self);
-
-    /// The request failed or the application canceled it.
-    fn failed(&self);
-}
 
 pub(crate) enum MapCallback {
     Once(BufferMapCallback),
-    Shared(Arc<dyn BufferMapObserver>),
+    Batch(Arc<AtomicBool>),
 }
 
 impl MapCallback {
-    #[inline(never)]
-    pub(crate) fn fire(self, status: BufferAccessResult) {
+    // A batch has no application code. Its last reference publishes the
+    // result. Only a user callback must wait for the queue to release locks.
+    pub(crate) fn complete(self, status: BufferAccessResult) -> Option<BufferMapPendingClosure> {
         match self {
-            Self::Once(callback) => callback(status),
-            Self::Shared(observer) => match status {
-                Ok(_) => observer.mapped(),
-                Err(_) => observer.failed(),
-            },
+            Self::Once(callback) => Some((Some(callback), status)),
+            Self::Batch(failed) => {
+                if status.is_err() {
+                    failed.store(true, Ordering::Release);
+                }
+                None
+            }
         }
     }
 }
