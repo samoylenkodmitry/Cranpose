@@ -16,7 +16,8 @@ name: Rust
 # main all eleven run. A pull request that is no draft runs the six that found
 # faults before a merge:
 #   - `clippy (linux)`: Linux clippy of the workspace and the robots
-#   - `docs (linux)`: the documentation of the published crates with every feature
+#   - `docs (linux)`: the documentation of the published crates with every feature,
+#     and on a pull request the source budgets, which take ten seconds
 #   - `dylint (linux)`: the type-aware lints of lints/
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
 #   - `clippy (Mac, iOS, Android, Windows)`: the code that Linux clippy does not see
@@ -300,6 +301,12 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         # A broken intra-doc link fails here even on a docs-only pull request.
         run: just doc
+
+      - name: Check the source budgets of the merge
+        # `lint + gates` checks them on main. Two pull requests can each fit a
+        # budget that their merge exceeds.
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'pull_request' }}
+        run: just source-budgets
 
       - name: Keep the target for the next run
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}

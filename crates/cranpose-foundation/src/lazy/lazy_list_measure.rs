@@ -86,6 +86,15 @@ impl Default for LazyListMeasureConfig {
     }
 }
 
+impl LazyListMeasureConfig {
+    /// Whether the items run from the bottom or the right edge of the
+    /// viewport: those of a reversed layout, and those of a row in a
+    /// right-to-left one.
+    pub fn reverse_scrolling(&self) -> bool {
+        self.reverse_layout ^ (self.is_rtl && !self.axis.is_vertical())
+    }
+}
+
 /// What a lazy list measure pass does with an item beyond its viewport.
 pub enum BeyondItem {
     /// The item stays composed without being placed.
@@ -288,6 +297,7 @@ pub struct MeasuredLazyList {
     padding: (f32, f32),
     spacing: f32,
     reverse_layout: bool,
+    reverse_scrolling: bool,
     // The telemetry line of the pass, without its cycle number.
     telemetry: Option<String>,
 }
@@ -339,6 +349,7 @@ impl MeasuredLazyList {
             main_axis_item_spacing: self.spacing,
             snap_anchor_offset: 0.0,
             reverse_layout: self.reverse_layout,
+            reverse_scrolling: self.reverse_scrolling,
         });
 
         state.update_scroll_bounds();
@@ -571,6 +582,7 @@ impl FinalPosition {
             padding: (config.before_content_padding, config.after_content_padding),
             spacing: config.spacing,
             reverse_layout: config.reverse_layout,
+            reverse_scrolling: config.reverse_scrolling(),
             telemetry,
         }
     }
@@ -655,6 +667,7 @@ pub(super) fn publish_without_items(
         main_axis_item_spacing: config.spacing,
         snap_anchor_offset: 0.0,
         reverse_layout: config.reverse_layout,
+        reverse_scrolling: config.reverse_scrolling(),
     });
     state.update_scroll_bounds();
     LazyListMeasureResult::default()
@@ -724,6 +737,7 @@ where
         main_axis_item_spacing: config.spacing,
         snap_anchor_offset: 0.0,
         reverse_layout: config.reverse_layout,
+        reverse_scrolling: config.reverse_scrolling(),
     });
     state.update_scroll_bounds();
 

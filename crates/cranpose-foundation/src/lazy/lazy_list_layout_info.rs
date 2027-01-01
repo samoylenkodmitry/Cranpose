@@ -38,6 +38,11 @@ pub struct LazyListLayoutInfo {
 
     /// Whether item offsets are placed from the end edge of the viewport.
     pub reverse_layout: bool,
+
+    /// Whether item offsets are placed from the bottom or the right edge of
+    /// the viewport, as in a `reverse_layout` and in a row of a right-to-left
+    /// layout.
+    pub reverse_scrolling: bool,
 }
 
 /// Information about a single visible item in a lazy list.
@@ -80,7 +85,7 @@ pub(super) fn continuous_snap_anchor_offset(
 }
 
 fn snap_anchor_item_offset(info: &LazyListLayoutInfo, item: &LazyListItemInfo) -> f32 {
-    if info.reverse_layout {
+    if info.reverse_scrolling {
         info.viewport_size + info.viewport_start_offset - item.offset - item.size
     } else {
         item.offset - info.viewport_start_offset

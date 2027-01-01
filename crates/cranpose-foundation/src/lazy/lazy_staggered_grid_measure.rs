@@ -602,6 +602,7 @@ fn publish<S: LazyStaggeredItemSource>(
         main_axis_item_spacing: config.spacing,
         snap_anchor_offset: 0.0,
         reverse_layout: config.reverse_layout,
+        reverse_scrolling: config.reverse_scrolling(),
     });
     state.update_scroll_bounds();
     let can_scroll_forward = !pass.unbounded
