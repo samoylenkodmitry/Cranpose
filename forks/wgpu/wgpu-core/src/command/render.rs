@@ -3825,9 +3825,6 @@ impl RenderPass {
 
         pass_try!(base, scope, pipeline.check_valid());
 
-        if base.commands.is_empty() {
-            base.commands.reserve(16);
-        }
         base.commands.push(ArcRenderCommand::SetPipeline(pipeline));
 
         Ok(())
