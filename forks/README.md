@@ -801,6 +801,10 @@ When `Device::needs_transition_barriers` is `false` (`Metal` / `Noop`):
   initialization writes a clear command. Device tracker transitions still merge
   and drain without building barrier vectors.
 
+The texture tracker drains each transition directly into the barrier list
+in recording order. Backends without barriers drop the drain before any
+texture lookup. The tracker keeps its storage for the next pass.
+
 ### Swapchain images come back as they presented
 
 `wgpu-core` hands out every acquired surface texture as uninitialized, so

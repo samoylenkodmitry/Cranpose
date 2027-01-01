@@ -283,8 +283,6 @@ pub(crate) struct PendingTransition<S: ResourceUses> {
     pub usage: hal::StateTransition<S>,
 }
 
-pub(crate) type PendingTransitionList = Vec<PendingTransition<wgt::TextureUses>>;
-
 impl PendingTransition<wgt::BufferUses> {
     /// Produce the hal barrier corresponding to the transition.
     pub fn into_hal<'a>(
