@@ -137,19 +137,6 @@ pub(crate) enum Command {
         place: ChildPlace,
         bubble: DirtyBubble,
     },
-    InsertChild {
-        parent_id: NodeId,
-        child_id: NodeId,
-        appended_index: usize,
-        insert_index: usize,
-        bubble: DirtyBubble,
-    },
-    MoveChild {
-        parent_id: NodeId,
-        from_index: usize,
-        to_index: usize,
-        bubble: DirtyBubble,
-    },
     RemoveChild {
         parent_id: NodeId,
         child_id: NodeId,
@@ -309,36 +296,6 @@ impl Command {
                 bubble,
             } => {
                 attach_child_at(applier, parent_id, child_id, place, bubble);
-                Ok(())
-            }
-            Self::InsertChild {
-                parent_id,
-                child_id,
-                appended_index,
-                insert_index,
-                bubble,
-            } => {
-                insert_child_with_reparenting(applier, parent_id, child_id);
-                bubble.apply(applier, parent_id);
-                if insert_index != appended_index
-                    && let Ok(parent_node) = applier.get_mut(parent_id)
-                {
-                    parent_node.move_child(appended_index, insert_index);
-                }
-                Ok(())
-            }
-            Self::MoveChild {
-                parent_id,
-                from_index,
-                to_index,
-                bubble,
-            } => {
-                if let Ok(parent_node) = applier.get_mut(parent_id) {
-                    parent_node.move_child(from_index, to_index);
-                }
-                bubble.apply(applier, parent_id);
-                note_structural_move(parent_id, from_index, to_index);
-                applier.record_structural_change(parent_id);
                 Ok(())
             }
             Self::RemoveChild {
