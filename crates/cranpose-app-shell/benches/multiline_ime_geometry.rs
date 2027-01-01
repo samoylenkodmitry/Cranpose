@@ -28,6 +28,8 @@ const VIEWPORT: (u32, u32) = (480, 640);
 enum BenchMode {
     Redraw,
     Edit,
+    // The wheel moves the text of the field up and down.
+    Pan,
 }
 
 struct BenchArgs {
@@ -53,6 +55,8 @@ impl BenchArgs {
                 out.steady_ledger = true;
             } else if arg == "--case=edit" {
                 out.mode = BenchMode::Edit;
+            } else if arg == "--case=pan" {
+                out.mode = BenchMode::Pan;
             } else if arg == "--one-line" {
                 out.one_line = true;
             } else if let Some(n) = arg.strip_prefix("--warmup=") {
@@ -125,8 +129,16 @@ fn step_once(
     mode: BenchMode,
     step: usize,
 ) {
+    if mode == BenchMode::Pan {
+        let lines = if step % 32 < 16 { -24.0 } else { 24.0 };
+        assert!(
+            shell.pointer_scrolled(0.0, lines),
+            "the field takes the wheel"
+        );
+    }
     shell.app_context().enter(|| match mode {
         BenchMode::Redraw => tick.set(step),
+        BenchMode::Pan => {}
         BenchMode::Edit => {
             field.edit(|buffer| {
                 let len = buffer.len();
@@ -179,6 +191,7 @@ fn main() {
         focus.request_focus().expect("focus multiline field");
     });
     shell.update();
+    let _hovered: bool = shell.set_cursor(200.0, 300.0);
     let tick = tick_slot.get().expect("tick state captured");
     let field = state_slot.get().expect("field state captured");
     let PhaseCalls {
@@ -222,6 +235,7 @@ fn main() {
         let mode = match args.mode {
             BenchMode::Redraw => "redraw",
             BenchMode::Edit => "edit",
+            BenchMode::Pan => "pan",
         };
         println!(
             "{{\"benchmark\":\"multiline_ime_geometry\",\"case\":\"{mode}\",\"lines\":{},\"frames\":{},\"allocations\":{},\"reallocations\":{},\"deallocations\":{},\"elapsed_ns\":{elapsed},\"ns_per_frame\":{}}}",
