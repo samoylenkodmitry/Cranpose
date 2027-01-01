@@ -10,18 +10,42 @@ use cranpose_render_common::{
 use cranpose_render_wgpu::{
     FreshFillLimit, InlinePresentRuntime, PresentOutcome, PublishOutcome, TestImages, WgpuRenderer,
 };
+use cranpose_ui::Modifier;
 use cranpose_ui_graphics::{
-    Color, CompositingStrategy, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
-    RuntimeShader, ShaderPlaceholder,
+    Brush, Color, CompositingStrategy, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect,
+    RenderEffect, RuntimeShader, ShaderPlaceholder,
 };
 
 use crate::{
     offscreen_shader_layers,
     present_runtime_contract::{
-        HEIGHT, WIDTH, direct_graph, drain_outcomes, publish, shadowed_child_graph, threaded_parts,
+        HEIGHT, WIDTH, direct_graph, drain_outcomes, new_surface, publish, shadowed_child_graph,
+        threaded_parts,
     },
     shared_test_support, support,
 };
+
+// A dense background makes the renderer keep a copy while new images
+// arrive. A packet already in flight must still cover the next image
+// when the renderer stops copying and draws into each image directly.
+#[test]
+fn a_moving_spot_loses_no_frame_when_the_last_image_takes_a_copy() {
+    new_surface(|| {
+        Modifier::empty().draw_behind(|scope| {
+            for y in 0..HEIGHT {
+                for x in (y % 2..WIDTH).step_by(2) {
+                    let dot = Rect {
+                        x: x as f32,
+                        y: y as f32,
+                        width: 1.0,
+                        height: 1.0,
+                    };
+                    scope.draw_rect_at(dot, Brush::solid(Color(0.2, 0.2, 0.2, 1.0)));
+                }
+            }
+        })
+    });
+}
 
 // The renderer on an inline runtime with a test swapchain of `images`
 // attached; `None` when the machine has no headless device.

@@ -149,6 +149,31 @@ impl SwapchainHistory {
         if !self.copies && !self.cycled && self.seen.count_ones() < self.images.min(u8::BITS) {
             return None;
         }
+        self.held_images(pool)
+    }
+
+    // The next packet can finish the last copy while its successor is
+    // already in flight. That successor must cover every older image.
+    pub(crate) fn after_copy(
+        &self,
+        image: Option<wgpu::SurfaceImage>,
+        copy: Option<&Held>,
+        pool: &mut DamageRectsPool,
+    ) -> Option<HeldWindow> {
+        if image.is_none() {
+            return copy.map(Held::window);
+        }
+        if self.may_hand_out_unknown() {
+            let copy = copy?;
+            let images = self.images.min(u8::BITS);
+            if self.seen.count_ones() + 1 < images && self.reused + 1 < images {
+                return Some(copy.window());
+            }
+        }
+        self.held_images(pool)
+    }
+
+    fn held_images(&self, pool: &mut DamageRectsPool) -> Option<HeldWindow> {
         let mut window: Option<HeldWindow> = None;
         for (index, held) in self.held.iter().enumerate() {
             if self.seen & (1 << index) == 0 {

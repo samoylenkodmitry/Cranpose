@@ -633,9 +633,12 @@ const SPOTS: [[f32; 4]; 5] = [
 
 // A dark page with a light spot that sits elsewhere at each `step`.
 #[composable]
-fn MovingSpot(step: MutableState<u32>) {
+fn MovingSpot(step: MutableState<u32>, backdrop: Modifier) {
     Box(
-        Modifier::empty().fill_max_size().background(Color::BLACK),
+        Modifier::empty()
+            .fill_max_size()
+            .background(Color::BLACK)
+            .then(backdrop),
         BoxSpec::default(),
         move || {
             let spot = SPOTS[step.value() as usize % SPOTS.len()];
@@ -648,12 +651,12 @@ fn MovingSpot(step: MutableState<u32>) {
     );
 }
 
-// A window starts on a surface whose images keep what they presented, two
-// frames in flight. Each image the surface has not handed out yet holds no
-// frame: the producer collects the whole page until every image took a
-// frame, so the present thread refuses no frame.
 #[test]
 fn a_new_surface_refuses_no_frame() {
+    new_surface(Modifier::empty);
+}
+
+pub(crate) fn new_surface(backdrop: fn() -> Modifier) {
     let Ok((_lock, mut renderer, target)) = threaded_parts(wgpu::TextureFormat::Rgba8Unorm) else {
         eprintln!("skipping kept images: headless WGPU init failed");
         return;
@@ -674,7 +677,7 @@ fn a_new_surface_refuses_no_frame() {
         move || {
             let state = rememberMutableStateOf(|| 0u32);
             *slot.borrow_mut() = Some(state);
-            MovingSpot(state);
+            MovingSpot(state, backdrop());
         }
     });
     shell.set_buffer_size(WIDTH, HEIGHT);
@@ -686,7 +689,8 @@ fn a_new_surface_refuses_no_frame() {
         frame += 1;
         shell.debug_enter_app_context(|| state.set(frame));
         shell.update();
-        shell.renderer().publish_frame(WIDTH, HEIGHT)
+        let outcome = shell.renderer().publish_frame(WIDTH, HEIGHT);
+        assert_eq!(outcome, PublishOutcome::Published, "publish frame {frame}");
     };
 
     // The pipelines of whole and of partial frames land first, and the
@@ -700,7 +704,7 @@ fn a_new_surface_refuses_no_frame() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut settled = 0;
     while settled < 6 && Instant::now() < deadline {
-        assert_eq!(next_frame(&mut shell), PublishOutcome::Published);
+        next_frame(&mut shell);
         runtime.pump();
         drain_outcomes(shell.renderer());
         let part = shell.renderer().last_frame_stats().is_some_and(|stats| {
@@ -723,7 +727,7 @@ fn a_new_surface_refuses_no_frame() {
     ack.try_recv().expect("the test swapchain is attached");
     let mut outcomes = Vec::new();
     for _ in 0..24 {
-        assert_eq!(next_frame(&mut shell), PublishOutcome::Published);
+        next_frame(&mut shell);
         runtime.step_one_message();
         outcomes.extend(drain_outcomes(shell.renderer()));
     }
@@ -781,7 +785,7 @@ fn only_frames_handed_to_a_swapchain_count_as_presented() {
         move || {
             let state = rememberMutableStateOf(|| 0u32);
             *slot.borrow_mut() = Some(state);
-            MovingSpot(state);
+            MovingSpot(state, Modifier::empty());
         }
     });
     shell.set_buffer_size(WIDTH, HEIGHT);
@@ -852,7 +856,7 @@ fn what_waits_for_the_first_present_runs_right_after_it() {
     let mut runtime = renderer.init_gpu_inline_for_tests(target);
     let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), || {
         let state = rememberMutableStateOf(|| 1u32);
-        MovingSpot(state);
+        MovingSpot(state, Modifier::empty());
     });
     shell.set_buffer_size(WIDTH, HEIGHT);
     shell.set_viewport(WIDTH as f32, HEIGHT as f32);

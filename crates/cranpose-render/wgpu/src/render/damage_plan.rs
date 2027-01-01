@@ -308,35 +308,24 @@ impl FrameDamagePlan {
                 if let Some(image) = image {
                     swapchain.record(image, held.clone(), pool);
                 }
-                let window = composition.and_then(|kept| {
+                let copy = composition.and_then(|kept| {
                     pool.give_held(std::mem::replace(kept, held));
-                    kept.as_ref().map(Held::window)
+                    kept.as_ref()
                 });
-                if image.is_none() || swapchain.may_hand_out_unknown() {
-                    window
-                } else {
-                    swapchain.held(pool)
-                }
+                swapchain.after_copy(image, copy, pool)
             }
             Keeper::Cleared { keeping, image } => {
                 if let Some(image) = image {
                     swapchain.record(image, held.clone(), pool);
                 }
                 pool.give_held(std::mem::replace(&mut cleared.kept, held));
-                let window = composition.and_then(|kept| {
+                let copy = composition.and_then(|kept| {
                     if keeping {
                         cleared.hand_over(kept, pool);
                     }
-                    cleared
-                        .copied
-                        .then(|| kept.as_ref().map(Held::window))
-                        .flatten()
+                    kept.as_ref().filter(|_| cleared.copied)
                 });
-                if image.is_none() || swapchain.may_hand_out_unknown() {
-                    window
-                } else {
-                    swapchain.held(pool)
-                }
+                swapchain.after_copy(image, copy, pool)
             }
         };
         if let Some(window) = &result {
