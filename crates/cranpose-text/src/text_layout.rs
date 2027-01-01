@@ -12,7 +12,7 @@ use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
     glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
-    index_range::{IndexRange, narrow, widen},
+    index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
