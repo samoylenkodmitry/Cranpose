@@ -20,14 +20,11 @@ impl NotedNode for MovedSceneNode {
     }
 }
 
-/// The nodes a layout pass names to the scene, each once a take: the ids
-/// noted in the take drop a second note of a node. A node pushed without a
-/// note may come twice, which the scene's routing marks absorb.
+// A note names a node once per take. The scene's routing marks handle
+// duplicates from a push without a note.
 pub(super) struct NotedSceneNodes<T> {
     nodes: Vec<T>,
     noted: NotedIds,
-    /// The take the list fills, which moves on when the list is taken.
-    take: u64,
 }
 
 impl<T> Default for NotedSceneNodes<T> {
@@ -35,15 +32,14 @@ impl<T> Default for NotedSceneNodes<T> {
         Self {
             nodes: Vec::new(),
             noted: NotedIds::default(),
-            take: 1,
         }
     }
 }
 
 impl<T: NotedNode> NotedSceneNodes<T> {
     #[inline]
-    pub(super) fn note(&mut self, node: T) {
-        if self.noted.note(node.id(), self.take) {
+    pub(super) fn note(&mut self, node: T, take: u64) {
+        if self.noted.note(node.id(), take) {
             self.nodes.push(node);
         }
     }
@@ -52,9 +48,9 @@ impl<T: NotedNode> NotedSceneNodes<T> {
         self.nodes.push(node);
     }
 
-    pub(super) fn trim(&mut self) {
+    pub(super) fn trim(&mut self, take: u64) {
         self.nodes.trim_growth_slack();
-        self.noted.trim(self.take);
+        self.noted.trim(take);
     }
 
     // Moves the nodes into `output`, dropping what `output` held.
@@ -63,9 +59,6 @@ impl<T: NotedNode> NotedSceneNodes<T> {
         output.clear();
         // A quiet pass can return the previous pass's list. Keep the
         // larger empty list for the next layout.
-        if count != 0 {
-            self.take += 1;
-        }
         if count != 0 || output.capacity() > self.nodes.capacity() {
             std::mem::swap(&mut self.nodes, output);
         }

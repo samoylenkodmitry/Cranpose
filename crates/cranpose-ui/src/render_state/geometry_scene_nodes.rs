@@ -5,21 +5,32 @@ use cranpose_core::NodeId;
 use super::noted_scene_nodes::NotedSceneNodes;
 
 // Layout records both lists between takes. The scene drains them together.
-#[derive(Default)]
 pub(super) struct PendingGeometry {
+    take: u64,
     reshaped: NotedSceneNodes<NodeId>,
     moved: NotedSceneNodes<MovedSceneNode>,
+}
+
+impl Default for PendingGeometry {
+    fn default() -> Self {
+        Self {
+            take: 1,
+            reshaped: NotedSceneNodes::default(),
+            moved: NotedSceneNodes::default(),
+        }
+    }
 }
 
 impl PendingGeometry {
     pub(super) fn take_into(&mut self, output: &mut GeometrySceneNodes) {
         self.reshaped.take_into(&mut output.reshaped);
         self.moved.take_into(&mut output.moved);
+        self.take += 1;
     }
 
     pub(super) fn trim(&mut self) {
-        self.reshaped.trim();
-        self.moved.trim();
+        self.reshaped.trim(self.take);
+        self.moved.trim(self.take);
     }
 }
 
@@ -162,7 +173,8 @@ impl super::AppContext {
 
     #[inline(never)]
     fn note_geometry_scene_node_unsuppressed(&self, node_id: NodeId) {
-        self.state.geometry.borrow_mut().reshaped.note(node_id);
+        let pending = &mut *self.state.geometry.borrow_mut();
+        pending.reshaped.note(node_id, pending.take);
     }
 
     #[inline]
@@ -174,9 +186,13 @@ impl super::AppContext {
 
     #[inline(never)]
     fn record_moved_scene_node_unsuppressed(&self, node_id: NodeId, placer: Option<NodeId>) {
-        self.state.geometry.borrow_mut().moved.note(MovedSceneNode {
-            node: node_id,
-            placer,
-        });
+        let pending = &mut *self.state.geometry.borrow_mut();
+        pending.moved.note(
+            MovedSceneNode {
+                node: node_id,
+                placer,
+            },
+            pending.take,
+        );
     }
 }
