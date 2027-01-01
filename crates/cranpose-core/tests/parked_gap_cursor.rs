@@ -644,13 +644,15 @@ fn nested_host_reads_paused_parent_entries_first_and_groups_first() {
         }),
         "second open ancestor direct late node must appear on wide-prepend"
     );
+    // A release build's dump names no types: the outer payload, the held one,
+    // 70 of the prepended children and 300 of the parked tail.
     assert_eq!(
         borrowed_entries
             .iter()
-            .filter(|e| e.kind == SlotDebugEntryKind::Payload && e.line.contains("TailPayload"))
+            .filter(|e| e.kind == SlotDebugEntryKind::Payload)
             .count(),
-        300,
-        "all 300 parked tail payloads must be visible under shared borrow"
+        1 + 1 + 70 + 300,
+        "every payload, those of the parked tail too, must be visible under shared borrow"
     );
 
     // Pass 2: fresh parked state, groups-first under shared borrow vs settled.

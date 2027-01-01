@@ -1,8 +1,6 @@
 use cranpose_render_common::{
-    image_compare::pixel_difference,
-    layer_transform::apply_layer_affine_to_point,
-    raster_cache::RasterScale,
-    style_shared::{ResolvedBrush, resolve_layer_brush},
+    image_compare::pixel_difference, layer_transform::apply_layer_affine_to_point,
+    raster_cache::RasterScale, style_shared::resolve_layer_brush,
 };
 use cranpose_ui_graphics::{Brush, Color, GraphicsLayer, Point, Rect};
 
@@ -55,11 +53,12 @@ fn a_scaled_layer_scales_about_its_pivot_and_leaves_the_pivot_alone() {
 
 #[test]
 fn a_solid_brush_passes_through_an_untouched_layer_unchanged() {
-    let brush = Brush::Solid(Color::rgba(1.0, 0.0, 0.0, 1.0));
-    match resolve_layer_brush(&brush, &GraphicsLayer::default()) {
-        ResolvedBrush::Solid(color) => assert_eq!(color, Color::rgba(1.0, 0.0, 0.0, 1.0)),
-        other => panic!("an identity layer changed a solid brush: {other:?}"),
-    }
+    let brush = Brush::Solid(Color::rgba(0.303, 0.0, 0.0, 1.0));
+    assert_eq!(
+        resolve_layer_brush(&brush, &GraphicsLayer::default()),
+        brush,
+        "an identity layer changed a solid brush"
+    );
 }
 
 #[test]
@@ -70,7 +69,7 @@ fn a_solid_brush_takes_the_layers_alpha() {
     };
     let brush = Brush::Solid(Color::rgba(1.0, 0.0, 0.0, 1.0));
     match resolve_layer_brush(&brush, &layer) {
-        ResolvedBrush::Solid(color) => assert!(
+        Brush::Solid(color) => assert!(
             color.a() < 1.0,
             "the layer's alpha never reached the colour: {color:?}"
         ),

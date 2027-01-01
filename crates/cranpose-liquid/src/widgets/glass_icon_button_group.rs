@@ -511,7 +511,7 @@ impl IconGroupFrame {
         super::control_lens::lens_node(Size::new(node_width, node_height))
             .offset(-pad, (spec.diameter - node_height) * 0.5)
             .glass_effect_with(
-                Glass::regular()
+                Glass::frosted()
                     .blur_radius(0.0)
                     .tint(union_tint)
                     .lift(0.0)

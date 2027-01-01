@@ -236,6 +236,32 @@ impl PlainGlyphs {
             && self.kerning == other.kerning
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn chars_ref(&self) -> Option<&PlainChars> {
+        self.chars.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn lookup_and_chars<'a>(
+        &'a mut self,
+        font: &'a Font,
+        typeface: &'a Typeface,
+    ) -> (PlainLookup<'a>, &'a mut PlainChars) {
+        let chars = self.chars.get_or_insert_with(PlainChars::default);
+        // What a run given up on before left.
+        chars.take_inked();
+        let lookup = PlainLookup {
+            font,
+            typeface,
+            busy: &self.busy,
+            substitutes: &self.substitutes,
+            pairs: &self.pairs,
+            kerning: &self.kerning,
+        };
+        (lookup, chars)
+    }
+
     // Appends the plain glyphs of `range` of `text` at `font`'s advances,
     // kerned as the plan kerns them, when every one is plain, and returns
     // whether the ink of one leaves its advance or the band of the ASCII ink
@@ -253,36 +279,15 @@ impl PlainGlyphs {
         // A cluster holds its offset in 32 bits, and so do all when the last does.
         let start = u32::try_from(range.start).ok()?;
         u32::try_from(range.end).ok()?;
-        let Self {
-            busy,
-            substitutes,
-            pairs,
-            kerning,
-            chars,
-        } = self;
-        let chars = chars.get_or_insert_with(PlainChars::default);
-        // What a run given up on before left.
-        chars.take_inked();
+        let (lookup, chars) = self.lookup_and_chars(font, typeface);
         // Made once, so a character the slots hold passes one reference.
-        let read = |ch| {
-            let (glyph, advance) = plain_glyph(font, (busy, substitutes), ch)?;
-            let starts = pairs.partition_point(|&(first, _)| first < glyph);
-            Some(CharGlyph {
-                glyph,
-                advance,
-                inks_out: typeface
-                    .glyph_inks()
-                    .leaves_band(typeface, glyph_id::GlyphId(glyph)),
-                pairs: pairs.get(starts).is_some_and(|&(first, _)| first == glyph)
-                    || kerning.starts(font_bytes(font), glyph.into()),
-            })
-        };
+        let read = |ch| lookup.char_glyph(ch);
         glyphs.reserve_plain(run.len());
         let ok = if run.is_ascii() {
             append_plain_chars(
                 chars,
                 &read,
-                (font, pairs, kerning),
+                &lookup,
                 (start..).zip(run.bytes().map(char::from)),
                 glyphs,
             )
@@ -290,7 +295,7 @@ impl PlainGlyphs {
             append_plain_chars(
                 chars,
                 &read,
-                (font, pairs, kerning),
+                &lookup,
                 run.char_indices()
                     .map(|(at, ch)| (start + u32::try_from(at).unwrap_or(0), ch)),
                 glyphs,
@@ -304,13 +309,65 @@ impl PlainGlyphs {
     }
 }
 
+pub(crate) struct PlainLookup<'a> {
+    font: &'a Font,
+    typeface: &'a Typeface,
+    busy: &'a IntSet<GlyphId>,
+    substitutes: &'a [(u32, u32)],
+    pairs: &'a [(u32, u32)],
+    kerning: &'a PlainKerning,
+}
+
+impl PlainLookup<'_> {
+    pub(crate) fn char_glyph(&self, ch: char) -> Option<CharGlyph> {
+        let (glyph, advance) = plain_glyph(self.font, (self.busy, self.substitutes), ch)?;
+        let starts = self.pairs.partition_point(|&(first, _)| first < glyph);
+        Some(CharGlyph {
+            glyph,
+            advance,
+            inks_out: self
+                .typeface
+                .glyph_inks()
+                .leaves_band(self.typeface, glyph_id::GlyphId(glyph)),
+            pairs: self
+                .pairs
+                .get(starts)
+                .is_some_and(|&(first, _)| first == glyph)
+                || self.kerning.starts(font_bytes(self.font), glyph.into()),
+        })
+    }
+
+    #[inline]
+    pub(crate) fn pair_fit(
+        &self,
+        chars: &mut PlainChars,
+        before: PlainChar,
+        plain: PlainChar,
+    ) -> PairFit {
+        chars.pair(before, plain).unwrap_or_else(|| {
+            chars.read_pair(before, plain, || {
+                let pair = (u32::from(before.glyph()), u32::from(plain.glyph()));
+                if self.pairs.binary_search(&pair).is_ok() {
+                    PairFit::Joins
+                } else {
+                    PairFit::Kern(self.kerning.between(
+                        font_bytes(self.font),
+                        pair.0.into(),
+                        pair.1.into(),
+                    ))
+                }
+            })
+        })
+    }
+}
+
 // Appends the glyphs of `iter`, the characters of a run with their offsets in
 // the text; false when one is not plain.
 #[inline]
 fn append_plain_chars(
     chars: &mut PlainChars,
     read: &impl Fn(char) -> Option<CharGlyph>,
-    (font, pairs, kerning): (&Font, &[(u32, u32)], &PlainKerning),
+    lookup: &PlainLookup<'_>,
     iter: impl Iterator<Item = (u32, char)>,
     glyphs: &mut ShapedGlyphs,
 ) -> bool {
@@ -324,23 +381,9 @@ fn append_plain_chars(
         if let Some(before) = previous
             && before.pairs()
         {
-            let fit = chars.pair(before, plain).unwrap_or_else(|| {
-                chars.read_pair(before, plain, || {
-                    let pair = (u32::from(before.glyph()), u32::from(plain.glyph()));
-                    if pairs.binary_search(&pair).is_ok() {
-                        PairFit::Joins
-                    } else {
-                        PairFit::Kern(kerning.between(
-                            font_bytes(font),
-                            pair.0.into(),
-                            pair.1.into(),
-                        ))
-                    }
-                })
-            });
             // A pair adjustment moves the glyph before; a line break between
             // the two would undo it.
-            match fit {
+            match lookup.pair_fit(chars, before, plain) {
                 PairFit::Joins => return false,
                 PairFit::Kern(0) => {}
                 PairFit::Kern(kern) => {

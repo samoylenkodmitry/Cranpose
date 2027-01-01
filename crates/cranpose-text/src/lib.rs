@@ -10,6 +10,7 @@ pub mod bidi_level;
 mod body_lines;
 mod break_finder;
 mod break_leads;
+mod caret_reader;
 mod cluster_widths;
 mod coverage;
 /// Text decorations (underline, line through) and text shadows.
@@ -53,7 +54,6 @@ mod line_balancer;
 pub mod line_box;
 mod line_break;
 mod line_breaker;
-mod line_caret_cursor;
 mod line_flags;
 mod line_hold;
 mod line_runs;
@@ -109,10 +109,11 @@ mod word_cache;
 mod word_split;
 
 pub use annotated_string::{
-    AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, SpanBoundaries,
-    StringAnnotation,
+    AnnotatedString, HashedPlainStr, LinkAnnotation, LinkKey, RangeStyle, RenderString,
+    SpanBoundaries, StringAnnotation,
 };
 pub use bidi_level::BidiLevel;
+pub use caret_reader::CaretReader;
 pub use decoration::{Shadow, TextDecoration};
 pub use font::{
     FileBackedFontFamily, FontFamily, FontFile, FontStyle, FontSynthesis, FontWeight,
@@ -126,11 +127,11 @@ pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
 pub use hyphenator::{HyphenationDictionary, HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
+pub use laid_glyphs::PlainRunGlyphs;
 pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
 pub use line_break::{LineBreak, LineBreakStrategy, LineBreakStrictness, WordBreak};
-pub use line_caret_cursor::LineCaretCursor;
 pub use multi_paragraph::{MultiParagraph, MultiParagraphInput, ParagraphInput};
 pub use paragraph::{
     Hyphens, ResolvedTextDirection, TextAlign, TextDirection, TextIndent, resolve_text_direction,
@@ -144,14 +145,18 @@ pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};
 pub use shaper::Shaper;
 pub use shaping_span::ShapingSpan;
 pub use shared_text_style::SharedTextStyle;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use style::PlainTextStyleKey;
 pub use style::{
     BaselineShift, LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim,
     LocaleList, ParagraphStyle, PlatformParagraphStyle, PlatformSpanStyle, PlatformTextStyle,
     SpanStyle, TextDrawStyle, TextGeometricTransform, TextMotion, TextShaping, TextStyle,
 };
 pub use synthesized_style::SynthesizedStyle;
-pub use text_layout::{CaretDirection, GlyphRun, PositionedGlyph, TextLayout};
-pub use text_layout_body::{CachedBody, TextLayoutBody};
+pub use text_layout::{CaretDirection, GlyphRun, PlainGlyphRun, PositionedGlyph, TextLayout};
+pub use text_layout_body::{CachedBody, CompactLayoutSummary, TextLayoutBody};
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use text_layouter::ShortPlainAsciiRequest;
 pub use text_layouter::TextLayouter;
 pub use typeface::{
     DecorationMetrics, FontBytes, FontFamilyKey, LineMetrics, Synthesis, Typeface, TypefaceError,

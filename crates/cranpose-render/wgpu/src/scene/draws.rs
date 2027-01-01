@@ -6,7 +6,7 @@ use cranpose_core::NodeId;
 use cranpose_render_common::{
     graph::DrawCommandId,
     layer_shadow::ShadowRRect,
-    scene_store::{ShapeRef, SolidFill},
+    scene_store::{RecordedShapes, SolidFill},
 };
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, CommandRecording, GraphicsLayer, ImageBitmap, ImageSampling,
@@ -84,19 +84,19 @@ impl RunDraw {
 
     // A run of the shapes of a shape item, in the chunk the store shares
     // among its shape items; `None` for an item that draws nothing.
-    pub(crate) fn of_shapes(
-        shape: ShapeRef<'_>,
-        placement: impl FnOnce() -> Placement,
-    ) -> Option<Self> {
-        let shapes = shape.recorded()?;
-        Some(Self::with_bounds_and_records(
+    pub(crate) fn of_recorded(
+        print: u64,
+        shapes: RecordedShapes<'_>,
+        placement: Placement,
+    ) -> Self {
+        Self::with_bounds_and_records(
             Arc::clone(shapes.recorder),
-            RunKey::Print(shape.print()),
+            RunKey::Print(print),
             shapes.segments,
             shapes.count,
             Some(shapes.coverage),
-            placement(),
-        ))
+            placement,
+        )
     }
 
     fn with_bounds_and_records(
@@ -208,6 +208,15 @@ impl SolidFillDraw {
         self.placement.translated_bounds(self.fill.rect())
     }
 
+    #[inline]
+    pub(crate) fn gpu_shape(&self) -> (ShapeRecordBody, ShapeRecordCurve) {
+        ShapeRecorder::solid_background_shape(
+            self.fill.rect(),
+            self.fill.radii(),
+            self.fill.color(),
+        )
+    }
+
     #[inline(never)]
     pub(crate) fn gpu_record(&self) -> (ShapeRecordBody, ShapeRecordCurve, RecordSegment) {
         ShapeRecorder::solid_background_record(
@@ -227,9 +236,11 @@ impl SolidFillDraw {
         )
     }
 
-    #[inline(never)]
-    pub(crate) fn shape_record(&self) -> ShapeRecord {
-        let (body, curve, _) = self.gpu_record();
+    #[inline]
+    pub(crate) fn shape_record_from(
+        body: &ShapeRecordBody,
+        curve: &ShapeRecordCurve,
+    ) -> ShapeRecord {
         ShapeRecord {
             rect: body.rect,
             radii: curve.radii,
@@ -242,6 +253,12 @@ impl SolidFillDraw {
             arc_band: [0.0; 4],
             arc_normalized: curve.arc_normalized,
         }
+    }
+
+    #[inline(never)]
+    pub(crate) fn shape_record(&self) -> ShapeRecord {
+        let (body, curve) = self.gpu_shape();
+        Self::shape_record_from(&body, &curve)
     }
 }
 
@@ -271,6 +288,15 @@ pub(crate) enum DrawOpKind {
     RRectShadow(DrawIndex),
     RetainedChunk(DrawIndex),
     SolidFill(DrawIndex),
+}
+
+impl DrawOpKind {
+    pub(crate) fn is_image_or_shadow(self) -> bool {
+        matches!(
+            self,
+            Self::Image(_) | Self::Shadow(_) | Self::RRectShadow(_)
+        )
+    }
 }
 
 const DRAW_OP_INDEX_BITS: u32 = 29;

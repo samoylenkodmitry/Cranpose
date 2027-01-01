@@ -7,6 +7,8 @@
 override TRANSFER: u32 = 0u;
 // 0 = BT.601 / BT.709 (sRGB gamut), 1 = BT.2020 -> BT.709 linear gamut conversion
 override GAMUT_2020: u32 = 0u;
+// 1 = the chroma plane has a sample for each luma sample (4:4:4)
+override FULL_CHROMA: u32 = 0u;
 
 struct Conversion {
     // x: y_offset, y: y_scale, z: c_offset, w: c_scale
@@ -19,6 +21,8 @@ struct Conversion {
     dv_inv_target: vec4<f32>,
     // xy: min safe chroma UV inside crop, zw: max safe chroma UV inside crop
     inside: vec4<f32>,
+    // xy: from the UV of a pixel to the chroma UV that holds its color
+    chroma_shift: vec4<f32>,
 }
 
 @group(0) @binding(0) var luma: texture_2d<f32>;
@@ -134,9 +138,18 @@ fn convert(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         luma_dims - vec2<i32>(1),
     );
     let y = (textureLoad(luma, luma_px, 0).r - conversion.range.x) * conversion.range.y;
-    let chroma_uv = clamp(uv, conversion.inside.xy, conversion.inside.zw);
-    let c = (textureSampleLevel(chroma, filtering, chroma_uv, 0.0).rg - conversion.range.z)
-        * conversion.range.w;
+    var c: vec2<f32>;
+    if (FULL_CHROMA != 0u) {
+        c = textureLoad(chroma, luma_px, 0).rg;
+    } else {
+        let chroma_uv = clamp(
+            uv + conversion.chroma_shift.xy,
+            conversion.inside.xy,
+            conversion.inside.zw,
+        );
+        c = textureSampleLevel(chroma, filtering, chroma_uv, 0.0).rg;
+    }
+    c = (c - conversion.range.z) * conversion.range.w;
     var rgb = clamp(
         vec3<f32>(
             y + conversion.weights.x * c.y,

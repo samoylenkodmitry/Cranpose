@@ -27,6 +27,7 @@ mod include_wgsl;
 mod inline_text_content;
 mod inline_widgets;
 mod inspector_and_insets;
+mod intrinsic_range_cache;
 mod kept_modifiers;
 mod layout_keep_and_subcompose_identity;
 mod layout_policy_fast_paths;
@@ -58,6 +59,7 @@ mod scroll_reveal;
 mod semantics_hint;
 mod semantics_recorder_tree;
 mod shadow_api_integration;
+mod single_leaf_chain_parity;
 mod static_density_integration;
 #[cfg(feature = "whole-advances")]
 mod static_text_advances;
@@ -81,6 +83,7 @@ mod text_measured_layout_integration;
 mod text_options_contract_integration;
 mod text_overflow_ellipsis_integration;
 mod text_prepared_cache_annotations_integration;
+mod text_short_ascii_and_cache;
 #[cfg(feature = "southeast-asian-line-breaks")]
 mod thai_line_breaks;
 #[path = "support/thread_exit.rs"]

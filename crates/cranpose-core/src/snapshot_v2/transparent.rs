@@ -114,7 +114,7 @@ impl TransparentObserverMutableSnapshot {
             self.can_reuse(),
             "Cannot change observers on non-reusable snapshot"
         );
-        *self.state.read_observer.borrow_mut() = observer;
+        self.state.read_observer.replace(observer);
     }
 
     /// Set the write observer (only allowed if reusable).
@@ -123,7 +123,7 @@ impl TransparentObserverMutableSnapshot {
             self.can_reuse(),
             "Cannot change observers on non-reusable snapshot"
         );
-        *self.state.write_observer.borrow_mut() = observer;
+        self.state.write_observer.replace(observer);
     }
 
     /// Returns the id of this snapshot. Ids grow with every snapshot taken.
@@ -294,7 +294,7 @@ impl TransparentObserverSnapshot {
             self.can_reuse(),
             "Cannot change observers on non-reusable snapshot"
         );
-        *self.state.read_observer.borrow_mut() = observer;
+        self.state.read_observer.replace(observer);
     }
 
     /// Returns the id of this snapshot. Ids grow with every snapshot taken.

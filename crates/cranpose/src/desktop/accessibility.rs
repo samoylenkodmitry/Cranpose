@@ -19,6 +19,8 @@ use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{Announcement, LiveRegionMode};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
+#[cfg(target_os = "linux")]
+use super::atspi::PlatformAdapter;
 use crate::{
     accessibility::{self, AccessibilityElement, Replaced},
     accessibility_publish_policy::AccessibilityPublishPolicy,
@@ -82,6 +84,7 @@ pub(crate) struct DesktopAccessibilityBridge {
     adapter: PlatformAdapter,
     actions: Arc<Mutex<Vec<ActionRequest>>>,
     reader_connected: Arc<AtomicBool>,
+    reader_semantics: bool,
     tree_owed: Arc<AtomicBool>,
     policy: AccessibilityPublishPolicy,
     pending_custom_actions: Vec<(NodeId, usize)>,
@@ -122,6 +125,7 @@ pub(crate) fn take_options_probe(
 impl DesktopAccessibilityBridge {
     pub(crate) fn new(
         window: &dyn Window,
+        scale_factor: f64,
         waker: EventLoopProxy,
         options: super::accessibility_options::OptionsProbe,
     ) -> Self {
@@ -146,6 +150,7 @@ impl DesktopAccessibilityBridge {
             adapter,
             actions,
             reader_connected,
+            reader_semantics: false,
             tree_owed,
             policy: AccessibilityPublishPolicy::new(),
             pending_custom_actions: Vec::new(),
@@ -161,7 +166,7 @@ impl DesktopAccessibilityBridge {
             announcement: None,
             announcement_turn: false,
             options,
-            scale_factor: window.scale_factor(),
+            scale_factor,
             window_title: window.title(),
             geometry_changed: true,
         }
@@ -187,6 +192,10 @@ impl DesktopAccessibilityBridge {
     /// the reader acts. With no reader connected nothing is built.
     pub(crate) fn sync(&mut self, shell: &mut AppShell<WgpuRenderer>) {
         let reader_connected = self.reader_connected.load(Ordering::Relaxed);
+        if reader_connected != self.reader_semantics {
+            self.reader_semantics = reader_connected;
+            shell.set_semantics_enabled(reader_connected);
+        }
         let reader_on = cranpose_services::AccessibilityState {
             screen_reader_on: reader_connected,
         };
@@ -202,13 +211,12 @@ impl DesktopAccessibilityBridge {
             return;
         }
         let mut changed = std::mem::take(&mut self.geometry_changed) || tree_owed;
-        let elements = self.watch.elements_due(
-            shell,
-            &mut self.policy,
-            Instant::now(),
-            tree_owed,
-            &mut self.previous,
-        );
+        if tree_owed {
+            self.watch.look_at_once();
+        }
+        let elements =
+            self.watch
+                .elements_due(shell, &mut self.policy, Instant::now(), &mut self.previous);
         let mut replaced = None;
         if let Some(elements) = elements.and_then(|elements| self.previous.changed(elements, false))
         {
@@ -261,13 +269,7 @@ impl DesktopAccessibilityBridge {
     /// a request changed the app, so the window needs a frame.
     pub(crate) fn serve(&mut self, shell: &mut AppShell<WgpuRenderer>, now: Instant) -> bool {
         let mut activated = self.apply_platform_options(shell);
-        for (node_id, canvas_key) in self.drain_clicks() {
-            activated |= shell.accessibility_activate(node_id, canvas_key);
-        }
-        activated |= self.run_custom_actions(shell);
-        activated |= self.run_value_requests(shell);
-        activated |= self.run_scroll_requests(shell);
-        activated |= self.run_focus_requests(shell);
+        activated |= self.run_requests(shell);
         if self.tree_owed.load(Ordering::Relaxed)
             || self
                 .policy
@@ -279,12 +281,25 @@ impl DesktopAccessibilityBridge {
         activated
     }
 
+    // Whether a request changed the app.
+    pub(crate) fn run_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+        let mut activated = false;
+        for (node_id, canvas_key) in self.drain_clicks() {
+            activated |= shell.accessibility_activate(node_id, canvas_key);
+        }
+        activated |= self.run_custom_actions(shell);
+        activated |= self.run_value_requests(shell);
+        activated |= self.run_scroll_requests(shell);
+        activated |= self.run_focus_requests(shell);
+        activated
+    }
+
     /// When the loop must wake to publish a change the interval held back.
     pub(crate) fn wake_deadline(&self) -> Option<Instant> {
         self.policy.wake_deadline()
     }
 
-    pub(crate) fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
+    fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
         let requests =
             std::mem::take(&mut *self.actions.lock().unwrap_or_else(PoisonError::into_inner));
         if !requests.is_empty() {
@@ -362,7 +377,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves app focus onto the element a screen reader asked for, so the two
     /// agree on what holds focus. Answers whether focus moved.
-    pub(crate) fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_focus.is_empty() {
             return false;
         }
@@ -379,7 +394,7 @@ impl DesktopAccessibilityBridge {
         moved
     }
 
-    pub(crate) fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_custom_actions.is_empty() {
             return false;
         }
@@ -400,7 +415,7 @@ impl DesktopAccessibilityBridge {
 
     /// Pages a scroll container a screen reader asked to move on or back.
     /// Answers whether one moved.
-    pub(crate) fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_scrolls.is_empty() {
             return false;
         }
@@ -437,7 +452,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves the value of an adjustable control a screen reader asked to
     /// change. Answers whether one took the new value.
-    pub(crate) fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         let mut moved = false;
         for (target, value) in std::mem::take(&mut self.pending_values) {
             let Some(node_id) = self.node_id_for(target) else {
@@ -727,53 +742,6 @@ impl PlatformAdapter {
         if let Some(events) = self.0.update_if_active(update) {
             events.raise();
         }
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct PlatformAdapter(accesskit_unix::Adapter);
-
-#[cfg(target_os = "linux")]
-impl PlatformAdapter {
-    fn new(
-        _window: &dyn Window,
-        activation: impl 'static + ActivationHandler + Send,
-        actions: impl 'static + ActionHandler + Send,
-        deactivation: impl 'static + DeactivationHandler + Send,
-    ) -> Self {
-        Self(accesskit_unix::Adapter::new(
-            activation,
-            actions,
-            deactivation,
-        ))
-    }
-
-    fn process_event(&mut self, window: &dyn Window, event: &WindowEvent) {
-        match event {
-            WindowEvent::Moved(_) | WindowEvent::SurfaceResized(_) => {
-                let Ok(outer_origin) = window.outer_position() else {
-                    return;
-                };
-                let surface_origin = window.surface_position();
-                let outer_position = (outer_origin.x as f64, outer_origin.y as f64);
-                let outer_size: (_, _) = window.outer_size().cast::<f64>().into();
-                let inner_position = (
-                    (outer_origin.x + surface_origin.x) as f64,
-                    (outer_origin.y + surface_origin.y) as f64,
-                );
-                let inner_size: (_, _) = window.surface_size().cast::<f64>().into();
-                self.0.set_root_window_bounds(
-                    Rect::from_origin_size(outer_position, outer_size),
-                    Rect::from_origin_size(inner_position, inner_size),
-                );
-            }
-            WindowEvent::Focused(focused) => self.0.update_window_focus_state(*focused),
-            _ => {}
-        }
-    }
-
-    fn update_if_active(&mut self, update: impl FnOnce() -> TreeUpdate) {
-        self.0.update_if_active(update);
     }
 }
 

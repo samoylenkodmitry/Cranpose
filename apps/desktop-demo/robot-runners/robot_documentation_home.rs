@@ -28,11 +28,13 @@ fn capture(robot: &Robot, width: u32, stage: &str) {
 }
 
 fn first_visible_chapter(robot: &Robot, height: u32) -> (usize, SemanticRect) {
-    let titles: Vec<_> = include_str!("../../../docs/guide.md")
+    let mut titles: Vec<_> = include_str!("../../../docs/guide.md")
         .split("\n## ")
         .skip(1)
         .filter_map(|chapter| chapter.split_once('\n').map(|(title, _)| title))
         .collect();
+    let services = titles.iter().position(|title| *title == "Platform services").expect("the services of the guide");
+    titles.insert(services + 1, "Services and patterns");
     fn find(elements: &[SemanticElement], titles: &[&str], height: u32) -> Option<(usize, SemanticRect)> {
         elements.iter().find_map(|element| {
             let bounds = element.bounds;

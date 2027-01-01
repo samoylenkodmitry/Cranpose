@@ -314,6 +314,11 @@ impl CoreDevice {
         self.wgpu_device.defer_program_links();
     }
 
+    /// How many GL programs that the page linked ahead no pipeline took yet.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        self.wgpu_device.programs_linked_ahead()
+    }
+
     /// Whether the GL context supports non-blocking link completion checks.
     pub fn has_parallel_shader_compile(&self) -> bool {
         self.wgpu_device.has_parallel_shader_compile()
@@ -346,6 +351,37 @@ pub struct CoreBuffer {
 }
 
 impl CoreBuffer {
+    pub(crate) fn map_with(
+        &self,
+        mode: crate::MapMode,
+        range: Range<crate::BufferAddress>,
+        callback: impl FnOnce(Result<(), crate::BufferAsyncError>) + wgt::WasmNotSend + 'static,
+    ) {
+        self.map_boxed(
+            mode,
+            range,
+            Box::new(move |status| {
+                callback(status.map(|_| ()).map_err(|_| crate::BufferAsyncError));
+            }),
+        );
+    }
+
+    // Share the submission path across callback types.
+    #[inline(never)]
+    fn map_boxed(
+        &self,
+        mode: crate::MapMode,
+        range: Range<crate::BufferAddress>,
+        callback: wgc::resource::BufferMapCallback,
+    ) {
+        self.wgpu_buffer.map_async(
+            mode,
+            range.start,
+            Some(range.end - range.start),
+            Some(callback),
+        );
+    }
+
     pub unsafe fn as_hal<A: hal::Api>(&self) -> Option<impl Deref<Target = A::Buffer>> {
         unsafe { self.wgpu_buffer.clone().as_hal::<A>() }
     }
@@ -2010,15 +2046,7 @@ impl dispatch::BufferInterface for CoreBuffer {
         range: Range<crate::BufferAddress>,
         callback: dispatch::BufferMapCallback,
     ) {
-        self.wgpu_buffer.map_async(
-            mode,
-            range.start,
-            Some(range.end - range.start),
-            Some(Box::new(|status| {
-                let res = status.map(|_| ()).map_err(|_| crate::BufferAsyncError);
-                callback(res);
-            })),
-        );
+        self.map_with(mode, range, callback);
     }
 
     fn get_mapped_range(
@@ -2314,7 +2342,7 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                         store_op: at.ops.store,
                     })
             })
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 2]>>();
 
         let depth_stencil = desc.depth_stencil_attachment.as_ref().map(|dsa| {
             wgc::command::RenderPassDepthStencilAttachment {
@@ -2368,6 +2396,15 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
             id: crate::cmp::Identifier::create(),
         }
         .into()
+    }
+
+    fn record_first(
+        &mut self,
+        first: dispatch::DispatchCommandEncoder,
+    ) -> Option<dispatch::DispatchCommandEncoder> {
+        self.wgpu_command_encoder
+            .record_first(&first.as_core().wgpu_command_encoder);
+        None
     }
 
     fn finish(&mut self) -> dispatch::DispatchCommandBuffer {
@@ -3233,6 +3270,8 @@ impl dispatch::SurfaceInterface for CoreSurface {
                 image: image.map(|image| crate::SurfaceImage {
                     index: image.index,
                     kept: image.kept,
+                    copy_of: image.copy_of,
+                    copies: image.copies,
                     images: image.images,
                 }),
             }

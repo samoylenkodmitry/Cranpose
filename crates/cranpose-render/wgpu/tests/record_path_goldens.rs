@@ -193,15 +193,15 @@ fn painted_layers() -> LayerNode {
             4.0,
             Stroke::new(5.0),
         );
-        scope.draw_rect_at(
-            Rect {
-                x: 10.0,
-                y: 60.0,
-                width: 30.0,
-                height: 30.0,
-            },
-            Brush::linear_gradient(vec![Color(1.0, 0.5, 0.1, 1.0), Color(0.1, 0.5, 1.0, 1.0)]),
-        );
+        let tile = Rect {
+            x: 10.0,
+            y: 60.0,
+            width: 30.0,
+            height: 30.0,
+        };
+        let ramp =
+            Brush::linear_gradient(vec![Color(1.0, 0.5, 0.1, 1.0), Color(0.1, 0.5, 1.0, 1.0)]);
+        scope.draw_rect_at(tile, ramp.over(tile));
         vec![run_node(scope.into_primitives())]
     };
     let modulated = layer(

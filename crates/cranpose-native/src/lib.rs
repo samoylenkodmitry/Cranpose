@@ -8,7 +8,9 @@ mod worker;
 
 use content::NativeContext;
 pub use content::{NativeContent, NativeView, SendToHost};
-pub use cranpose::{WebView, WebViewEvent};
+pub use cranpose::{
+    WebView, WebViewController, WebViewEvent, WebViewWithController, rememberWebViewController,
+};
 pub use session::{
     FrameListener, NativeError, NativeEvent, NativeFrame, NativeSession, NativeSlot, TouchPhase,
 };

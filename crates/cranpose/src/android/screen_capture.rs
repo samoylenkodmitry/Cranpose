@@ -3,15 +3,19 @@
 //! application carries only when its build script declares
 //! `Use::screen_capture()`.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use cranpose_services::{
-    ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
-    ScreenCaptureState, publish_screen_capture_event, set_platform_screen_capture,
+    FrameFormat, ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent,
+    ScreenCaptureKind, ScreenCaptureState, ScreenFrame, publish_screen_capture_event,
+    publish_screen_frame, set_platform_screen_capture,
 };
 use jni::{
     Env, EnvUnowned, Outcome, jni_sig, jni_str,
-    objects::{JClass, JObject, JString, JValue},
+    objects::{JByteArray, JClass, JObject, JString, JValue},
     sys::{jint, jlong},
 };
 
@@ -24,11 +28,14 @@ static SCREEN_CAPTURE_CLASS: CachedClass = CachedClass::with_natives(
         fn native_on_state(next_state: jint);
         fn native_on_screenshot_ready(path: JString);
         fn native_on_recording_ready(path: JString, started_at_ns: jlong, duration_ms: jlong);
+        fn native_on_stream_frame(width: jint, height: jint, rgba: jbyte[], timestamp_ns: jlong);
         fn native_on_failed(kind: jint, reason: JString);
     },
 );
+static STREAM_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const KIND_SCREENSHOT: jint = 0;
 const KIND_VIDEO: jint = 1;
+const KIND_STREAM: jint = 2;
 
 #[doc(hidden)]
 pub const SCREEN_CAPTURE: Backend = Backend::new(|host| {
@@ -47,6 +54,7 @@ fn decode_state(code: jint) -> ScreenCaptureState {
         2 => ScreenCaptureState::CapturingScreenshot,
         3 => ScreenCaptureState::Recording,
         4 => ScreenCaptureState::Finalizing,
+        5 => ScreenCaptureState::Streaming,
         _ => ScreenCaptureState::Idle,
     }
 }
@@ -54,6 +62,7 @@ fn decode_state(code: jint) -> ScreenCaptureState {
 fn decode_kind(code: jint) -> ScreenCaptureKind {
     match code {
         KIND_VIDEO => ScreenCaptureKind::Video,
+        KIND_STREAM => ScreenCaptureKind::Stream,
         _ => ScreenCaptureKind::Screenshot,
     }
 }
@@ -62,6 +71,7 @@ fn map_error(text: String) -> ScreenCaptureError {
     match text.as_str() {
         "busy" => ScreenCaptureError::Busy,
         "not_recording" => ScreenCaptureError::NotRecording,
+        "not_streaming" => ScreenCaptureError::NotStreaming,
         _ => ScreenCaptureError::Failed(text),
     }
 }
@@ -145,6 +155,21 @@ impl ScreenCapture for AndroidScreenCapture {
             .and_then(jni::JValueOwned::l)
         })
     }
+
+    fn supports_stream(&self) -> bool {
+        true
+    }
+
+    fn start_stream(&self, config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
+        self.start(KIND_STREAM, config)
+    }
+
+    fn stop_stream(&self) -> Result<(), ScreenCaptureError> {
+        match self.stop_recording() {
+            Err(ScreenCaptureError::NotRecording) => Err(ScreenCaptureError::NotStreaming),
+            other => other,
+        }
+    }
 }
 
 fn native_on_state(_env: EnvUnowned<'_>, _class: JClass<'_>, next_state: jint) {
@@ -182,6 +207,37 @@ fn native_on_recording_ready<'local>(
         duration_ms: duration_ms.max(0).cast_unsigned(),
     });
     super::services::wake_native_loop();
+}
+
+fn native_on_stream_frame<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+    rgba: JByteArray<'local>,
+    timestamp_ns: jlong,
+) {
+    let read = env.with_env(|env| env.convert_byte_array(&rgba));
+    let Outcome::Ok(bytes) = read.into_outcome() else {
+        return;
+    };
+    let (Ok(w), Ok(h)) = (u32::try_from(width), u32::try_from(height)) else {
+        return;
+    };
+    let seq = STREAM_SEQUENCE
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if let Some(frame) = ScreenFrame::new(
+        w,
+        h,
+        FrameFormat::Rgba8,
+        seq,
+        timestamp_ns.max(0).cast_unsigned(),
+        bytes,
+    ) {
+        publish_screen_frame(frame);
+        super::services::wake_native_loop();
+    }
 }
 
 fn native_on_failed<'local>(

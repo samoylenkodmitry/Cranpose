@@ -9,6 +9,8 @@
 
 use crate::{
     LineGeometry, PathFillRule, Point, Rect, Stroke, StrokeCap, StrokeJoin, VectorPath,
+    dash_walk::walk_dashes,
+    float::is_finite_positive,
     vector_path::{flatten_cubic_into, quad_as_cubic},
 };
 
@@ -306,66 +308,25 @@ impl DashPathEffect {
         &self.intervals[..self.count]
     }
 
-    fn period(&self) -> Option<f32> {
+    pub(crate) fn period(&self) -> Option<f32> {
         let period: f32 = self
             .intervals()
             .iter()
             .map(|interval| interval.max(0.0))
             .sum();
-        (self.count >= 2 && self.count.is_multiple_of(2) && period > 0.0 && period.is_finite())
+        (self.count >= 2 && self.count.is_multiple_of(2) && is_finite_positive(period))
             .then_some(period)
+    }
+
+    pub(crate) fn phase(&self) -> f32 {
+        self.phase
     }
 
     /// Hands `dash` each dash of the polyline through `points` in turn, as
     /// a polyline of its own; the whole polyline when the pattern draws it
-    /// whole.
-    pub fn for_each_dash(&self, points: &[Point], mut dash: impl FnMut(&[Point])) {
-        let Some(period) = self.period() else {
-            dash(points);
-            return;
-        };
-        let interval = |index: usize| self.intervals[index].max(0.0);
-        let mut current: Vec<Point> = Vec::new();
-        // Where in the pattern the walk is, and which interval it is in.
-        let mut into = self.phase.rem_euclid(period);
-        let mut index = 0;
-        while into >= interval(index) {
-            into -= interval(index);
-            index = (index + 1) % self.count;
-        }
-        for pair in points.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            let delta = end - start;
-            let length = delta.distance();
-            let at = |distance: f32| {
-                let t = if length > 0.0 { distance / length } else { 0.0 };
-                Point::new(start.x + delta.x * t, start.y + delta.y * t)
-            };
-            let mut walked = 0.0;
-            while walked < length {
-                let on = index.is_multiple_of(2);
-                let step = (interval(index) - into).min(length - walked);
-                if on {
-                    if current.is_empty() {
-                        current.push(at(walked));
-                    }
-                    current.push(at(walked + step));
-                }
-                walked += step;
-                into += step;
-                if into >= interval(index) {
-                    into = 0.0;
-                    if on && current.len() >= 2 {
-                        dash(&current);
-                    }
-                    current.clear();
-                    index = (index + 1) % self.count;
-                }
-            }
-        }
-        if current.len() >= 2 {
-            dash(&current);
-        }
+    /// whole, as one does that would cut it into more than 100,000 dashes.
+    pub fn for_each_dash(&self, points: &[Point], dash: impl FnMut(&[Point])) {
+        walk_dashes(self, points, None, dash);
     }
 }
 
@@ -389,7 +350,8 @@ pub enum DrawStyle {
 /// for a miter, which is exact at a right angle. A segment whose two ends
 /// want the same cap draws with it; one whose ends differ draws butt ends,
 /// grown by half the width at a square end, and a dot of the stroke at a
-/// round one.
+/// round one. A polyline with no length gives one line with no length, which
+/// draws its caps alone.
 pub fn for_each_stroke_line(
     points: &[Point],
     closed: bool,
@@ -411,6 +373,12 @@ pub fn for_each_stroke_line(
         .chain(closing)
         .filter(|(start, end)| start != end)
         .peekable();
+    if edges.peek().is_none()
+        && let [place, _, ..] = *points
+    {
+        line(LineGeometry::new(place, place, stroke));
+        return;
+    }
     let mut first = true;
     while let Some((start, end)) = edges.next() {
         let start_cap = if closed || !first { corner } else { stroke.cap };
@@ -420,31 +388,42 @@ pub fn for_each_stroke_line(
         } else {
             stroke.cap
         };
-        let with_cap = |cap| Stroke { cap, ..stroke };
         if start_cap == end_cap {
-            line(LineGeometry::new(start, end, with_cap(start_cap)));
-            continue;
+            let cap = start_cap;
+            line(LineGeometry::new(start, end, Stroke { cap, ..stroke }));
+        } else {
+            split_segment((start, end), (start_cap, end_cap), stroke, &mut line);
         }
-        let half_width = stroke.half_width();
-        let delta = end - start;
-        let length = delta.distance();
-        let grow = |cap: StrokeCap| {
-            if cap == StrokeCap::Square {
-                half_width / length
-            } else {
-                0.0
-            }
-        };
-        let (back, ahead) = (grow(start_cap), grow(end_cap));
-        line(LineGeometry::new(
-            Point::new(start.x - delta.x * back, start.y - delta.y * back),
-            Point::new(end.x + delta.x * ahead, end.y + delta.y * ahead),
-            with_cap(StrokeCap::Butt),
-        ));
-        for (point, cap) in [(start, start_cap), (end, end_cap)] {
-            if cap == StrokeCap::Round {
-                line(LineGeometry::new(point, point, with_cap(StrokeCap::Round)));
-            }
+    }
+}
+
+// Hands `line` the parts of a segment whose two ends want different caps.
+fn split_segment(
+    (start, end): (Point, Point),
+    (start_cap, end_cap): (StrokeCap, StrokeCap),
+    stroke: Stroke,
+    line: &mut impl FnMut(LineGeometry),
+) {
+    let with_cap = |cap| Stroke { cap, ..stroke };
+    let half_width = stroke.half_width();
+    let delta = end - start;
+    let length = delta.distance();
+    let grow = |cap: StrokeCap| {
+        if cap == StrokeCap::Square {
+            half_width / length
+        } else {
+            0.0
+        }
+    };
+    let (back, ahead) = (grow(start_cap), grow(end_cap));
+    line(LineGeometry::new(
+        Point::new(start.x - delta.x * back, start.y - delta.y * back),
+        Point::new(end.x + delta.x * ahead, end.y + delta.y * ahead),
+        with_cap(StrokeCap::Butt),
+    ));
+    for (point, cap) in [(start, start_cap), (end, end_cap)] {
+        if cap == StrokeCap::Round {
+            line(LineGeometry::new(point, point, with_cap(StrokeCap::Round)));
         }
     }
 }

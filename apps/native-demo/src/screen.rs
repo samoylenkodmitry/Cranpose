@@ -61,6 +61,7 @@ pub(crate) fn content(state: DemoState, native_children: bool, website: Rc<str>)
                     move |event| match event {
                         WebViewEvent::Loaded(url) => status.set(format!("Loaded: {url}")),
                         WebViewEvent::Failed(message) => status.set(format!("Failed: {message}")),
+                        WebViewEvent::Message(payload) => status.set(format!("Message: {payload}")),
                     },
                 );
                 Text(status.value(), Modifier::empty(), body_style());

@@ -1,8 +1,8 @@
 use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
-    GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
-    checked_usize_to_u32,
+    GroupRecord, LARGE_NODE_LEN_SENTINEL, NODE_RECORD_CHILD_GROUPS_SPILL, NODE_SOURCE_SPILL_ID,
+    NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession, checked_usize_to_u32,
 };
 use crate::{NodeId, PackedNodeId};
 
@@ -248,6 +248,79 @@ impl SlotWriteSession<'_> {
         Some((group_index, frame.node_cursor))
     }
 
+    // Records a newly emitted node at the end of the open group, returning
+    // `None` when inserted (8 B register return with no `sret`) and `Some`
+    // only on rare replacement or reuse.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn record_new_node_with_parent(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<NodeSlotUpdate>> {
+        let source = self.state.mix_branch_fold(source);
+        if let Some(frame) = self.state.group_stack.last_mut()
+            && let group_index = frame.group_index
+            && let Some(group) = self.table.groups.get_mut(group_index)
+            && group.anchor == frame.group_anchor
+            && let len = group.node_len_inline
+            && frame.node_cursor == usize::from(len)
+            && len < LARGE_NODE_LEN_SENTINEL - 1
+            && frame.ended_children < u32::from(NODE_RECORD_CHILD_GROUPS_SPILL)
+            && (group.node_start as usize) + frame.node_cursor == self.table.nodes.raw_len()
+            && group.subtree_node_count < u32::MAX
+        {
+            let source_id = self.table.source_interner.intern(source);
+            if source_id != NODE_SOURCE_SPILL_ID {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "bounded below NODE_RECORD_CHILD_GROUPS_SPILL (u16)"
+                )]
+                let record = NodeRecord::active_inline(
+                    id,
+                    parent_id,
+                    generation,
+                    frame.ended_children as u16,
+                    source_id,
+                );
+                self.table.nodes.push_at_end(record);
+                group.node_len_inline = len + 1;
+                group.subtree_node_count += 1;
+                frame.advance_node_cursor();
+                frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
+                self.state.has_pending_ancestor_spans = true;
+                return None;
+            }
+        }
+        self.record_new_node_with_parent_slow(id, generation, parent_id, source)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_new_node_with_parent_slow(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<NodeSlotUpdate>> {
+        match self.record_node_with_parent_slow(id, generation, parent_id, source) {
+            NodeSlotUpdate::Inserted {
+                id: recorded_id,
+                generation: recorded_generation,
+            } => {
+                debug_assert_eq!(recorded_id, id, "inserted slot must record emitted node id");
+                debug_assert_eq!(
+                    recorded_generation, generation,
+                    "inserted slot must record emitted generation"
+                );
+                None
+            }
+            other => Some(Box::new(other)),
+        }
+    }
+
     pub(crate) fn record_node_with_parent(
         &mut self,
         id: NodeId,
@@ -255,7 +328,21 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
-        let source = self.state.mix_branch_fold(source);
+        match self.record_new_node_with_parent(id, generation, parent_id, source) {
+            None => NodeSlotUpdate::Inserted { id, generation },
+            Some(other) => *other,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_node_with_parent_slow(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> NodeSlotUpdate {
         let Some(frame) = self.state.group_stack.last_mut() else {
             log::error!(
                 "slot writer record_node_with_parent called with an empty group stack; id={id}"

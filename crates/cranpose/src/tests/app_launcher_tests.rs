@@ -1,4 +1,5 @@
 use super::*;
+use crate::{FontLoadError, text::FontWeight};
 
 #[cfg(all(
     feature = "embed",

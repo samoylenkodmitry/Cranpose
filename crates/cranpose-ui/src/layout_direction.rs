@@ -5,7 +5,9 @@
 //! direction — a code block, a phone number, a language picker — without
 //! reversing the rest of the interface with it.
 
-use cranpose_core::{CompositionLocalProvider, StaticCompositionLocal, staticCompositionLocalOf};
+use cranpose_core::{
+    CompositionLocalProvider, StaticCompositionLocal, staticCompositionLocalOf, try_with_composer,
+};
 pub use cranpose_ui_layout::LayoutDirection;
 
 /// The [`StaticCompositionLocal`] carrying the current layout direction.
@@ -30,6 +32,13 @@ pub fn layout_direction() -> LayoutDirection {
             .get_or_init(|| staticCompositionLocalOf(LayoutDirection::default))
             .current()
     })
+}
+
+// Whether the composition that builds a modifier lays out right to left. A
+// modifier built outside composition has no locals to read and reads left to
+// right.
+pub(crate) fn composed_right_to_left() -> bool {
+    try_with_composer(|_| layout_direction()).is_some_and(LayoutDirection::is_rtl)
 }
 
 /// Runs `content` in `direction`.

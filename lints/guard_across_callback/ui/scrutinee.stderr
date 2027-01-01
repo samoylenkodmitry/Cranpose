@@ -1,0 +1,68 @@
+warning: a callback runs while a RefCell borrow or lock guard is alive
+  --> $DIR/scrutinee.rs:11:20
+   |
+LL |         Some(_) => callback(),
+   |                    ^^^^^^^^^^
+   |
+note: the temporary guard stays alive while this branch runs
+  --> $DIR/scrutinee.rs:10:11
+   |
+LL |     match cell.borrow().first().copied() {
+   |           ^^^^^^^^^^^^^
+   = help: store an owned result in a local before testing it
+   = note: `#[warn(guard_across_callback)]` on by default
+
+warning: a callback runs while a RefCell borrow or lock guard is alive
+  --> $DIR/scrutinee.rs:15:9
+   |
+LL |         notify(callback);
+   |         ^^^^^^^^^^^^^^^^
+   |
+note: the temporary guard stays alive while this branch runs
+  --> $DIR/scrutinee.rs:14:22
+   |
+LL |     if let Some(_) = cell.borrow_mut().pop() {
+   |                      ^^^^^^^^^^^^^^^^^
+   = help: store an owned result in a local before testing it
+
+warning: a callback runs while a RefCell borrow or lock guard is alive
+  --> $DIR/scrutinee.rs:20:9
+   |
+LL |         callback();
+   |         ^^^^^^^^^^
+   |
+note: the temporary guard stays alive while this branch runs
+  --> $DIR/scrutinee.rs:19:25
+   |
+LL |     while let Some(_) = lock.lock().unwrap().pop() {
+   |                         ^^^^^^^^^^^^^^^^^^^^
+   = help: store an owned result in a local before testing it
+
+warning: a callback runs while a RefCell borrow or lock guard is alive
+  --> $DIR/scrutinee.rs:38:16
+   |
+LL |         _ if { callback(); false } => {}
+   |                ^^^^^^^^^^
+   |
+note: the temporary guard stays alive while this branch runs
+  --> $DIR/scrutinee.rs:37:12
+   |
+LL |     match *cell.borrow() {
+   |            ^^^^^^^^^^^^^
+   = help: store an owned result in a local before testing it
+
+warning: a callback runs while a RefCell borrow or lock guard is alive
+  --> $DIR/scrutinee.rs:41:49
+   |
+LL |     if let Some(_) = cell.borrow().first() && { callback(); true } {}
+   |                                                 ^^^^^^^^^^
+   |
+note: the temporary guard stays alive while this branch runs
+  --> $DIR/scrutinee.rs:41:22
+   |
+LL |     if let Some(_) = cell.borrow().first() && { callback(); true } {}
+   |                      ^^^^^^^^^^^^^
+   = help: store an owned result in a local before testing it
+
+warning: 5 warnings emitted
+

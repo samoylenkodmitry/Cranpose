@@ -54,6 +54,7 @@ use crate::{
         TextureView, Tlas, TrackingData,
     },
     resource_log,
+    short_sort::sort_short,
     snatch::{SnatchGuard, SnatchLock, Snatchable},
     timestamp_normalization::TIMESTAMP_NORMALIZATION_BUFFER_USES,
     track::{BindGroupStates, DeviceTracker, TrackerIndexAllocators, UsageScope, UsageScopePool},
@@ -71,6 +72,7 @@ use wgpu_sync::atomic::AtomicU64;
 pub(crate) struct CommandIndices {
     /// The index of the last command submission that was attempted.
     ///
+    /// A submission that ended before it reached the HAL queue does not count.
     /// Note that `fence` may never be signalled with this value, if the command
     /// submission failed. If you need to wait for everything running on a
     /// `Queue` to complete, wait for [`last_successful_submission_index`].
@@ -247,6 +249,8 @@ pub struct Device {
 
     pub(crate) command_allocator: command::CommandAllocator,
 
+    pub(crate) pass_lists: command::PassLists,
+
     /// Holding this lock for writing also serializes the operations on the
     /// device's [`hal::Queue`] that must be externally synchronized:
     /// submission, presentation, waiting for idle, and surface configuration.
@@ -351,6 +355,7 @@ const _: () = {
             empty_bgl,
             label,
             command_allocator,
+            pass_lists,
             command_indices,
             last_successful_submission_index,
             fence,
@@ -387,6 +392,7 @@ const _: () = {
         _check_bound(empty_bgl);
         _check_bound(label);
         _check_bound(command_allocator);
+        _check_bound(pass_lists);
         _check_bound(command_indices);
         _check_bound(last_successful_submission_index);
         _check_bound(fence);
@@ -757,6 +763,7 @@ impl Device {
                 ),
                 label: desc.label.to_string(),
                 command_allocator,
+                pass_lists: command::PassLists::new(),
                 command_indices: RwLock::new(
                     rank::DEVICE_COMMAND_INDICES,
                     CommandIndices {
@@ -3114,6 +3121,16 @@ impl Device {
         }
     }
 
+    /// How many GL programs that the page linked ahead no pipeline took yet.
+    /// See `hal::gles::Device::programs_linked_ahead`.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return device.programs_linked_ahead();
+        }
+        0
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {
@@ -4340,14 +4357,14 @@ impl Device {
 
         used.optimize();
 
-        hal_entries.sort_by_key(|entry| entry.binding);
+        sort_short(&mut hal_entries, |entry| entry.binding);
         for (a, b) in hal_entries.iter().zip(hal_entries.iter().skip(1)) {
             if a.binding == b.binding {
                 return Err(Error::DuplicateBinding(a.binding));
             }
         }
 
-        dynamic_binding_info.sort_by_key(|i| i.binding_idx);
+        sort_short(&mut dynamic_binding_info, |i| i.binding_idx);
 
         let hal_desc = hal::BindGroupDescriptor {
             label: desc.label.to_hal(self.instance_flags),

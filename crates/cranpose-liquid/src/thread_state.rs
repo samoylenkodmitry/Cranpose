@@ -1,9 +1,13 @@
-use std::cell::{Cell, OnceCell};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::Weak,
+};
 
 use cranpose_core::CompositionLocal;
 
 use crate::{
     appearance::GlassTintAmount,
+    glass_touch::TouchedGlass,
     theme::{LiquidColors, LiquidSegmentedStyle, LiquidTypography},
 };
 
@@ -15,6 +19,8 @@ pub(crate) struct LiquidThreadState {
     pub(crate) segmented: OnceCell<CompositionLocal<Option<LiquidSegmentedStyle>>>,
     pub(crate) themed: OnceCell<CompositionLocal<bool>>,
     pub(crate) glass_light_return: Cell<(f32, f32)>,
+    // The glass that holds the finger. A press reaches the upper glass first.
+    pub(crate) touched_glass: RefCell<Weak<TouchedGlass>>,
 }
 
 impl LiquidThreadState {
@@ -27,6 +33,7 @@ impl LiquidThreadState {
             segmented: OnceCell::new(),
             themed: OnceCell::new(),
             glass_light_return: Cell::new((0.0, 1.0)),
+            touched_glass: RefCell::new(Weak::new()),
         }
     }
 }

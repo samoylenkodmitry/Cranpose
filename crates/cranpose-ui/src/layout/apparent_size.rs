@@ -2,6 +2,7 @@
 //! the nearest size that keeps the constraints of its measure. Content that
 //! breaks them is centered on that size.
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::Constraints;
 
 use crate::modifier::{Point, Size};
@@ -63,7 +64,7 @@ impl Centered {
     #[inline(never)]
     fn on_pixels(size: Size, constraints: Constraints, density: f32) -> Option<Self> {
         let nearest = nearest_size(size, constraints);
-        let density = if density.is_finite() && density > 0.0 {
+        let density = if is_finite_positive(density) {
             density
         } else {
             1.0

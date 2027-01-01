@@ -319,6 +319,18 @@ fn vertical_distance(y: f32, top: f32, bottom: f32) -> f32 {
     }
 }
 
+/// Names the text and the selection that a field holds, without the text: two
+/// equal stamps mean that neither changed in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldTextStamp {
+    /// The field, as [`FocusedTextFieldHandler::target_node`] names it.
+    pub field: Option<cranpose_core::NodeId>,
+    /// Grows with each change of the field's text.
+    pub text_revision: u64,
+    /// The selected bytes of the text, or the caret.
+    pub selection: cranpose_foundation::text::TextRange,
+}
+
 /// Handler trait for focused text field operations.
 /// Stored in focus module for O(1) key/clipboard dispatch.
 pub trait FocusedTextFieldHandler {
@@ -356,6 +368,10 @@ pub trait FocusedTextFieldHandler {
     /// non-empty selection was deleted.
     fn delete_selection(&self) -> bool {
         false
+    }
+    /// Which text and selection this field holds.
+    fn text_stamp(&self) -> Option<FieldTextStamp> {
+        None
     }
     /// Whether an undo step is available in this field.
     fn can_undo(&self) -> bool {
@@ -697,6 +713,8 @@ pub fn request_focus(
         return;
     }
 
+    crate::selection_container::clear_active_selection();
+    crate::selection_press::hold_field_selection();
     let previous_field = focused_field_node();
     let gaining_field = handler.node_id();
     let show_keyboard = handler.show_keyboard_on_focus();
@@ -841,6 +859,16 @@ pub fn dispatch_undo() -> bool {
 /// Returns true if an edit was redone.
 pub fn dispatch_redo() -> bool {
     crate::render_state::with_text_field_focus(TextFieldFocusState::dispatch_redo)
+}
+
+/// Which text and selection the focused field holds, or `None` when no field
+/// is focused.
+pub fn focused_text_stamp() -> Option<FieldTextStamp> {
+    crate::render_state::with_text_field_focus(|state| {
+        state
+            .focused_handler()
+            .and_then(|handler| handler.text_stamp())
+    })
 }
 
 /// Whether the focused text field currently has an undo step available.

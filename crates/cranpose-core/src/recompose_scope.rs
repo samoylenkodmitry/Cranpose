@@ -322,10 +322,10 @@ impl RecomposeScope {
         self.inner.is_effectively_active(scope_activity_epoch())
     }
 
-    fn enqueue_invalidation(&self) {
+    fn enqueue_invalidation(&self, batch: Option<&mut runtime::InvalidationBatch>) {
         self.inner.flags.set(ScopeFlag::Invalid, true);
         if self.is_effectively_active() && self.may_queue() {
-            self.queue_recompose();
+            self.queue_recompose(batch);
         }
     }
 
@@ -338,22 +338,37 @@ impl RecomposeScope {
             .either(ScopeFlag::Enqueued, ScopeFlag::Pending)
     }
 
-    fn queue_recompose(&self) {
+    fn queue_recompose(&self, batch: Option<&mut runtime::InvalidationBatch>) {
         self.inner.flags.set(ScopeFlag::Enqueued, true);
-        self.inner.runtime.register_invalid_scope(self.downgrade());
+        let weak = self.downgrade();
+        match batch {
+            Some(batch) => self
+                .inner
+                .runtime
+                .register_invalid_scope_in_batch(weak, batch),
+            None => self.inner.runtime.register_invalid_scope(weak),
+        }
     }
 
     pub(crate) fn invalidate(&self) {
-        self.record_unknown_invalidation_source();
-        self.enqueue_invalidation();
+        self.invalidate_with(None);
     }
 
-    pub(crate) fn invalidate_from_state(&self, state_id: StateId) {
+    pub(crate) fn invalidate_with(&self, batch: Option<&mut runtime::InvalidationBatch>) {
+        self.record_unknown_invalidation_source();
+        self.enqueue_invalidation(batch);
+    }
+
+    pub(crate) fn invalidate_from_state_with(
+        &self,
+        state_id: StateId,
+        batch: Option<&mut runtime::InvalidationBatch>,
+    ) {
         self.record_state_invalidation_source(state_id);
         if self.inner.read_cursor.get() != NOT_READING {
             self.note_running_write(state_id);
         }
-        self.enqueue_invalidation();
+        self.enqueue_invalidation(batch);
     }
 
     pub(crate) fn mark_recomposed(&self) {
@@ -559,7 +574,7 @@ impl RecomposeScope {
             && self.is_effectively_active()
             && self.may_queue()
         {
-            self.queue_recompose();
+            self.queue_recompose(None);
         }
     }
 
@@ -635,7 +650,7 @@ impl RecomposeScope {
     pub(crate) fn set_pending(&self, pending: bool) {
         self.inner.flags.set(ScopeFlag::Pending, pending);
         if !pending && self.is_invalid() {
-            self.enqueue_invalidation();
+            self.enqueue_invalidation(None);
         }
     }
 }

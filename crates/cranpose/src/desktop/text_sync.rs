@@ -73,12 +73,15 @@ pub(super) fn handle_surface_keyboard_input(
     event: winit::event::KeyEvent,
     context: &SurfaceTextContext<'_>,
 ) -> bool {
+    let before = surface.text_selection_stamp();
     let mut changed = dispatch_keyboard_input(surface, current_modifiers, event);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if drain_pending_text_menu(surface, context.window, context.text_menu) {
         changed = true;
     }
-    surface.sync_selection_to_primary();
+    if surface.text_selection_stamp() != before {
+        surface.sync_selection_to_primary();
+    }
     if let Some(tracker) = context.ime {
         tracker.mark_dirty();
     }
@@ -274,9 +277,13 @@ impl App {
     ) -> Option<WindowEvent> {
         note_ime_window_event(Some(&native.ime), &event);
         if let Some(mut surface) = native_surface(app, native)
-            && self
-                .drag_and_drop
-                .handle(event_loop, native.window.as_ref(), &event, &mut surface)
+            && self.drag_and_drop.handle(
+                event_loop,
+                native.window.as_ref(),
+                native.platform.scale_factor(),
+                &event,
+                &mut surface,
+            )
         {
             return None;
         }
@@ -403,38 +410,20 @@ impl App {
             return;
         };
         let active_root = app.active_root();
-        let actions = self.application_menu.take_pending_actions();
+        let Some(mut surface) = app.surface(active_root) else {
+            return;
+        };
         let mut changed = false;
-        if !actions.is_empty() {
-            if let Some(mut surface) = app.surface(active_root) {
-                for action in actions {
-                    changed |= dispatch_text_menu_action(&mut surface, action);
-                }
-            } else {
-                let mut surface = app.primary();
-                for action in actions {
-                    changed |= dispatch_text_menu_action(&mut surface, action);
-                }
-            }
+        for action in self.application_menu.take_pending_actions() {
+            changed |= dispatch_text_menu_action(&mut surface, action);
         }
-        let has_focused_field = app
-            .app_context()
-            .enter(cranpose_ui::text_field_focus::has_focused_field);
-        let edit_count = app.primary().ime_edit_count();
-        let selection = app.primary().active_selection_state();
         let sync_key = EditMenuSyncKey {
             active_root,
-            has_focused_field,
-            edit_count,
-            selection,
+            selection: surface.text_selection_stamp(),
         };
-        if changed || self.application_menu.needs_model_sync(sync_key) {
-            let model = if let Some(mut surface) = app.surface(active_root) {
-                build_menu_bar_model(&mut surface)
-            } else {
-                build_menu_bar_model(&mut app.primary())
-            };
-            self.application_menu.sync_edit_model(sync_key, model);
+        if self.application_menu.needs_model_sync(sync_key) {
+            self.application_menu
+                .sync_edit_model(sync_key, build_menu_bar_model(&mut surface));
         }
         if changed {
             match active_root {

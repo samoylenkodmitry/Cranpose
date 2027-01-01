@@ -53,6 +53,8 @@ define_class!(
                 }
                 _ => {}
             }
+            #[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
+            crate::apple::media_route::refresh_route_state();
         }
     }
 );

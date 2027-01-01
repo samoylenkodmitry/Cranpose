@@ -1,13 +1,21 @@
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::float::{at_least, at_most, within};
 use cranpose_ui_layout::{
     Axis, Constraints, FlexParentData, MeasurePolicy, MeasureResult, MeasureScope, ParentData,
     Placement, bias_offset,
 };
 
+mod direct;
+mod hold;
 mod intrinsics;
+mod place;
+#[cfg(not(target_os = "espidf"))]
+mod two_plain;
 mod weight_shares;
 
+pub(in crate::layout) use direct::{DirectFlexMeasurement, DirectFlexParent};
+use direct::{FlexSource, PlacementSink};
 use intrinsics::ChildIntrinsic;
+use place::CrossPlacementHint;
 use weight_shares::WeightShares;
 
 use super::{
@@ -15,8 +23,9 @@ use super::{
     pixel_grid::PixelGrid,
     spare_flex_lists::{ChildCrossPlacement, FlexMeasuredChild, SpareFlexLists},
 };
-use crate::layout::core::{
-    Arrangement, HorizontalAlignment, LinearArrangement, Measurables, VerticalAlignment,
+use crate::layout::{
+    core::{HorizontalAlignment, LinearArrangement, Measurables, VerticalAlignment},
+    modifier_chain_measure::Outcome,
 };
 
 /// Unified Flex layout policy that powers both Row and Column.
@@ -135,6 +144,9 @@ impl FlexMeasurePolicy {
         cross_axis_alignment: CrossAxisAlignment,
         density: f32,
     ) -> Self {
+        crate::layout::modifier_chain_measure::register_direct_flex_measure(
+            Self::measure_and_settle,
+        );
         Self {
             axis,
             main_axis_arrangement,
@@ -172,7 +184,7 @@ impl FlexMeasurePolicy {
         )
     }
 
-    fn get_axis_constraints(&self, constraints: Constraints) -> (f32, f32, f32, f32) {
+    pub(super) fn get_axis_constraints(&self, constraints: Constraints) -> (f32, f32, f32, f32) {
         match self.axis {
             Axis::Horizontal => (
                 constraints.min_width,
@@ -189,7 +201,7 @@ impl FlexMeasurePolicy {
         }
     }
 
-    fn make_constraints(
+    pub(super) fn make_constraints(
         &self,
         min_main: f32,
         max_main: f32,
@@ -212,17 +224,26 @@ impl FlexMeasurePolicy {
         }
     }
 
-    fn get_main_axis_size(&self, width: f32, height: f32) -> f32 {
+    pub(super) fn get_main_axis_size(&self, width: f32, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => width,
             Axis::Vertical => height,
         }
     }
 
-    fn get_cross_axis_size(&self, width: f32, height: f32) -> f32 {
+    pub(super) fn get_cross_axis_size(&self, width: f32, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => height,
             Axis::Vertical => width,
+        }
+    }
+
+    #[inline]
+    fn default_cross_placement(&self) -> ChildCrossPlacement {
+        match self.cross_axis_alignment {
+            CrossAxisAlignment::Start => ChildCrossPlacement::Start,
+            CrossAxisAlignment::Center => ChildCrossPlacement::Center,
+            CrossAxisAlignment::End => ChildCrossPlacement::End,
         }
     }
 
@@ -250,69 +271,85 @@ impl FlexMeasurePolicy {
     // one pass. Each child is offered only the main-axis space the ones before
     // it leave, as `RowColumnMeasurementHelper` offers it, and spacing after a
     // child never runs past the main axis.
-    fn measure_fixed_and_collect(
+    fn measure_fixed_and_collect<S: FlexSource>(
         &self,
-        measurables: Measurables<'_>,
+        measurables: S,
         children: &mut [FlexMeasuredChild],
         (max_main, max_cross): (f32, f32),
         spacing: f32,
     ) -> FixedPassSummary {
         let main_axis_bounded = max_main.is_finite();
+        let default_cross = self.default_cross_placement();
+        let last = children.len().saturating_sub(1);
+        let mut cross_finite = 0.0_f32;
         let mut summary = FixedPassSummary {
             fixed_space: 0.0,
             fixed_main: 0.0,
             max_cross_size: 0.0,
             before_baseline: 0.0,
             after_baseline: 0.0,
-            child_cross_align: self.cross_axis_alignment != CrossAxisAlignment::Start,
+            uniform_cross_align: true,
             weighted_count: 0,
             total_weight: 0.0,
         };
-        for (slot, measurable) in children.iter_mut().zip(measurables) {
-            let data = measurable.flex_parent_data();
-            let mut cross_placement = self.child_cross_placement(data);
-            summary.child_cross_align |= !matches!(cross_placement, ChildCrossPlacement::Start);
-            if data.has_weight() {
-                summary.weighted_count += 1;
-                summary.total_weight += data.weight;
-                *slot = FlexMeasuredChild::weighted(data, cross_placement);
-                continue;
-            }
+        for (index, slot) in children.iter_mut().enumerate() {
+            let (mut cross_placement, row_baseline) =
+                if let Some(data) = measurables.flex_parent_data_if_present(index) {
+                    let placement = self.child_cross_placement(data);
+                    summary.uniform_cross_align &= matches!(
+                        (self.cross_axis_alignment, placement),
+                        (CrossAxisAlignment::Start, ChildCrossPlacement::Start)
+                            | (CrossAxisAlignment::Center, ChildCrossPlacement::Center)
+                            | (CrossAxisAlignment::End, ChildCrossPlacement::End)
+                    );
+                    if data.has_weight() {
+                        summary.weighted_count += 1;
+                        summary.total_weight += data.weight;
+                        *slot = FlexMeasuredChild::weighted(data, placement);
+                        continue;
+                    }
+                    (
+                        placement,
+                        self.axis == Axis::Horizontal && data.row_baseline,
+                    )
+                } else {
+                    (default_cross, false)
+                };
             let available_main = if main_axis_bounded {
-                (max_main - summary.fixed_space).max(0.0)
+                at_least(max_main - summary.fixed_space, 0.0)
             } else {
                 max_main
             };
-            let placeable =
-                measurable.measure(self.make_constraints(0.0, available_main, 0.0, max_cross));
-            let (width, height) = (placeable.width(), placeable.height());
+            let child_constraints = self.make_constraints(0.0, available_main, 0.0, max_cross);
+            let (node_id, width, height) = if row_baseline {
+                measure_baseline_child(
+                    measurables,
+                    index,
+                    child_constraints,
+                    &mut cross_placement,
+                    &mut summary,
+                )
+            } else {
+                let (node_id, size) = measurables.measure_size(index, child_constraints);
+                (node_id, size.width, size.height)
+            };
             let main_size = self.get_main_axis_size(width, height);
             let cross_size = self.get_cross_axis_size(width, height);
-            let spacing_after = if main_axis_bounded {
-                spacing.min(available_main - main_size).max(0.0)
-            } else {
-                spacing
-            };
-            summary.fixed_space += main_size + spacing_after;
+            if index < last || summary.weighted_count > 0 {
+                let spacing_after = if main_axis_bounded {
+                    at_least(at_most(available_main - main_size, spacing), 0.0)
+                } else {
+                    spacing
+                };
+                summary.fixed_space += main_size + spacing_after;
+            }
             summary.fixed_main += main_size;
-            summary.max_cross_size = summary.max_cross_size.max(cross_size);
-            if !cross_size.is_finite() {
-                summary.child_cross_align = true;
-            }
-            if self.axis == Axis::Horizontal && data.row_baseline {
-                cross_placement = read_child_baseline(
-                    &placeable,
-                    height,
-                    &mut summary.before_baseline,
-                    &mut summary.after_baseline,
-                );
-            }
-            *slot = FlexMeasuredChild::measured(
-                placeable.node_id(),
-                main_size,
-                cross_size,
-                cross_placement,
-            );
+            summary.max_cross_size = at_least(cross_size, summary.max_cross_size);
+            cross_finite += cross_size * 0.0;
+            *slot = FlexMeasuredChild::measured(node_id, main_size, cross_size, cross_placement);
+        }
+        if cross_finite != 0.0 {
+            summary.uniform_cross_align = false;
         }
         summary
     }
@@ -321,10 +358,30 @@ impl FlexMeasurePolicy {
         self.main_axis_arrangement.spacing(self.density)
     }
 
+    #[inline]
+    pub(super) fn resolve_spacing(&self, grid: PixelGrid) -> (f32, f32) {
+        match self.main_axis_arrangement {
+            LinearArrangement::SpacedBy(spacing_dp)
+            | LinearArrangement::SpacedByAligned {
+                spacing: spacing_dp,
+                ..
+            } => {
+                let non_neg = at_least(spacing_dp, 0.0);
+                if grid.is_snapped() {
+                    let px = grid.to_px_snapped(non_neg);
+                    (px, grid.px_to_dp_snapped(px))
+                } else {
+                    (non_neg, non_neg)
+                }
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
     #[inline(never)]
-    fn measure_weighted_children(
+    fn measure_weighted_children<S: FlexSource>(
         &self,
-        measurables: Measurables<'_>,
+        measurables: S,
         children: &mut [FlexMeasuredChild],
         (max_main, max_cross): (f32, f32),
         spacing: f32,
@@ -342,7 +399,7 @@ impl FlexMeasurePolicy {
             )
         });
         let mut weighted_main = 0.0_f32;
-        for (child, measurable) in children.iter_mut().zip(measurables) {
+        for (index, child) in children.iter_mut().enumerate() {
             let Some(weight) = child.weight else {
                 continue;
             };
@@ -353,18 +410,19 @@ impl FlexMeasurePolicy {
             } else {
                 self.make_constraints(0.0, max_main, 0.0, max_cross)
             };
-            let placeable = measurable.measure(constraints);
+            let placeable = measurables.measure(index, constraints);
             let (width, height) = (placeable.width(), placeable.height());
             let main_size = self.get_main_axis_size(width, height);
             let cross_size = self.get_cross_axis_size(width, height);
             weighted_main += main_size;
             summary.max_cross_size = summary.max_cross_size.max(cross_size);
             if !cross_size.is_finite() {
-                summary.child_cross_align = true;
+                summary.uniform_cross_align = false;
             }
             let cross_placement = if self.axis == Axis::Horizontal
                 && matches!(child.cross_placement, ChildCrossPlacement::BaselineNone)
             {
+                summary.uniform_cross_align = false;
                 read_child_baseline(
                     &placeable,
                     height,
@@ -384,167 +442,17 @@ impl FlexMeasurePolicy {
         weighted_main
     }
 
-    #[inline]
-    fn push_child_placement(
+    fn measure_children_core<S: FlexSource, T: PlacementSink>(
         &self,
-        child: &FlexMeasuredChild,
-        main_pos: f32,
-        (container_cross, before_baseline, container_width): (f32, f32, f32),
-        placements: &mut Vec<Placement>,
-    ) {
-        let cross_pos = self.cross_axis_position(child, container_cross, before_baseline);
-        let (x, y, child_width) = match self.axis {
-            Axis::Horizontal => (main_pos, cross_pos, child.main),
-            Axis::Vertical => (cross_pos, main_pos, child.cross),
-        };
-        let x = self
-            .layout_direction
-            .place_x(x, container_width, child_width);
-        placements.push(Placement::new(child.node_id, x, y, 0.0));
-    }
-
-    fn push_simple_placement(
-        &self,
-        child: &FlexMeasuredChild,
-        main_pos: f32,
-        cross_origin: CrossOrigin,
-        placements: &mut Vec<Placement>,
-    ) {
-        match cross_origin {
-            CrossOrigin::Direct => {
-                let (x, y) = match self.axis {
-                    Axis::Horizontal => (main_pos, 0.0),
-                    Axis::Vertical => (0.0, main_pos),
-                };
-                placements.push(Placement::new(child.node_id, x, y, 0.0));
-            }
-            CrossOrigin::Aligned(cross_bounds) => {
-                self.push_child_placement(child, main_pos, cross_bounds, placements);
-            }
-        }
-    }
-
-    fn try_place_simple(
-        &self,
-        arrangement: LinearArrangement,
-        (container_main, container_cross, before_baseline): (f32, f32, f32),
-        children: &[FlexMeasuredChild],
-        child_cross_align: CrossPlacementHint,
-        placements: &mut Vec<Placement>,
-    ) -> bool {
-        let grid = PixelGrid::new(self.density);
-        if !grid.is_snapped() {
-            return false;
-        }
-        let container_width = match self.axis {
-            Axis::Horizontal => container_main,
-            Axis::Vertical => container_cross,
-        };
-        let cross_origin = if !self.layout_direction.is_rtl()
-            && matches!(child_cross_align, CrossPlacementHint::AllStart)
-            && container_cross.is_finite()
-        {
-            CrossOrigin::Direct
-        } else {
-            CrossOrigin::Aligned((container_cross, before_baseline, container_width))
-        };
-
-        match arrangement {
-            LinearArrangement::Start => {
-                placements.reserve(children.len());
-                let mut cursor_px = 0.0_f32;
-                for child in children {
-                    let pos_px = if cursor_px < 8_388_608.0 {
-                        cursor_px
-                    } else {
-                        whole::floor(cursor_px + 0.5)
-                    };
-                    cursor_px += grid.to_px(child.main);
-                    self.push_simple_placement(
-                        child,
-                        grid.px_to_dp(pos_px),
-                        cross_origin,
-                        placements,
-                    );
-                }
-                true
-            }
-            LinearArrangement::SpacedBy(spacing_dp) => {
-                placements.reserve(children.len());
-                let total_px = grid.to_px(container_main);
-                let spacing_px = grid.to_px(spacing_dp.max(0.0));
-                let mut occupied_px = 0.0_f32;
-                for child in children {
-                    let size_px = grid.to_px(child.main);
-                    let pos_px = occupied_px.min(total_px - size_px);
-                    let end_px = pos_px + size_px;
-                    occupied_px = end_px + spacing_px.min(total_px - end_px);
-                    self.push_simple_placement(
-                        child,
-                        grid.px_to_dp(pos_px),
-                        cross_origin,
-                        placements,
-                    );
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn place_arranged(
-        &self,
-        arrangement: LinearArrangement,
-        (container_main, container_cross, before_baseline, container_width): (f32, f32, f32, f32),
-        children: &[FlexMeasuredChild],
-        (main_sizes, main_positions): (&mut [f32], &mut [f32]),
-        placements: &mut Vec<Placement>,
-    ) {
-        for (dst, child) in main_sizes.iter_mut().zip(children) {
-            *dst = child.main;
-        }
-        arrangement.arrange(self.density, container_main, main_sizes, main_positions);
-        placements.reserve(children.len());
-        for (child, &main_pos) in children.iter().zip(main_positions.iter()) {
-            self.push_child_placement(
-                child,
-                main_pos,
-                (container_cross, before_baseline, container_width),
-                placements,
-            );
-        }
-    }
-
-    #[inline(never)]
-    fn place_arranged_small(
-        &self,
-        arrangement: LinearArrangement,
-        container_bounds: (f32, f32, f32, f32),
-        children: &[FlexMeasuredChild],
-        placements: &mut Vec<Placement>,
-    ) {
-        let mut main_sizes = [0.0_f32; SMALL_FLEX_CHILDREN];
-        let mut main_positions = [0.0_f32; SMALL_FLEX_CHILDREN];
-        let count = children.len();
-        self.place_arranged(
-            arrangement,
-            container_bounds,
-            children,
-            (&mut main_sizes[..count], &mut main_positions[..count]),
-            placements,
-        );
-    }
-
-    fn measure_children_into(
-        &self,
-        measurables: Measurables<'_>,
+        measurables: S,
         constraints: Constraints,
         children: &mut [FlexMeasuredChild],
         main_scratch: Option<(&mut Vec<f32>, &mut Vec<f32>)>,
-        placements: &mut Vec<Placement>,
-    ) -> cranpose_ui_layout::Measurement {
+        (sink, hold): (&mut T, Option<&mut crate::widgets::nodes::MeasuredHold>),
+    ) -> (cranpose_ui_layout::Measurement, Outcome) {
         let bounds = self.get_axis_constraints(constraints);
-        let spacing = self.spacing();
+        let grid = PixelGrid::new(self.density);
+        let (spacing_px, spacing) = self.resolve_spacing(grid);
         let mut summary =
             self.measure_fixed_and_collect(measurables, children, (bounds.1, bounds.3), spacing);
         let num_children = children.len();
@@ -564,21 +472,54 @@ impl FlexMeasurePolicy {
         } else {
             0.0
         };
+        let total_main = summary.fixed_main + weighted_main + total_spacing;
         let (arrangement, container, size) = self.resolve_container(
             bounds,
             (
-                summary.fixed_main + weighted_main + total_spacing,
+                total_main,
                 summary.max_cross_size,
                 summary.before_baseline,
                 summary.after_baseline,
             ),
         );
-        let cross_hint = if summary.child_cross_align {
-            CrossPlacementHint::Aligned
+        if sink.is_discarded() {
+            return (size.into(), Outcome::Discarded);
+        }
+        // Compute the hold before `sink` settles children, because settling
+        // clears `measured_this_pass` on direct child records.
+        if let Some(out_hold) = hold {
+            let actual = crate::modifier::Size {
+                width: container.0,
+                height: container.1,
+            };
+            let natural = crate::modifier::Size {
+                width: total_main,
+                height: summary.max_cross_size,
+            };
+            *out_hold = if summary.weighted_count == 0 && actual == natural {
+                self.measure_hold_for_unweighted(measurables, children, bounds.1, spacing, size)
+            } else {
+                debug_assert!(
+                    self.measure_hold_for(measurables, constraints, size)
+                        .is_none(),
+                    "FlexMeasurePolicy skipped a non-None measure_hold"
+                );
+                crate::widgets::nodes::MeasuredHold::None
+            };
+        }
+        let cross_hint = if summary.uniform_cross_align {
+            CrossPlacementHint::Uniform(self.cross_axis_alignment)
         } else {
-            CrossPlacementHint::AllStart
+            CrossPlacementHint::General
         };
-        if !self.try_place_simple(arrangement, container, children, cross_hint, placements) {
+        if !self.try_place_simple(
+            arrangement,
+            (grid, spacing_px),
+            container,
+            children,
+            cross_hint,
+            sink,
+        ) {
             let placement_bounds = (container.0, container.1, container.2, size.width);
             match main_scratch {
                 Some((main_sizes, main_positions)) => {
@@ -589,26 +530,104 @@ impl FlexMeasurePolicy {
                         placement_bounds,
                         children,
                         (main_sizes, main_positions),
-                        placements,
+                        sink,
                     );
                 }
                 None => {
-                    self.place_arranged_small(arrangement, placement_bounds, children, placements);
+                    self.place_arranged_small(arrangement, placement_bounds, children, sink);
                 }
             }
         }
-        size.into()
+        sink.finish();
+        (size.into(), Outcome::Stands)
     }
 
-    fn resolve_container(
+    fn measure_flex_core<S: FlexSource, T: PlacementSink>(
+        &self,
+        measurables: S,
+        constraints: Constraints,
+        sink: &mut T,
+        hold: Option<&mut crate::widgets::nodes::MeasuredHold>,
+    ) -> (cranpose_ui_layout::Measurement, Outcome) {
+        sink.clear();
+        let num_children = measurables.len();
+        if num_children == 0 {
+            let (width, height) = constraints.constrain(0.0, 0.0);
+            let size = crate::modifier::Size { width, height };
+            if let Some(out_hold) = hold {
+                *out_hold = crate::widgets::nodes::MeasuredHold::from_option(empty_layout_hold(
+                    constraints,
+                    size,
+                ));
+            }
+            sink.finish();
+            return (size.into(), Outcome::Stands);
+        }
+        if num_children <= 2 {
+            let mut stack = [FlexMeasuredChild::ZERO; 2];
+            return self.measure_children_core(
+                measurables,
+                constraints,
+                &mut stack[..num_children],
+                None,
+                (sink, hold),
+            );
+        }
+        if num_children <= SMALL_FLEX_CHILDREN {
+            let mut stack = [FlexMeasuredChild::ZERO; SMALL_FLEX_CHILDREN];
+            return self.measure_children_core(
+                measurables,
+                constraints,
+                &mut stack[..num_children],
+                None,
+                (sink, hold),
+            );
+        }
+
+        let mut lists = SpareFlexLists::take();
+        lists.children.resize(num_children, FlexMeasuredChild::ZERO);
+        let result = self.measure_children_core(
+            measurables,
+            constraints,
+            &mut lists.children,
+            Some((&mut lists.main_sizes, &mut lists.main_positions)),
+            (sink, hold),
+        );
+        SpareFlexLists::give(lists);
+        result
+    }
+
+    fn measure_flex_into(
+        &self,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: Option<&mut Option<cranpose_ui_layout::ConstraintsHold>>,
+    ) -> cranpose_ui_layout::Measurement {
+        let mut measured_hold = crate::widgets::nodes::MeasuredHold::None;
+        let hold_slot = hold.is_some().then_some(&mut measured_hold);
+        let measurement = self
+            .measure_flex_core(measurables, constraints, placements, hold_slot)
+            .0;
+        if let Some(out_hold) = hold {
+            *out_hold = measured_hold.to_constraints_hold(constraints, measurement.size);
+        }
+        measurement
+    }
+
+    pub(super) fn resolve_container(
         &self,
         (min_main, max_main, min_cross, max_cross): (f32, f32, f32, f32),
         (total_main, max_cross_size, before_baseline, after_baseline): (f32, f32, f32, f32),
     ) -> (LinearArrangement, (f32, f32, f32), crate::modifier::Size) {
-        let container_main = total_main.clamp(min_main, max_main);
-        let container_cross = max_cross_size
-            .max(before_baseline + after_baseline)
-            .clamp(min_cross, max_cross);
+        let container_main = clamp_bound(total_main, min_main, max_main);
+        let baseline_cross = before_baseline + after_baseline;
+        let cross_natural = if baseline_cross > max_cross_size {
+            baseline_cross
+        } else {
+            max_cross_size
+        };
+        let container_cross = clamp_bound(cross_natural, min_cross, max_cross);
         let arrangement = if total_main > container_main && !self.main_axis_arrangement.is_spaced()
         {
             LinearArrangement::Start
@@ -625,46 +644,9 @@ impl FlexMeasurePolicy {
             crate::modifier::Size { width, height },
         )
     }
-
-    #[inline]
-    fn cross_axis_position(
-        &self,
-        child: &FlexMeasuredChild,
-        container_cross: f32,
-        before_baseline: f32,
-    ) -> f32 {
-        let alignment = match child.cross_placement {
-            ChildCrossPlacement::Baseline(baseline) => return before_baseline - baseline,
-            ChildCrossPlacement::BaselineNone => return 0.0,
-            ChildCrossPlacement::Start => CrossAxisAlignment::Start,
-            ChildCrossPlacement::Center => CrossAxisAlignment::Center,
-            ChildCrossPlacement::End => CrossAxisAlignment::End,
-        };
-        if alignment == CrossAxisAlignment::Start
-            && container_cross.is_finite()
-            && child.cross.is_finite()
-            && self.density > 0.0
-            && self.density.is_finite()
-        {
-            return 0.0;
-        }
-        alignment.align(container_cross, child.cross, self.density)
-    }
 }
 
 const SMALL_FLEX_CHILDREN: usize = 4;
-
-#[derive(Clone, Copy)]
-enum CrossOrigin {
-    Direct,
-    Aligned((f32, f32, f32)),
-}
-
-#[derive(Clone, Copy)]
-enum CrossPlacementHint {
-    AllStart,
-    Aligned,
-}
 
 struct FixedPassSummary {
     fixed_space: f32,
@@ -672,9 +654,44 @@ struct FixedPassSummary {
     max_cross_size: f32,
     before_baseline: f32,
     after_baseline: f32,
-    child_cross_align: bool,
+    uniform_cross_align: bool,
     weighted_count: usize,
     total_weight: f32,
+}
+
+#[inline]
+fn clamp_bound(value: f32, low: f32, high: f32) -> f32 {
+    if low <= high {
+        within(value, low, high)
+    } else {
+        clamp_invalid(value, low, high)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn clamp_invalid(value: f32, low: f32, high: f32) -> f32 {
+    value.clamp(low, high)
+}
+
+#[cold]
+#[inline(never)]
+fn measure_baseline_child<S: FlexSource>(
+    measurables: S,
+    index: usize,
+    child_constraints: Constraints,
+    cross_placement: &mut ChildCrossPlacement,
+    summary: &mut FixedPassSummary,
+) -> (cranpose_core::NodeId, f32, f32) {
+    let placeable = measurables.measure(index, child_constraints);
+    let (width, height) = (placeable.width(), placeable.height());
+    *cross_placement = read_child_baseline(
+        &placeable,
+        height,
+        &mut summary.before_baseline,
+        &mut summary.after_baseline,
+    );
+    (placeable.node_id(), width, height)
 }
 
 fn read_child_baseline(
@@ -691,30 +708,6 @@ fn read_child_baseline(
         }
         None => ChildCrossPlacement::BaselineNone,
     }
-}
-
-/// The parent main-axis max range over which a held child keeps its size
-/// after `fixed_space` taken by the children before it, with `spacing`
-/// still fitting after it.
-fn child_main_range(
-    child_max: cranpose_ui_layout::BoundRange,
-    max_main: f32,
-    fixed_space: f32,
-    child_main: f32,
-    spacing: f32,
-) -> Option<cranpose_ui_layout::BoundRange> {
-    use cranpose_ui_layout::BoundRange;
-    if !max_main.is_finite() {
-        return child_max
-            .contains(f32::INFINITY)
-            .then_some(BoundRange::exactly(f32::INFINITY));
-    }
-    if (max_main - fixed_space).max(0.0) - child_main < spacing {
-        return None;
-    }
-    child_max
-        .outset(fixed_space)
-        .intersect(BoundRange::from(fixed_space + child_main + spacing))
 }
 
 impl MeasurePolicy for FlexMeasurePolicy {
@@ -743,64 +736,7 @@ impl MeasurePolicy for FlexMeasurePolicy {
         constraints: Constraints,
         size: crate::modifier::Size,
     ) -> Option<cranpose_ui_layout::ConstraintsHold> {
-        use cranpose_ui_layout::{AxisHold, BoundRange, ConstraintsHold};
-        if measurables.is_empty() {
-            return empty_layout_hold(constraints, size);
-        }
-        let (_, max_main, _, _) = self.get_axis_constraints(constraints);
-        let spacing = self.spacing();
-        let mut main = BoundRange::ANY;
-        let mut cross = BoundRange::ANY;
-        let mut fixed_space = 0.0_f32;
-        let mut total_main = 0.0_f32;
-        let mut cross_size = 0.0_f32;
-        for measurable in measurables {
-            if measurable.flex_parent_data().has_weight() {
-                return None;
-            }
-            let (child, hold) = measurable.measured_hold()?;
-            let (main_hold, cross_hold) = match self.axis {
-                Axis::Horizontal => (hold.width, hold.height),
-                Axis::Vertical => (hold.height, hold.width),
-            };
-            let child_main = self.get_main_axis_size(child.width, child.height);
-            main = main.intersect(child_main_range(
-                main_hold.max,
-                max_main,
-                fixed_space,
-                child_main,
-                spacing,
-            )?)?;
-            cross = cross.intersect(cross_hold.max)?;
-            fixed_space += child_main + spacing;
-            total_main += child_main;
-            cross_size = cross_size.max(self.get_cross_axis_size(child.width, child.height));
-        }
-        total_main += spacing * (measurables.len() - 1) as f32;
-        let size_main = self.get_main_axis_size(size.width, size.height);
-        let size_cross = self.get_cross_axis_size(size.width, size.height);
-        // Bounds that cut or stretched the layout size it from themselves.
-        if size_main != total_main || size_cross != cross_size {
-            return None;
-        }
-        let main = AxisHold {
-            min: BoundRange::up_to(size_main),
-            max: main.intersect(BoundRange::from(size_main))?,
-        };
-        let cross = AxisHold {
-            min: BoundRange::up_to(size_cross),
-            max: cross.intersect(BoundRange::from(size_cross))?,
-        };
-        Some(match self.axis {
-            Axis::Horizontal => ConstraintsHold {
-                width: main,
-                height: cross,
-            },
-            Axis::Vertical => ConstraintsHold {
-                width: cross,
-                height: main,
-            },
-        })
+        self.measure_hold_for(measurables, constraints, size)
     }
 
     fn measure_into(
@@ -810,87 +746,93 @@ impl MeasurePolicy for FlexMeasurePolicy {
         constraints: Constraints,
         placements: &mut Vec<Placement>,
     ) -> cranpose_ui_layout::Measurement {
-        placements.clear();
-        let num_children = measurables.len();
-        if num_children == 0 {
-            let (width, height) = constraints.constrain(0.0, 0.0);
-            return crate::modifier::Size { width, height }.into();
-        }
-        if num_children <= SMALL_FLEX_CHILDREN {
-            let mut stack = [FlexMeasuredChild::ZERO; SMALL_FLEX_CHILDREN];
-            return self.measure_children_into(
-                measurables,
-                constraints,
-                &mut stack[..num_children],
-                None,
-                placements,
-            );
-        }
+        self.measure_flex_into(measurables, constraints, placements, None)
+    }
 
-        let mut lists = SpareFlexLists::take();
-        lists.children.resize(num_children, FlexMeasuredChild::ZERO);
-        let result = self.measure_children_into(
-            measurables,
-            constraints,
-            &mut lists.children,
-            Some((&mut lists.main_sizes, &mut lists.main_positions)),
-            placements,
-        );
-        SpareFlexLists::give(lists);
-        result
+    fn measure_into_with_hold(
+        &self,
+        _scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+        placements: &mut Vec<Placement>,
+        hold: &mut Option<cranpose_ui_layout::ConstraintsHold>,
+    ) -> cranpose_ui_layout::Measurement {
+        self.measure_flex_into(measurables, constraints, placements, Some(hold))
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
-            }
-            Axis::Vertical => self.intrinsic_cross_size(
-                measurables,
-                height,
-                ChildIntrinsic::MaxHeight,
-                ChildIntrinsic::MinWidth,
-            ),
-        }
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MinWidth(height),
+        )
+        .size
     }
 
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
-            }
-            Axis::Vertical => self.intrinsic_cross_size(
-                measurables,
-                height,
-                ChildIntrinsic::MaxHeight,
-                ChildIntrinsic::MaxWidth,
-            ),
-        }
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MaxWidth(height),
+        )
+        .size
     }
 
     fn min_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MinHeight(width),
+        )
+        .size
+    }
+
+    fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
+        self.intrinsic_range(
+            measurables,
+            cranpose_ui_layout::IntrinsicKind::MaxHeight(width),
+        )
+        .size
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurables: Measurables<'_>,
+        kind: cranpose_ui_layout::IntrinsicKind,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        use cranpose_ui_layout::IntrinsicKind;
+        match (self.axis, kind) {
+            (Axis::Horizontal, IntrinsicKind::MinWidth(height)) => {
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
+            }
+            (Axis::Horizontal, IntrinsicKind::MaxWidth(height)) => {
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
+            }
+            (Axis::Horizontal, IntrinsicKind::MinHeight(width)) => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MinHeight,
             ),
-            Axis::Vertical => {
-                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
-            }
-        }
-    }
-
-    fn max_intrinsic_height(&self, measurables: Measurables<'_>, width: f32) -> f32 {
-        match self.axis {
-            Axis::Horizontal => self.intrinsic_cross_size(
+            (Axis::Horizontal, IntrinsicKind::MaxHeight(width)) => self.intrinsic_cross_size(
                 measurables,
                 width,
                 ChildIntrinsic::MaxWidth,
                 ChildIntrinsic::MaxHeight,
             ),
-            Axis::Vertical => {
+            (Axis::Vertical, IntrinsicKind::MinWidth(height)) => self.intrinsic_cross_size(
+                measurables,
+                height,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MinWidth,
+            ),
+            (Axis::Vertical, IntrinsicKind::MaxWidth(height)) => self.intrinsic_cross_size(
+                measurables,
+                height,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MaxWidth,
+            ),
+            (Axis::Vertical, IntrinsicKind::MinHeight(width)) => {
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
+            }
+            (Axis::Vertical, IntrinsicKind::MaxHeight(width)) => {
                 self.intrinsic_main_size(measurables, width, ChildIntrinsic::MaxHeight)
             }
         }

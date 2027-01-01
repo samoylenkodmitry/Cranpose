@@ -301,6 +301,7 @@ where
             Ok(changed) => {
                 log::trace!(target: "cranpose::input", "reconcile changed={changed}");
                 if changed {
+                    self.app.semantics_changed = true;
                     self.app.fps_monitor.record_recomposition();
                     if self.app.composition_tree_needs_layout() {
                         self.app.request_layout_pass();
@@ -405,12 +406,13 @@ where
     }
 
     /// Gives every renderer the fonts installed since the last frame, before
-    /// this frame lays text out.
+    /// this frame lays text out. Returns whether any newly installed fonts
+    /// were applied.
     #[cfg(feature = "installed-fonts")]
-    fn apply_installed_fonts(&mut self) {
+    pub(super) fn apply_installed_fonts(&mut self) -> bool {
         let generation = cranpose_render_common::installed_fonts::installed_font_generation();
         if generation == self.app.installed_fonts {
-            return;
+            return false;
         }
         self.app.installed_fonts = generation;
         for surface in &mut self.surfaces {
@@ -418,6 +420,7 @@ where
                 .renderer
                 .apply_installed_fonts(&self.app.app_context);
         }
+        true
     }
 
     fn run_dispatch_queues(&mut self) {

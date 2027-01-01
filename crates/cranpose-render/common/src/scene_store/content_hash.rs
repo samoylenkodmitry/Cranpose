@@ -319,7 +319,7 @@ fn hash_text<H: Hasher>(text: &TextPrimitiveNode, state: &mut H) {
     text.paint().style_hash.hash(state);
     hash_f32_bits(text.font_size(), state);
     text.overflow().hash(state);
-    text.layout.id().hash(state);
+    text.layout().id().hash(state);
     hash_optional_rect(text.clip(), state);
 }
 

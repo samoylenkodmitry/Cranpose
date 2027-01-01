@@ -6,7 +6,9 @@
 //! uses a buffer destroyed after it was recorded or comes from an encoder
 //! that failed. Every buffer of the failed batch is submitted: submitted
 //! again, it reports so and does not run. The same buffer twice in one batch
-//! fails the batch the same way.
+//! fails the batch the same way. An encoder that takes the commands of another
+//! runs them ahead of its own, in one buffer, and fails with an encoder that
+//! failed.
 
 use std::future::Future;
 use std::pin::pin;
@@ -70,6 +72,22 @@ fn patterned(device: &wgpu::Device) -> wgpu::Buffer {
     buffer
 }
 
+fn filled(device: &wgpu::Device, value: u8) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("filled buffer"),
+        size: SIZE,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("the buffer is mapped at creation")
+        .copy_from_slice(&[value; SIZE as usize]);
+    buffer.unmap();
+    buffer
+}
+
 /// The bytes `buffer` holds once the queue's work is done.
 fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     let slice = buffer.slice(..);
@@ -83,6 +101,67 @@ fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
         .to_vec();
     buffer.unmap();
     bytes
+}
+
+#[test]
+fn canceled_read_reports_an_error_and_allows_the_next_read() {
+    let (device, _queue, lost) = noop_device();
+    let target = patterned(&device);
+    let (sender, result) = std::sync::mpsc::channel();
+    target.slice(..).map_async(wgpu::MapMode::Read, move |mapped| {
+        sender.send(mapped).unwrap();
+    });
+    target.unmap();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the noop queue finishes");
+    assert!(result.try_recv().expect("canceled read must finish").is_err());
+    assert_eq!(contents(&device, &target), [PATTERN; SIZE as usize]);
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
+fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
+    let (device, queue, lost) = noop_device();
+    let target = patterned(&device);
+    let idle = patterned(&device);
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), 16);
+    for frame in 0..4_u8 {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut expected = [0; SIZE as usize];
+        for (index, piece) in expected.chunks_exact_mut(8).enumerate() {
+            piece.fill(frame * 32 + index as u8);
+            belt.write_buffer(
+                &mut encoder,
+                &target,
+                (index * 8) as u64,
+                wgpu::BufferSize::new(8).unwrap(),
+            )
+            .copy_from_slice(piece);
+        }
+        if frame % 2 == 0 {
+            belt.finish();
+            queue.submit([encoder.finish()]);
+            // This read is ready before any of the pending writes return.
+            idle.slice(..).map_async(wgpu::MapMode::Read, |mapped| {
+                mapped.expect("the unsubmitted buffer maps")
+            });
+            belt.recall();
+        } else {
+            belt.finish_and_recall_on_submit(&encoder);
+            queue.submit([encoder.finish()]);
+        }
+        assert_eq!(contents(&device, &target), expected);
+        if frame % 2 == 0 {
+            assert_eq!(
+                &*idle.slice(..).get_mapped_range().expect("the read completes"),
+                &[PATTERN; SIZE as usize]
+            );
+            idle.unmap();
+        }
+        belt.discard_free_chunks();
+    }
+    assert!(!lost.load(Ordering::SeqCst));
 }
 
 /// A command buffer that clears `target`.
@@ -200,6 +279,72 @@ const DESTROYED: &str = "has been destroyed";
 const FAILED_ENCODER: &str = "Copy size 3 does not respect `COPY_BUFFER_ALIGNMENT`";
 
 #[test]
+fn submission_validates_replaced_bind_groups_after_repeated_bindings() {
+    let noop = noop_device();
+    let device = &noop.0;
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let group = |uniform: &wgpu::Buffer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(16),
+                }),
+            }],
+        })
+    };
+    let repeated = group(&device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: SIZE * 2,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    }));
+    let replaced = buffer(device, wgpu::BufferUsages::UNIFORM);
+    let once = group(&replaced);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        for _ in 0..12 {
+            pass.set_bind_group(0, &repeated, &[0]);
+            pass.set_bind_group(0, &repeated, &[SIZE as u32]);
+        }
+        pass.set_bind_group(0, &once, &[0]);
+        pass.set_bind_group(0, &repeated, &[0]);
+    }
+    let commands = encoder.finish();
+    replaced.destroy();
+    let target = patterned(device);
+    assert_fails_without_running(&noop, &target, [clearing(device, &target), commands], DESTROYED);
+    assert_the_queue_goes_on(&noop, &target);
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_bind_group(0, &repeated, &[0]);
+        pass.set_bind_group(0, &repeated, &[1]);
+    }
+    drop(encoder.finish());
+    assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
+}
+
+#[test]
 fn the_same_buffer_twice_in_a_batch_fails_the_batch_whole() {
     let noop = noop_device();
     let target = patterned(&noop.0);
@@ -227,4 +372,68 @@ fn a_buffer_of_a_failed_encoder_after_a_valid_one_fails_the_batch_whole() {
 #[test]
 fn a_buffer_of_a_failed_encoder_before_a_valid_one_fails_the_batch_whole() {
     assert_the_batch_fails_whole(from_a_failed_encoder, true, FAILED_ENCODER);
+}
+
+#[test]
+fn the_commands_an_encoder_takes_run_ahead_of_its_own() {
+    let (device, queue, _) = noop_device();
+    let [first, last] = [(); 2].map(|()| patterned(&device));
+    let passed_on = buffer(&device, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(&passed_on, 0, &last, 0, SIZE);
+    encoder.clear_buffer(&first, 0, None);
+    let mut ahead = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    ahead.clear_buffer(&passed_on, 0, None);
+    ahead.copy_buffer_to_buffer(&passed_on, 0, &last, 0, SIZE);
+    let source = filled(&device, 1);
+    ahead.copy_buffer_to_buffer(&source, 0, &passed_on, 0, SIZE);
+    assert!(encoder.record_first(ahead).is_none(), "wgpu-core merges the encoders");
+    assert_eq!(submit(&device, &queue, [encoder.finish()]), None);
+    assert_eq!(contents(&device, &last), [1; SIZE as usize]);
+    assert_eq!(contents(&device, &first), [0; SIZE as usize]);
+}
+
+#[test]
+fn an_encoder_runs_the_commands_it_takes_later_ahead_of_those_it_took() {
+    const STEP: u64 = 4;
+    let (device, queue, _) = noop_device();
+    let target = patterned(&device);
+    // The step writes its number over all but the places of the steps before
+    // it, so each place shows the last step that ran there.
+    let step = |number: u8| {
+        let source = filled(&device, number);
+        let start = u64::from(number) * STEP;
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&source, 0, &target, start, SIZE - start);
+        encoder
+    };
+    let mut taker = step(3);
+    let mut ahead = step(2);
+    assert!(ahead.record_first(step(1)).is_none());
+    assert!(taker.record_first(ahead).is_none());
+    assert!(taker.record_first(step(0)).is_none());
+    assert_eq!(submit(&device, &queue, [taker.finish()]), None);
+    let shown = contents(&device, &target);
+    let expected: [u8; SIZE as usize] =
+        core::array::from_fn(|place| u8::try_from(place / STEP as usize).unwrap_or(3).min(3));
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn an_encoder_that_takes_the_commands_of_a_failed_one_fails() {
+    let noop = noop_device();
+    let device = &noop.0;
+    let target = patterned(device);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.clear_buffer(&target, 0, None);
+    let mut failed = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let source = buffer(device, wgpu::BufferUsages::COPY_SRC);
+    failed.copy_buffer_to_buffer(&source, 0, &target, 0, 3);
+    drop(encoder.record_first(failed));
+    let commands = encoder.finish();
+    assert!(ready(scope.pop()).is_some(), "the encoder reports the failed copy");
+    assert_fails_without_running(&noop, &target, [commands], FAILED_ENCODER);
+    assert_the_queue_goes_on(&noop, &target);
 }

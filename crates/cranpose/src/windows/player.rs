@@ -11,8 +11,8 @@ use cranpose_services::{
 use super::player_source::{MfSession, MfSource, OpenedMediaInfo, ReadMediaSample, StreamReadKind};
 use crate::{
     player_stream::{
-        AdaptiveStream, FetchCancel, HttpRangeReader, detect_manifest_kind, is_http_uri,
-        local_path_from_uri,
+        AdaptiveStream, FetchCancel, HttpRangeReader, RangeReader, detect_manifest_kind,
+        is_http_uri, local_path_from_uri,
     },
     player_worker::{
         AUDIO_TARGET_BUFFER, AudioPresence, FRAME_QUEUE_DEPTH, NativePlaybackEngine, OpenedMedia,
@@ -162,6 +162,12 @@ fn open_source(
         let (src, info) = MfSource::from_bytes(Arc::clone(bytes)).map_err(PlayerError::Source)?;
         return Ok((src, info, None, Duration::ZERO));
     }
+    if let Some(source) = item.source.clone() {
+        let cancel = cancel.clone();
+        let reader = RangeReader::Source { source, cancel };
+        let (src, info) = MfSource::from_ranges(reader).map_err(PlayerError::Source)?;
+        return Ok((src, info, None, Duration::ZERO));
+    }
     if let Some(path) = local_path_from_uri(&item.uri) {
         let (src, info) = MfSource::from_file(&path).map_err(PlayerError::Source)?;
         return Ok((src, info, None, Duration::ZERO));
@@ -175,7 +181,8 @@ fn open_source(
         }
         let reader = HttpRangeReader::open(&item.uri, item.headers.clone(), cancel.clone())
             .map_err(PlayerError::Network)?;
-        let (src, info) = MfSource::from_http(reader).map_err(PlayerError::Network)?;
+        let (src, info) = MfSource::from_ranges(RangeReader::Http(Box::new(reader)))
+            .map_err(PlayerError::Network)?;
         return Ok((src, info, None, Duration::ZERO));
     }
     Err(PlayerError::Unsupported(format!(

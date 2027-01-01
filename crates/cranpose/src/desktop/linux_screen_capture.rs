@@ -6,17 +6,27 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cranpose_core::collections::map::HashMap;
-
 #[cfg(feature = "desktop-x11")]
-use super::capture_files::write_bgrx_png;
+use super::capture_files::bgrx_to_rgba;
 use super::{
     capture_files::{shot_path, write_rgba_png},
-    threaded_capture::{self, Region},
+    threaded_capture::{self, FrameGrabber, Region},
 };
+use crate::dbus::{BusAddress, BusError, Connection, Destination, Dict, Variant, decode::Received};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const REQUEST: &str = "org.freedesktop.portal.Request";
 
 pub(crate) fn register() {
-    threaded_capture::register(shoot);
+    #[cfg(feature = "desktop-x11")]
+    let grab: Option<FrameGrabber> = if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        Some(x11_rgba)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "desktop-x11"))]
+    let grab: Option<FrameGrabber> = None;
+    threaded_capture::register(shoot, grab);
 }
 
 fn shoot(region: Region) -> Result<String, String> {
@@ -37,6 +47,12 @@ fn shoot(region: Region) -> Result<String, String> {
 // green and red when the server sends the least significant byte first.
 #[cfg(feature = "desktop-x11")]
 fn x11(region: Region) -> Result<String, String> {
+    let (width, height, rgba) = x11_rgba(region)?;
+    write_rgba_png(shot_path()?, width, height, &rgba)
+}
+
+#[cfg(feature = "desktop-x11")]
+fn x11_rgba(region: Region) -> Result<(u32, u32, Vec<u8>), String> {
     use x11rb::{connection::Connection, protocol::xproto::ImageOrder};
 
     let (connection, screen) =
@@ -64,7 +80,7 @@ fn x11(region: Region) -> Result<String, String> {
     if !matches!(reply.depth, 24 | 32) || !four_bytes {
         return Err(format!("the X screen has depth {}", reply.depth));
     }
-    write_bgrx_png(shot_path()?, inside.width, inside.height, &reply.data)
+    Ok((inside.width, inside.height, bgrx_to_rgba(&reply.data)))
 }
 
 #[cfg(feature = "desktop-x11")]
@@ -96,64 +112,49 @@ fn root_image(
 // the part under `region`. The portal answers on a request object whose path
 // it derives from the bus name and the token.
 fn portal(region: Region) -> Result<String, String> {
-    use zbus::{
-        blocking::{Connection, Proxy},
-        zvariant::{OwnedObjectPath, OwnedValue, Value},
-    };
-
-    let connection = Connection::session().map_err(fail("no session bus"))?;
     static REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+    let mut bus = Connection::open(&BusAddress::session()).map_err(fail("no session bus"))?;
     let token = format!(
         "cranpose_shot_{}_{}",
         std::process::id(),
         REQUESTS.fetch_add(1, Ordering::Relaxed)
     );
-    let sender = connection
-        .unique_name()
-        .ok_or("no name on the session bus")?
-        .as_str()
-        .trim_start_matches(':')
-        .replace('.', "_");
-    let request_path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-    let request = Proxy::new(
-        &connection,
-        "org.freedesktop.portal.Desktop",
-        request_path.as_str(),
-        "org.freedesktop.portal.Request",
-    )
-    .map_err(fail("no portal request"))?;
-    let mut responses = request
-        .receive_signal("Response")
-        .map_err(fail("no portal answer"))?;
-    let screenshot = Proxy::new(
-        &connection,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Screenshot",
-    )
-    .map_err(fail("no screenshot portal"))?;
-    let options: HashMap<&str, Value<'_>> = [
-        ("handle_token", Value::from(token.as_str())),
-        ("interactive", Value::from(false)),
-    ]
-    .into_iter()
-    .collect();
-    let _: OwnedObjectPath = screenshot
-        .call("Screenshot", &("", options))
+    let sender = bus.name().trim_start_matches(':').replace('.', "_");
+    let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    bus.subscribe(&format!(
+        "type='signal',sender='{PORTAL}',path='{request}',interface='{REQUEST}',member='Response'"
+    ))
+    .map_err(fail("no portal answer"))?;
+    let options = Dict(vec![
+        ("handle_token", Variant::new(token)),
+        ("interactive", Variant::new(false)),
+    ]);
+    let screenshot = Destination {
+        name: PORTAL,
+        path: "/org/freedesktop/portal/desktop",
+        interface: "org.freedesktop.portal.Screenshot",
+    };
+    bus.call(screenshot, "Screenshot", &("", options))
         .map_err(fail("the screenshot portal refused"))?;
-    let answer = responses
-        .next()
-        .ok_or("the screenshot portal did not answer")?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) = answer
-        .body()
-        .deserialize()
-        .map_err(fail("the screenshot portal answered in an unknown form"))?;
+    let answer = loop {
+        let message = bus
+            .next()
+            .map_err(fail("the screenshot portal did not answer"))?;
+        if message.is(REQUEST, "Response") && message.path.as_deref() == Some(&request) {
+            break message;
+        }
+    };
+    let (code, Dict(results)): (u32, Dict<&str, Received<'_>>) = answer
+        .read()
+        .map_err(|_| "the screenshot portal answered in an unknown form")?;
     if code != 0 {
         return Err("the screenshot was refused or cancelled".to_owned());
     }
-    let uri = results
-        .get("uri")
-        .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
+    let uri: &str = results
+        .iter()
+        .find(|(key, _)| *key == "uri")
+        .and_then(|(_, value)| value.get())
         .ok_or("the screenshot portal gave no picture")?;
     let path = uri
         .strip_prefix("file://")
@@ -166,7 +167,7 @@ fn portal(region: Region) -> Result<String, String> {
     shot
 }
 
-fn fail(what: &'static str) -> impl Fn(zbus::Error) -> String {
+fn fail(what: &'static str) -> impl Fn(BusError) -> String {
     move |error| format!("{what}: {error}")
 }
 

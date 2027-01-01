@@ -5,8 +5,7 @@
 use crate::{
     BlendMode, Brush, DrawScope, Rect, VectorPath,
     path::{DrawStyle, Path},
-    path_recording::{record_path, record_vector_path},
-    vector_path_mask::PathSide,
+    path_recording::{record_path, record_path_mask},
 };
 
 #[expect(
@@ -34,8 +33,8 @@ impl dyn DrawScope + '_ {
         style: DrawStyle,
         blend_mode: BlendMode,
     ) {
-        let size = self.size();
-        record_path(&mut self.recorder(), size, path, &brush, style, blend_mode);
+        let brush = brush.in_scope(Rect::from_size(self.size()));
+        record_path(&mut self.recorder(), path, brush, style, blend_mode);
     }
 
     /// Fills a parsed SVG path in scope coordinates (path units are dp).
@@ -46,15 +45,8 @@ impl dyn DrawScope + '_ {
     /// [`crate::VectorPath::parse`] and redraw it per frame. A gradient brush
     /// resolves against the scope's size, as other fills do.
     pub fn draw_vector_path(&mut self, path: &VectorPath, brush: Brush) {
-        let area = Rect::from_size(self.size());
-        record_vector_path(
-            &mut self.recorder(),
-            path,
-            &brush,
-            area,
-            BlendMode::SrcOver,
-            PathSide::Inside,
-        );
+        let brush = brush.in_scope(Rect::from_size(self.size()));
+        record_path_mask(&mut self.recorder(), path, (brush, BlendMode::SrcOver));
     }
 
     /// Parses SVG path data (the `d` attribute syntax: `M/m L/l H/h V/v

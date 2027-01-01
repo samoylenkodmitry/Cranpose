@@ -15,9 +15,13 @@
 // own, so the screen comes to its whole picture after few programs of glasses.
 // The next start of the page knows all of them and builds no program in their
 // place. So does a start that opens on that screen at once, although it reads what
-// it knows after its first frame. The clock of the compiles stands still on that
-// screen. This check moves it from one program to the next and takes a picture
-// after each, so the count is the same on a slow machine.
+// it knows after its first frame and is busy meanwhile. The clock of the compiles
+// stands still on that screen. This check moves it from one program to the next and
+// takes a picture after each, so the count is the same on a slow machine.
+//
+// A page whose scene moves in every frame builds a program after 60 frames each.
+// It takes one that its document linked before the app started much sooner, and
+// still lets the frames pass before a program that the document did not link.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,6 +38,11 @@ const LINKS_BEHIND_FIRST_FRAME = 10;
 const LATER_SCREEN = "index.html?glass-first";
 const LATER_SCREEN_IN_FRAME_LOOP = "index.html?glass-first-in-frame-loop";
 const LATER_SCREEN_AT_ONCE = "index.html?later-screen";
+const IN_MOTION = "index.html?in-motion";
+// The frames of a moving scene that a program waits for a still one.
+const MOVING_FRAMES = 60;
+// The page in motion links this many programs behind its first frame at least.
+const LINKS_IN_MOTION = 4;
 // The screen is whole after this many programs of glasses at most.
 const GLASSES_BEFORE_WHOLE_SCREEN = 5;
 // A program that draws several glasses holds this much code at most, against the
@@ -47,6 +56,9 @@ const PAGE_SETUP = `
     Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
     window.links = {
         framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCodes: [], waits: [],
+        // The stages of each program, and those of each link read behind the first
+        // frame with the frame that read it.
+        stages: [], landed: [],
         // When each program is compiled, on the clock that a check stopped, if it did.
         compiled: [], stoppedAt: undefined,
     };
@@ -57,10 +69,11 @@ const PAGE_SETUP = `
     });
     const gl = WebGL2RenderingContext.prototype;
     const { linkProgram, getProgramParameter } = gl;
-    const glasses = new Set();
+    const glasses = new Set(), stagesOf = new Map();
     gl.linkProgram = function (program) {
         links.sent++;
         const sources = this.getAttachedShaders(program).map(shader => this.getShaderSource(shader));
+        stagesOf.set(program, links.stages.push(sources) - 1);
         const glass = sources.find(source => source.includes("CP_GLASS"));
         if (glass) {
             glasses.add(program);
@@ -71,6 +84,7 @@ const PAGE_SETUP = `
     gl.getProgramParameter = function (program, name) {
         if (name === gl.LINK_STATUS) {
             links.read++;
+            if (links.framesDrawn > 0) links.landed.push({ program: stagesOf.get(program), frame: links.framesDrawn });
             links.glasses += Number(glasses.delete(program));
         }
         return getProgramParameter.call(this, program, name);
@@ -123,6 +137,16 @@ const compilesAt = when => `
     gl.getSyncParameter = function (fence, name) {
         const signaled = now() >= behind.get(fence);
         return name === gl.SYNC_STATUS && !signaled ? gl.UNSIGNALED : getSyncParameter.call(this, fence, name);
+    };
+`;
+// Keeps the page busy, as a slow phone is at its start, for longer than it waits
+// for its database.
+const BUSY_WHILE_READING = `
+    const { open } = IDBFactory.prototype;
+    IDBFactory.prototype.open = function (...values) {
+        const request = open.apply(this, values), end = performance.now() + 500;
+        setTimeout(() => { while (performance.now() < end); });
+        return request;
     };
 `;
 const wait = milliseconds => new Promise(done => setTimeout(done, milliseconds));
@@ -237,12 +261,14 @@ const laterWhole = await open(LATER_SCREEN, compilesAt("link"), async cdp => {
     // start builds no program that draws in place of them.
     await cdp.until('Object.keys(localStorage).some(key => key.startsWith("cranpose_gpu_cache"))');
     await start(cdp, LATER_SCREEN);
+    await settled(cdp);
     const second = await laterScreen(cdp, "second-start");
     assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
     // A frame waits as long as one program takes.
     const [shared, own] = [first, second].map(({ glassCodes }) => Math.max(...glassCodes));
     assert.ok(shared <= own * SHARED_GROWTH, `a program of several glasses holds ${shared} bytes, the largest of one ${own}`);
     console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${own} bytes in place of ${shared}`);
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: BUSY_WHILE_READING });
     await start(cdp, LATER_SCREEN_AT_ONCE);
     const { glassCodes } = await settled(cdp), unknown = glassCodes.filter(code => !second.glassCodes.includes(code));
     assert.ok(glassCodes.length > 1, "a start on the later screen builds programs of glasses");
@@ -256,3 +282,48 @@ await open(LATER_SCREEN_IN_FRAME_LOOP, compilesAt("link"), async cdp => {
     assert.ok(apart <= 1, `the later screen of a frame loop rests on another picture, ${apart} apart, see ${output}`);
     console.log("ok   (web-held-links) a later screen in a frame loop: the same picture");
 });
+
+// Links each program of `stages` as the page's canvas gets its context, as the
+// document of a recorded page does, and keeps them for the app.
+const linkAhead = stages => `
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = function (...values) {
+        const context = getContext.apply(this, values);
+        if (!context || values[0] !== "webgl2" || this.id !== "app" || context.linkedPrograms) return context;
+        context.linkedPrograms = new Map(${JSON.stringify(stages)}.map(sources => {
+            const program = context.createProgram();
+            sources.forEach((source, at) => {
+                const shader = context.createShader(at === 0 ? context.VERTEX_SHADER : context.FRAGMENT_SHADER);
+                context.shaderSource(shader, source);
+                context.compileShader(shader);
+                context.attachShader(program, shader);
+            });
+            context.linkProgram(program);
+            return [sources.join(""), program];
+        }));
+        return context;
+    };
+`;
+// What the page in motion noted once it links no more programs. One waits for more
+// frames than `settled` watches.
+async function inMotion(setup) {
+    return open(IN_MOTION, compilesAt("link") + setup, async cdp => {
+        for (let noted, before = -1; ; before = noted.sent) {
+            const { framesDrawn } = await cdp.evaluate("links");
+            await cdp.until(`links.framesDrawn > ${framesDrawn + 2 * MOVING_FRAMES} && links.read === links.sent`, 60_000);
+            noted = await cdp.evaluate("links");
+            if (noted.sent === before) return noted;
+        }
+    });
+}
+const frameOf = ({ stages, landed }, wanted) =>
+    landed.find(({ program }) => stages[program].join("") === wanted.join(""))?.frame;
+const late = await inMotion(""), behind = late.stages.slice(late.sentInFirstFrame);
+assert.ok(behind.length >= LINKS_IN_MOTION, `${behind.length} links behind the first frame of a page in motion, ${late.sent} in all`);
+const lateFrames = behind.map(stages => frameOf(late, stages));
+assert.ok(lateFrames.at(-1) > 2 * MOVING_FRAMES, `a page in motion links ${behind.length} programs in ${lateFrames.at(-1)} frames`);
+const known = behind.slice(0, -1), ahead = await inMotion(linkAhead(known));
+const aheadFrames = known.map(stages => frameOf(ahead, stages)), unknownFrame = frameOf(ahead, behind.at(-1));
+assert.ok(Math.max(...aheadFrames) < MOVING_FRAMES, `programs linked ahead land in the frames ${aheadFrames}`);
+assert.ok(unknownFrame - Math.max(...aheadFrames) >= MOVING_FRAMES, `a program that no document linked lands in frame ${unknownFrame}`);
+console.log(`ok   (web-held-links) in motion: programs linked ahead land in the frames ${aheadFrames} in place of ${lateFrames.slice(0, -1)}, one that is not in ${unknownFrame}`);

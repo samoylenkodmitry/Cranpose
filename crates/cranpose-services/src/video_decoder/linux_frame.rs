@@ -15,6 +15,8 @@ use std::{
 
 use parking_lot::Mutex;
 
+use super::vaapi_exit::enter_driver;
+
 // Count of decoded pictures currently held by the queue or the application.
 pub(super) type LivePictures = Arc<AtomicUsize>;
 
@@ -109,6 +111,7 @@ impl AvFramePin {
 impl Drop for AvFramePin {
     fn drop(&mut self) {
         if !self.frame.is_null() {
+            let _driver = enter_driver();
             // SAFETY: frees the owned `AVFrame` reference, returning the VA-API surface to the pool.
             unsafe { (self.free_fn)(&mut self.frame) };
         }

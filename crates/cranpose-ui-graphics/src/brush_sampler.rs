@@ -1,6 +1,13 @@
 //! A brush laid over the rect it fills, for the colors of many points.
 
-use crate::{brush::Brush, color::Color, geometry::Rect, point::Point, tile_mode::TileMode, whole};
+use crate::{
+    brush::{Brush, resolved_point, resolved_radius},
+    color::Color,
+    geometry::Rect,
+    point::Point,
+    tile_mode::TileMode,
+    whole,
+};
 
 /// A [`Brush`] laid over the rect it fills: the color of each point is the
 /// one [`Brush::color_at`] gives, with the work that depends only on the
@@ -90,12 +97,8 @@ impl<'a> BrushSampler<'a> {
                 end,
                 tile_mode,
             } => {
-                let sx = resolve_gradient_point(rect.x, rect.width, start.x);
-                let sy = resolve_gradient_point(rect.y, rect.height, start.y);
-                let ex = resolve_gradient_point(rect.x, rect.width, end.x);
-                let ey = resolve_gradient_point(rect.y, rect.height, end.y);
-                let (dx, dy) = (ex - sx, ey - sy);
-                let start = Point::new(sx, sy);
+                let (start, end) = (point_over(*start, rect), point_over(*end, rect));
+                let (dx, dy) = (end.x - start.x, end.y - start.y);
                 let length_squared = (dx * dx + dy * dy).max(f32::EPSILON);
                 // Stops of another count than the colors' go unread.
                 let own_stops = stops
@@ -142,8 +145,8 @@ impl<'a> BrushSampler<'a> {
                 stops: stops.as_deref(),
                 tile_mode: *tile_mode,
                 shape: GradientShape::Radial {
-                    center: Point::new(rect.x + center.x, rect.y + center.y),
-                    radius: radius.max(f32::EPSILON),
+                    center: point_over(*center, rect),
+                    radius: resolved_radius(*radius, rect).max(f32::EPSILON),
                 },
             },
             Brush::SweepGradient {
@@ -155,7 +158,7 @@ impl<'a> BrushSampler<'a> {
                 stops: stops.as_deref(),
                 tile_mode: TileMode::Clamp,
                 shape: GradientShape::Sweep {
-                    center: Point::new(rect.x + center.x, rect.y + center.y),
+                    center: point_over(*center, rect),
                 },
             },
         };
@@ -247,14 +250,10 @@ impl<'a> BrushSampler<'a> {
 
 const TRANSPARENT: Color = Color(0.0, 0.0, 0.0, 0.0);
 
-fn resolve_gradient_point(origin: f32, extent: f32, value: f32) -> f32 {
-    if value.is_finite() {
-        origin + value
-    } else if value.is_sign_positive() {
-        origin + extent
-    } else {
-        origin
-    }
+// `point` of a brush laid over `rect`, from whose top-left corner it counts.
+#[inline]
+fn point_over(point: Point, rect: Rect) -> Point {
+    resolved_point(Point::new(rect.x + point.x, rect.y + point.y), rect)
 }
 
 // Where `t` lands in the gradient's one span under `tile_mode`; `None`

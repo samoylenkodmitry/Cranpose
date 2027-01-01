@@ -17,6 +17,7 @@ pub(crate) use rare_chain_state::RareChainStates;
 mod clickable;
 mod const_modifier;
 pub(crate) mod coordinator_rect;
+mod double_click;
 mod drag_and_drop;
 mod draw_cache;
 mod element_match;
@@ -32,6 +33,7 @@ mod local;
 mod long_press;
 mod minimum_interactive;
 mod offset;
+mod own_indication;
 pub(crate) mod packed;
 pub(crate) mod packed_chain;
 mod padding;
@@ -84,9 +86,7 @@ pub use graphics_layer::GlassMaterial;
 pub use kept_modifier::__kept_modifier;
 pub(crate) use kept_modifier::KeptModifiers;
 pub use key_input::KeyEventRoute;
-pub(crate) use local::{
-    ModifierLocalAncestorResolver, ModifierLocalSource, ModifierLocalToken, ResolvedModifierLocal,
-};
+pub(crate) use local::{ModifierLocalAncestorResolver, ModifierLocalToken, ResolvedModifierLocal};
 use local::{ModifierLocalConsumerElement, ModifierLocalProviderElement};
 pub use local::{ModifierLocalKey, ModifierLocalReadScope};
 pub use long_press::DragAfterLongPress;

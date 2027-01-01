@@ -132,7 +132,6 @@ fn validate_allows_growing_payload_and_node_cursors() {
     assert_eq!(state.group_stack[0].payload_cursor, 1);
     assert_eq!(state.group_stack[0].old_node_len, 0);
     assert_eq!(state.group_stack[0].node_cursor, 1);
-    state.flush_payload_location_refreshes(&mut table);
     assert_eq!(state.validate(&table), Ok(()));
 }
 
@@ -169,7 +168,6 @@ fn validate_allows_scoped_recompose_root_depth() {
     }
 
     assert_eq!(state.group_stack.len(), 1);
-    state.flush_payload_location_refreshes(&mut table);
     assert_eq!(state.validate(&table), Ok(()));
 }
 
@@ -199,6 +197,5 @@ fn validate_allows_finished_frame_after_direct_node_removal() {
 
     assert_eq!(state.group_stack[0].old_node_len, 1);
     assert_eq!(table.group_node_len_at(0), 0);
-    state.flush_payload_location_refreshes(&mut table);
     assert_eq!(state.validate(&table), Ok(()));
 }

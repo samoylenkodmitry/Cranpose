@@ -25,6 +25,22 @@ final class CranposeWebViews {
         });
     }
 
+    void setInitScript(long id, String script) {
+        activity.runOnUiThread(() -> {
+            if (closed) return;
+            Child child = views.computeIfAbsent(id, key -> new Child(key));
+            child.web.setInitScript(script);
+        });
+    }
+
+    void evalJs(long id, String script) {
+        activity.runOnUiThread(() -> {
+            if (closed) return;
+            Child child = views.get(id);
+            if (child != null) child.web.evalJs(script);
+        });
+    }
+
     void remove(long id) {
         activity.runOnUiThread(() -> {
             Child child = views.remove(id);

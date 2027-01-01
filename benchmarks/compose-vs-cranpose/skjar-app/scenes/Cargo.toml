@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 [dependencies]
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 perf-data = { version = "0.1.0", path = "../../perf-data" }
-resvg = { version = "0.50.0", default-features = false }
+resvg = { version = "0.51.0", default-features = false }
 
 [workspace]
 

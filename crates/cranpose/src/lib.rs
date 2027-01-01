@@ -161,6 +161,8 @@ mod keyboard_host;
 pub mod native_view;
 #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
 mod offscreen_instance;
+#[cfg(feature = "renderer-wgpu")]
+mod paste_observers;
 mod scoped_weak_stack;
 #[cfg(any(
     test,
@@ -277,7 +279,9 @@ pub use cranpose_render_common::font_source::{
     ANDROID_SYSTEM_FONT_DIR, DEFAULT_SYSTEM_FAMILY_WEIGHTS, FontLoadError, FontRegistry,
 };
 #[cfg(feature = "installed-fonts")]
-pub use cranpose_render_common::installed_fonts::{install_font_bytes, install_font_file};
+pub use cranpose_render_common::installed_fonts::{
+    install_fallback_file, install_font_bytes, install_font_file,
+};
 /// Shared font data accepted by [`AppLauncher::with_font_face_bytes`].
 pub use cranpose_text::FontBytes;
 pub use host_environment::{host_density, system_font_directory};
@@ -343,11 +347,11 @@ mod composition_api {
         BlockingError, BlockingExecutor, BlockingExecutorConfig, BlockingTask, BlockingWork,
         CollectEvents, CompositionLocal, CompositionLocalProvider, ComputedState, CoroutineScope,
         DisposableEffect, DisposableEffectResult, DisposableEffectScope, EventStream,
-        LaunchedEffect, LaunchedEffectScope, MovableContent, MutableState, SnapshotStateList,
-        SnapshotStateMap, State, StaticCompositionLocal, TaskHandle, WorkerCall, WorkerData,
-        WorkerJob, collectAsState, compositionLocalOf, computedStateOf, delay, derivedStateOf,
-        forget_movable, interval, key, launchBlocking, movable, movableContentOf, mutableStateList,
-        mutableStateListOf, mutableStateMap, mutableStateMapOf, mutableStateOf,
+        LaunchedEffect, LaunchedEffectScope, MovableContent, MutableState, SideEffect,
+        SnapshotStateList, SnapshotStateMap, State, StaticCompositionLocal, TaskHandle, WorkerCall,
+        WorkerData, WorkerJob, collectAsState, compositionLocalOf, computedStateOf, delay,
+        derivedStateOf, forget_movable, interval, key, launchBlocking, movable, movableContentOf,
+        mutableStateList, mutableStateListOf, mutableStateMap, mutableStateMapOf, mutableStateOf,
         mutableStateOfNeverEqual, produceState, remember, rememberCoroutineScope,
         rememberEventStream, rememberKeyed, rememberMovableContentOf, rememberMutableStateOf,
         rememberMutableStateOfNeverEqual, rememberUpdatedState, runAfter, staticCompositionLocalOf,
@@ -552,9 +556,10 @@ pub mod prelude {
         AndroidHostWindowState, rememberAndroidHostWindowState,
     };
     pub use crate::{
-        AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings, WebView, WebViewEvent,
-        WindowConfig, WindowLevel, WindowModifierExt, WindowResizeDirection, WindowState,
-        composition_api::*, rememberWindowState, rememberWindowStateAt,
+        AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings, WebView,
+        WebViewController, WebViewEvent, WebViewWithController, WindowConfig, WindowLevel,
+        WindowModifierExt, WindowResizeDirection, WindowState, composition_api::*,
+        rememberWebViewController, rememberWindowState, rememberWindowStateAt,
     };
     #[cfg(feature = "host-menus")]
     pub use crate::{CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec};
@@ -854,6 +859,13 @@ mod watchos_heart_rate;
     feature = "renderer-wgpu",
     target_os = "linux"
 ))]
+mod dbus;
+
+#[cfg(all(
+    feature = "desktop-shell",
+    feature = "renderer-wgpu",
+    target_os = "linux"
+))]
 mod linux_network;
 
 #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
@@ -890,7 +902,9 @@ pub(crate) fn test_scratch_dir(tag: &str) -> std::path::PathBuf {
     cranpose_core::test_scratch_dir(env!("CARGO_MANIFEST_DIR"), tag)
 }
 mod webview;
-pub use webview::{WebView, WebViewEvent};
+pub use webview::{
+    WebView, WebViewController, WebViewEvent, WebViewWithController, rememberWebViewController,
+};
 
 #[cfg(any(
     all(

@@ -4,7 +4,8 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{NodeId, location_key, remember, rememberMutableStateOf};
 use cranpose_testing::robot::TestRenderer;
 use cranpose_ui::{
-    BasicTextField, Column, ColumnSpec, FocusRequester, Key, KeyEvent, Modifier, TextFieldState,
+    BasicTextField, Column, ColumnSpec, FocusRequester, Key, KeyEvent, Modifier, Modifiers,
+    TextEditingPlatform, TextFieldState, set_text_editing_platform,
 };
 
 type EventLog = Rc<RefCell<Vec<&'static str>>>;
@@ -309,6 +310,32 @@ fn modal_keys_do_not_reach_the_surrounding_page() {
 }
 
 struct TestWindow;
+
+#[test]
+fn shortcuts_cut_copy_and_paste_the_text_of_the_focused_editor() {
+    let focus = FocusRequester::new();
+    let content_focus = focus.clone();
+    let mut shell = new_shell(move || {
+        editor(Modifier::empty().focus_requester(&content_focus), "hello");
+    });
+    shell
+        .app_context()
+        .enter(|| set_text_editing_platform(TextEditingPlatform::Standard));
+    focus.request_focus().expect("focus editor");
+    let mut press = |key, text, selection: (usize, usize)| {
+        assert!(shell.on_ime_set_selection(selection.0, selection.1));
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        assert!(shell.on_key_event(&KeyEvent::key_down_with_modifiers(key, text, ctrl)));
+        shell.ime_editor_state().expect("editor").text
+    };
+    assert_eq!(press(Key::X, "x", (0, 2)), "llo");
+    assert_eq!(press(Key::V, "v", (3, 3)), "llohe");
+    assert_eq!(press(Key::C, "c", (0, 3)), "llohe");
+    assert_eq!(press(Key::V, "v", (5, 5)), "llohello");
+}
 
 #[test]
 fn focused_editor_applies_clipboard_and_ime_edits() {

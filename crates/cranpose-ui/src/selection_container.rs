@@ -10,7 +10,7 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use cranpose_core::MutableState;
@@ -178,7 +178,34 @@ pub(crate) struct RegistrarInner {
     next_key: Cell<u64>,
     selectables: RefCell<Vec<Selectable>>,
     selection: MutableState<Option<TextSelection>>,
+    gesture: RefCell<Weak<SelectionGesture>>,
     attach_text: SelectableTextBuilder,
+}
+
+impl RegistrarInner {
+    fn dismiss(&self) {
+        let gesture = self.gesture.borrow().upgrade();
+        if let Some(gesture) = gesture {
+            gesture.deactivate();
+        } else {
+            self.selection.set(None);
+        }
+    }
+}
+
+// The container with the selected text of the window, and the selection. A
+// container that left the composition has none: a gesture may outlive it.
+pub(crate) fn active_selection() -> Option<(Rc<RegistrarInner>, TextSelection)> {
+    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let selection = active.selection.try_get_non_reactive()??;
+    Some((active, selection))
+}
+
+pub(crate) fn clear_active_selection() {
+    let previous = crate::thread_state::with(|state| state.active_selection.take().upgrade());
+    if let Some(previous) = previous {
+        previous.dismiss();
+    }
 }
 
 /// The texts of one [`SelectionContainer`](crate::widgets::SelectionContainer)
@@ -201,6 +228,7 @@ impl SelectionRegistrar {
                 next_key: Cell::new(1),
                 selectables: RefCell::new(Vec::new()),
                 selection,
+                gesture: RefCell::default(),
                 attach_text: crate::widgets::selection_container::selectable_text,
             }),
         }
@@ -641,16 +669,30 @@ impl SelectionRegistrar {
     // Makes this container the one a copy acts on, clearing the selection of
     // the container that held it before.
     pub(crate) fn activate(&self) {
-        crate::thread_state::with(|state| {
-            let active = &state.active_selection;
-            let previous = active.borrow().upgrade();
-            if let Some(previous) = previous
-                && !Rc::ptr_eq(&previous, &self.inner)
-            {
-                previous.selection.set(None);
-            }
-            *active.borrow_mut() = Rc::downgrade(&self.inner);
+        crate::selection_press::hold_container_selection();
+        let previous = crate::thread_state::with(|state| {
+            state
+                .active_selection
+                .replace(Rc::downgrade(&self.inner))
+                .upgrade()
         });
+        if let Some(previous) = previous
+            && !Rc::ptr_eq(&previous, &self.inner)
+        {
+            previous.dismiss();
+        }
+    }
+
+    pub(crate) fn owns_release(&self) -> bool {
+        self.inner
+            .gesture
+            .borrow()
+            .upgrade()
+            .is_some_and(|g| g.owns_release())
+    }
+
+    pub(crate) fn bind_gesture(&self, gesture: &Rc<SelectionGesture>) {
+        self.inner.gesture.replace(Rc::downgrade(gesture));
     }
 
     /// What is selected, the texts joined by line breaks in reading order.
@@ -666,6 +708,12 @@ impl SelectionRegistrar {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn covers_text(&self, selection: TextSelection) -> bool {
+        self.reading_order()
+            .into_iter()
+            .any(|key| self.covered(selection, key).is_some())
     }
 
     /// Selects every registered text from the first to the last.
@@ -792,29 +840,38 @@ impl Unit {
     }
 }
 
-/// Availability snapshot of the active read-only [`SelectionContainer`](crate::widgets::SelectionContainer).
+/// What an edit menu can do with the
+/// [`SelectionContainer`](crate::widgets::SelectionContainer) in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveSelectionState {
-    /// Whether the active selection container holds non-empty selected text.
+    /// Whether any of its text is selected.
     pub has_selection: bool,
-    /// Whether the active selection container has unselected text that Select All can include.
+    /// Whether some of its text is not selected.
     pub can_select_all: bool,
 }
 
-/// Returns the active read-only selection container's availability, or `None` when none is active.
+/// What an edit menu can do with the container in use, or `None` when the
+/// window has none.
 pub fn active_selection_state() -> Option<ActiveSelectionState> {
-    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
-    let registrar = SelectionRegistrar { inner: active };
+    let inner = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
+    let selection = inner.selection.try_get_non_reactive()?;
+    let registrar = SelectionRegistrar { inner };
     Some(ActiveSelectionState {
-        has_selection: !registrar.selected_text().is_empty(),
+        has_selection: selection.is_some_and(|selection| registrar.covers_text(selection)),
         can_select_all: registrar.leaves_out(),
     })
 }
 
-/// Copies the selected text from the active read-only selection container, if any.
+/// The selection of the container in use, or `None` when nothing is selected.
+/// It costs no walk over the texts, so a caller can ask after each event.
+pub fn active_text_selection() -> Option<TextSelection> {
+    active_selection().map(|(_, selection)| selection)
+}
+
+/// The selected text of the container in use, or `None` when it is empty.
 pub fn copy_active_selection() -> Option<String> {
-    let active = crate::thread_state::with(|state| state.active_selection.borrow().upgrade())?;
-    let text = SelectionRegistrar { inner: active }.selected_text();
+    let (inner, _) = active_selection()?;
+    let text = SelectionRegistrar { inner }.selected_text();
     (!text.is_empty()).then_some(text)
 }
 

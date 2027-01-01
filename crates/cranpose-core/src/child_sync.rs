@@ -1,9 +1,6 @@
-use smallvec::SmallVec;
-
 use crate::{
-    Applier, ChildList, ChildPlace, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch,
-    NodeError, NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions,
-    collections::map::HashMap, insert_child_into_diff_state, move_child_in_diff_state,
+    Applier, ChildList, ChildPlace, DeferredChildCleanup, DirtyBubble, DisposalBatch, NodeError,
+    NodeId,
 };
 
 pub(crate) fn attach_child_at(
@@ -93,18 +90,25 @@ fn release_from_other_parent(applier: &mut dyn Applier, parent_id: NodeId, child
     }
 }
 
-// Gives `parent_id`, which holds no children, `children` in their order:
-// the parent takes the whole list at once, and one bubble from it marks it
-// and its ancestors for all of them, where one a child would walk the same
-// path for each.
-fn attach_children(applier: &mut dyn Applier, parent_id: NodeId, children: &[NodeId]) {
+// Makes `children`, in their order, the children of `parent_id`: the parent
+// takes the whole list at once, and one bubble from it marks it and its
+// ancestors for all of them, where one a child would walk the same path for
+// each. A child that the parent held stays attached. One that names another
+// parent leaves it, also where this list held it already.
+fn take_children(applier: &mut dyn Applier, parent_id: NodeId, children: &[NodeId]) {
     let mut carried = 0;
     for &child_id in children {
+        let Ok(child_node) = applier.get_mut(child_id) else {
+            continue;
+        };
+        if child_node.parent() == Some(parent_id) {
+            child_node.on_attached_to_parent(parent_id);
+            continue;
+        }
         carried |= release_from_other_parent(applier, parent_id, child_id);
         if let Ok(child_node) = applier.get_mut(child_id) {
             child_node.on_attached_to_parent(parent_id);
         }
-        note_structural("attach", parent_id, child_id);
     }
     if let Ok(parent_node) = applier.get_mut(parent_id) {
         parent_node.update_children(children);
@@ -129,19 +133,10 @@ pub(crate) fn join_made_children(
     if children.is_empty() {
         return;
     }
-    let Ok(parent) = applier.get_mut(parent_id) else {
-        return;
-    };
-    if parent.keeps_own_children() {
+    if !applier.join_made_children(parent_id, children) {
         return;
     }
-    parent.update_children(children);
-    parent.mark_needs_layout();
-    parent.mark_needs_measure();
-    for &child_id in children {
-        note_structural("attach", parent_id, child_id);
-    }
-    applier.record_structural_change(parent_id);
+    note_attached(parent_id, &[], children);
 }
 
 pub(crate) fn apply_remove_child(
@@ -151,19 +146,26 @@ pub(crate) fn apply_remove_child(
     deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
     detach_child_from_parent(applier, parent_id, child_id)?;
+    defer_child_cleanup(applier, child_id, deferred_cleanup);
+    Ok(())
+}
 
+fn defer_child_cleanup(
+    applier: &mut dyn Applier,
+    child_id: NodeId,
+    deferred_cleanup: &mut DisposalBatch,
+) {
     let generation = applier.node_generation(child_id);
     let removed_from_parent = if let Ok(node) = applier.get_mut(child_id) {
         node.parent().is_none()
     } else {
-        return Ok(());
+        return;
     };
     deferred_cleanup.push_deferred_child(DeferredChildCleanup {
         child_id,
         generation,
         removed_from_parent,
     });
-    Ok(())
 }
 
 pub(crate) fn detach_child_from_parent(
@@ -181,7 +183,15 @@ pub(crate) fn detach_child_from_parent(
         note_structural("detach", parent_id, child_id);
         applier.record_structural_change(parent_id);
     }
+    release_child(applier, parent_id, child_id)
+}
 
+// Tells `child_id` that it left `parent_id`, where it names that parent.
+fn release_child(
+    applier: &mut dyn Applier,
+    parent_id: NodeId,
+    child_id: NodeId,
+) -> Result<(), NodeError> {
     match applier.get_mut(child_id) {
         Ok(node) => match node.parent() {
             Some(existing_parent_id) if existing_parent_id == parent_id => {
@@ -228,12 +238,10 @@ pub(crate) fn cleanup_detached_child(
 }
 
 fn collect_current_children(applier: &mut dyn Applier, parent_id: NodeId) -> ChildList {
-    let mut scratch = SmallVec::<[NodeId; 8]>::new();
-    if let Ok(node) = applier.get_mut(parent_id) {
-        node.collect_children_into(&mut scratch);
-    }
     let mut current = ChildList::new();
-    current.extend(scratch);
+    if let Ok(node) = applier.get_mut(parent_id) {
+        node.collect_children_into(&mut current);
+    }
     current
 }
 
@@ -243,176 +251,57 @@ fn sync_children(
     expected_children: &[NodeId],
     deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
-    let mut current = collect_current_children(applier, parent_id);
-    let children_changed = current.as_slice() != expected_children;
-
-    if children_changed {
-        if current.is_empty() {
-            // Each child names the parent now, so none needs the repair below.
-            attach_children(applier, parent_id, expected_children);
-            return Ok(());
-        }
-        if current.len().max(expected_children.len()) <= SMALL_CHILD_SYNC_LINEAR_THRESHOLD {
-            sync_children_small(
-                applier,
-                parent_id,
-                &mut current,
-                expected_children,
-                deferred_cleanup,
-            )?;
-        } else {
-            sync_children_by_position(
-                applier,
-                parent_id,
-                &mut current,
-                expected_children,
-                deferred_cleanup,
-            )?;
-        }
-    }
-
-    reconcile_children(applier, parent_id, expected_children, !children_changed)
-}
-
-// Out of line in a page: a parent rarely changes one of many children.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn sync_children_by_position(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    current: &mut ChildList,
-    expected_children: &[NodeId],
-    deferred_cleanup: &mut DisposalBatch,
-) -> Result<(), NodeError> {
-    let mut target_positions: HashMap<NodeId, usize> = HashMap::default();
-    target_positions.reserve(expected_children.len());
-    for (index, &child) in expected_children.iter().enumerate() {
-        target_positions.insert(child, index);
-    }
-
-    for index in (0..current.len()).rev() {
-        let child = current[index];
-        if !target_positions.contains_key(&child) {
-            current.remove(index);
-            apply_remove_child(applier, parent_id, child, deferred_cleanup)?;
-        }
-    }
-
-    let mut current_positions = build_child_positions(current);
-    for (target_index, &child) in expected_children.iter().enumerate() {
-        if let Some(from_index) = current_positions.get(&child).copied() {
-            if from_index != target_index {
-                let to_index = move_child_in_diff_state(
-                    current,
-                    &mut current_positions,
-                    from_index,
-                    target_index,
-                );
-                Command::MoveChild {
-                    parent_id,
-                    from_index,
-                    to_index,
-                    bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-                }
-                .apply(applier)?;
-            }
-        } else {
-            let insert_index = target_index.min(current.len());
-            let appended_index = current.len();
-            insert_child_into_diff_state(current, &mut current_positions, insert_index, child);
-            Command::InsertChild {
-                parent_id,
-                child_id: child,
-                appended_index,
-                insert_index,
-                bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-            }
-            .apply(applier)?;
-        }
-    }
-    Ok(())
-}
-
-// Out of line in a page: a parent gets its children once, before any of them
-// changes.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn sync_children_small(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    current: &mut ChildList,
-    expected_children: &[NodeId],
-    deferred_cleanup: &mut DisposalBatch,
-) -> Result<(), NodeError> {
-    for index in (0..current.len()).rev() {
-        let child = current[index];
-        if !expected_children.contains(&child) {
-            current.remove(index);
-            apply_remove_child(applier, parent_id, child, deferred_cleanup)?;
-        }
-    }
-
-    for (target_index, &child) in expected_children.iter().enumerate() {
-        if let Some(current_index) = current
-            .iter()
-            .position(|&current_child| current_child == child)
-        {
-            if current_index != target_index {
-                let child = current.remove(current_index);
-                let to_index = target_index.min(current.len());
-                current.insert(to_index, child);
-                Command::MoveChild {
-                    parent_id,
-                    from_index: current_index,
-                    to_index,
-                    bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-                }
-                .apply(applier)?;
-            }
-        } else {
-            let insert_index = target_index.min(current.len());
-            let appended_index = current.len();
-            current.insert(insert_index, child);
-            Command::InsertChild {
-                parent_id,
-                child_id: child,
-                appended_index,
-                insert_index,
-                bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-            }
-            .apply(applier)?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Attaches the expected children that do not name the parent. An unchanged
-/// child list is the parent's own: a child that tracks its parent already
-/// names it, and one that does not track it cannot be repaired, so only a
-/// changed list visits its children.
-fn reconcile_children(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    expected_children: &[NodeId],
-    children_unchanged: bool,
-) -> Result<(), NodeError> {
-    if children_unchanged {
+    let current = collect_current_children(applier, parent_id);
+    if current.as_slice() == expected_children {
+        // An unchanged child list is the parent's own: a child that tracks its
+        // parent already names it.
         settle_kept_children(applier, parent_id);
         return Ok(());
     }
-    let mut repaired = false;
-    for &child_id in expected_children {
-        let needs_attach = applier
-            .get_mut(child_id)
-            .is_ok_and(|node| node.parent() != Some(parent_id));
-        if needs_attach {
-            insert_child_with_reparenting(applier, parent_id, child_id);
-            repaired = true;
+    note_attached(parent_id, &current, expected_children);
+    release_missing_children(
+        applier,
+        parent_id,
+        &current,
+        expected_children,
+        deferred_cleanup,
+    )?;
+    take_children(applier, parent_id, expected_children);
+    Ok(())
+}
+
+// Tells the children of `current` that `expected` leaves out that they left,
+// the last first. Their parent's list drops them as it takes `expected` whole.
+fn release_missing_children(
+    applier: &mut dyn Applier,
+    parent_id: NodeId,
+    current: &[NodeId],
+    expected: &[NodeId],
+    deferred_cleanup: &mut DisposalBatch,
+) -> Result<(), NodeError> {
+    let (current, expected) = without_equal_ends(current, expected);
+    if current.is_empty() {
+        return Ok(());
+    }
+    let mut expected = ChildList::from_slice(expected);
+    expected.sort_unstable();
+    for &child_id in current.iter().rev() {
+        if expected.binary_search(&child_id).is_err() {
+            note_structural("detach", parent_id, child_id);
+            release_child(applier, parent_id, child_id)?;
+            defer_child_cleanup(applier, child_id, deferred_cleanup);
         }
     }
-    if repaired {
-        DirtyBubble::LAYOUT_AND_MEASURE.apply(applier, parent_id);
-    }
     Ok(())
+}
+
+// Both lists without the children that they start and end with alike.
+fn without_equal_ends<'a>(a: &'a [NodeId], b: &'a [NodeId]) -> (&'a [NodeId], &'a [NodeId]) {
+    let alike = |(a, b): &(&NodeId, &NodeId)| a == b;
+    let start = a.iter().zip(b).take_while(alike).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
+    (&a[..a.len() - end], &b[..b.len() - end])
 }
 
 /// Makes `parent_id`'s children `expected_children`, or, for `None`, finishes
@@ -456,6 +345,15 @@ fn settle_kept_children(applier: &mut dyn Applier, parent_id: NodeId) {
         .is_ok_and(|node| node.layout_dirty())
     {
         DirtyBubble::LAYOUT.apply_to_ancestors(applier, parent_id);
+    }
+}
+
+// Notes each of `children` that `held` does not list.
+fn note_attached(parent_id: NodeId, held: &[NodeId], children: &[NodeId]) {
+    if crate::DIAGNOSTICS.structural_diag.is_set() {
+        for &child_id in children.iter().filter(|child_id| !held.contains(child_id)) {
+            note_structural("attach", parent_id, child_id);
+        }
     }
 }
 

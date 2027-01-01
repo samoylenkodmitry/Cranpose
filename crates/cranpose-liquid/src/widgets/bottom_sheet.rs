@@ -76,8 +76,45 @@ pub fn LiquidModalBottomSheet(
     on_dismiss: impl Fn() + 'static,
     content: impl Fn() + 'static,
 ) {
+    let scrim = Color::BLACK.with_alpha(modal_dim());
+    ModalSheet(state, None, scrim, Rc::new(on_dismiss), Rc::new(content));
+}
+
+/// A [`LiquidModalBottomSheet`] that wears the `surface` of the caller in place
+/// of the sheet's glass and face, at every height, over a `scrim` of the
+/// caller's colour.
+///
+/// `surface` draws behind the content on the modifier it gets. It runs in
+/// composition. Compose's `ModalBottomSheet(containerColor, shape, scrimColor)`.
+#[composable]
+pub fn LiquidModalBottomSheetWithSurface(
+    state: LiquidSheetState,
+    surface: impl Fn(Modifier) -> Modifier + 'static,
+    scrim: Color,
+    on_dismiss: impl Fn() + 'static,
+    content: impl Fn() + 'static,
+) {
+    ModalSheet(
+        state,
+        Some(Rc::new(surface)),
+        scrim,
+        Rc::new(on_dismiss),
+        Rc::new(content),
+    );
+}
+
+type SheetSurface = Rc<dyn Fn(Modifier) -> Modifier>;
+
+#[composable(no_skip)]
+fn ModalSheet(
+    state: LiquidSheetState,
+    surface: Option<SheetSurface>,
+    scrim: Color,
+    on_dismiss: Rc<dyn Fn()>,
+    content: Rc<dyn Fn()>,
+) {
     let sheet = state.0;
-    *sheet.on_dismiss.borrow_mut() = Rc::new(on_dismiss);
+    *sheet.on_dismiss.borrow_mut() = on_dismiss;
     DisposableEffect((), {
         let sheet = Rc::clone(&sheet);
         move |scope| {
@@ -103,8 +140,6 @@ pub fn LiquidModalBottomSheet(
     let expanded = sheet.expanded.get();
     let can_lower = expanded && !sheet.skip_partial;
     let bottom_inset = insets.bottom;
-    let scrim = Color::BLACK.with_alpha(modal_dim());
-    let content = Rc::new(content);
     let scrim_sheet = Rc::clone(&sheet);
     let dismissing = Rc::clone(&sheet);
     DialogWithFadingScrim(
@@ -117,10 +152,15 @@ pub fn LiquidModalBottomSheet(
         move || {
             let sheet = Rc::clone(&sheet);
             let content = Rc::clone(&content);
+            let surface = surface.clone();
             let surface_drag = surface_drag.clone();
             NestedScroll(Rc::clone(&connection), move || {
+                let surface = match &surface {
+                    Some(surface) => surface(Modifier::empty()),
+                    None => sheet_surface(&sheet),
+                };
                 let modifier = sheet_size(&sheet)
-                    .then(sheet_surface(&sheet))
+                    .then(surface)
                     .scrollable(Axis::Vertical, surface_drag)
                     .semantics(sheet_actions(Rc::clone(&sheet), expanded, can_lower))
                     .padding_each(0.0, 0.0, 0.0, bottom_inset);

@@ -12,15 +12,25 @@ mod activity_window_layout;
 #[cfg(all(target_os = "android", target_arch = "arm"))]
 mod aeabi_memory;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod app_icon;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod app_icon_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_info;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod app_update;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod call_ui;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+pub(crate) mod call_ui_wire;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod camera;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod clipboard;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod configuration;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod contacts;
 #[cfg(any(
     test,
     all(feature = "video", feature = "renderer-wgpu", target_os = "android")
@@ -49,6 +59,10 @@ pub(crate) mod editor_info_wire;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod event_loop;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod external_browsers;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod external_browsers_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod file_picker;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod finish;
@@ -76,6 +90,10 @@ mod hardware_buffer_image;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod heart_rate;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod home_shortcut;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod home_shortcut_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod host;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod host_text_input;
@@ -94,11 +112,17 @@ pub(crate) mod launch_args;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 pub(crate) mod locale_list;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod location;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod loss_drill;
 #[cfg(all(feature = "media-backend", target_os = "android"))]
 pub(crate) mod media;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod media_captures;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod media_route;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod media_route_wire;
 #[cfg(all(
     any(feature = "media-backend", feature = "video"),
     target_os = "android"
@@ -131,6 +155,10 @@ pub(crate) mod notifier;
 pub(crate) mod overlay_window;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod panic_hook;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod passkeys;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+pub(crate) mod passkeys_wire;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 mod pending;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
@@ -145,6 +173,8 @@ mod pipeline_cache;
 pub(crate) mod pipeline_update;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub(crate) mod player;
+#[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod player_display;
 #[cfg(all(feature = "video", target_os = "android"))]
 mod player_extractor;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
@@ -169,6 +199,8 @@ pub(crate) mod purchases;
 mod raw_device;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod reader_requests;
+#[cfg(all(feature = "renderer-wgpu", any(test, target_os = "android")))]
+mod reader_tree;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod screen_capture;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
@@ -176,11 +208,17 @@ pub(crate) mod services;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod shell_creation;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod speech;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+pub(crate) mod speech_wire;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod surface;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod surface_border;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod text_input;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+mod tree_request;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod vsync;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

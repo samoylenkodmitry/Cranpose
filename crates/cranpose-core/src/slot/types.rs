@@ -232,7 +232,10 @@ const _: () = assert!(
 
 pub(crate) struct PayloadType {
     pub(super) type_id: TypeId,
-    pub(super) type_name: fn() -> &'static str,
+    // For messages and dumps in a debug build. The names of the types that a
+    // large app remembers take 100 KB, so a release leaves them out.
+    #[cfg(debug_assertions)]
+    type_name: fn() -> &'static str,
     pub(super) fresh: Option<fn() -> std::rc::Rc<dyn Any>>,
 }
 
@@ -241,6 +244,7 @@ struct PlainPayloadType<T>(PhantomData<T>);
 impl<T: 'static> PlainPayloadType<T> {
     const TYPE: PayloadType = PayloadType {
         type_id: TypeId::of::<T>(),
+        #[cfg(debug_assertions)]
         type_name: std::any::type_name::<T>,
         fresh: None,
     };
@@ -251,6 +255,7 @@ struct EffectPayloadType<T>(PhantomData<T>);
 impl<T: Default + 'static> EffectPayloadType<T> {
     const TYPE: PayloadType = PayloadType {
         type_id: TypeId::of::<crate::Owned<T>>(),
+        #[cfg(debug_assertions)]
         type_name: std::any::type_name::<crate::Owned<T>>,
         fresh: Some(fresh_effect_value::<T>),
     };
@@ -272,11 +277,21 @@ impl Eq for PayloadType {}
 
 impl std::fmt::Debug for PayloadType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str((self.type_name)())
+        f.write_str(self.type_name())
     }
 }
 
 impl PayloadType {
+    #[cfg(debug_assertions)]
+    pub(super) fn type_name(&self) -> &'static str {
+        (self.type_name)()
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub(super) fn type_name(&self) -> &'static str {
+        "unnamed in a release build"
+    }
+
     pub(super) fn of<T: 'static>() -> &'static Self {
         &PlainPayloadType::<T>::TYPE
     }
@@ -328,7 +343,7 @@ impl PayloadKind {
 }
 
 const NODE_RECORD_DETACHED_BIT: u16 = 1 << 15;
-pub(super) const NODE_RECORD_CHILD_GROUPS_SPILL: u16 = !NODE_RECORD_DETACHED_BIT;
+pub(in crate::slot) const NODE_RECORD_CHILD_GROUPS_SPILL: u16 = !NODE_RECORD_DETACHED_BIT;
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeRecord {
@@ -349,8 +364,9 @@ const _: () = assert!(
     "NodeRecord stays at most 16 B"
 );
 
+pub(in crate::slot) use super::node_source_interner::NODE_SOURCE_SPILL_ID;
 pub(super) use super::node_source_interner::{
-    DetachedNodeSources, NODE_SOURCE_ROOT_ID, NODE_SOURCE_SPILL_ID, NodeSourceInterner,
+    DetachedNodeSources, NODE_SOURCE_ROOT_ID, NodeSourceInterner,
 };
 
 // No node has the largest id: a parent's id packs it as the absence of one.
@@ -397,6 +413,45 @@ impl NodeRecord {
             generation,
             child_groups_and_lifecycle: inline_groups | lifecycle_bit,
             source_id: NODE_SOURCE_ROOT_ID,
+        }
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the branch bounds id.0 below u32::MAX"
+    )]
+    pub(in crate::slot) fn active_inline(
+        id: NodeId,
+        parent_id: Option<NodeId>,
+        generation: u32,
+        child_groups_before: u16,
+        source_id: u16,
+    ) -> Self {
+        debug_assert!(
+            child_groups_before < NODE_RECORD_CHILD_GROUPS_SPILL,
+            "active_inline requires an inline child_groups_before count"
+        );
+        let parent_id = match parent_id {
+            Some(parent) => {
+                if (id.0 | parent.0) >= u32::MAX as usize {
+                    panic_node_record_id_overflow();
+                }
+                PackedNodeId::from_bounded_u32(parent.0 as u32)
+            }
+            None => {
+                if id.0 >= u32::MAX as usize {
+                    panic_node_record_id_overflow();
+                }
+                PackedNodeId::NONE
+            }
+        };
+        Self {
+            id: id.0 as u32,
+            parent_id,
+            generation,
+            child_groups_and_lifecycle: child_groups_before,
+            source_id,
         }
     }
 
@@ -468,6 +523,12 @@ impl NodeRecord {
             NodeLifecycle::RetainedDetached => preserved | NODE_RECORD_DETACHED_BIT,
         };
     }
+}
+
+#[cold]
+#[inline(never)]
+fn panic_node_record_id_overflow() -> ! {
+    panic!("node id exceeds 32-bit packed range");
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

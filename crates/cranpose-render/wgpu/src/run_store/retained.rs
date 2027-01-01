@@ -9,10 +9,11 @@ use cranpose_ui_graphics::{
 
 use super::{ArenaUpload, PlacementData, RunDrawCall, RunStore};
 use crate::{
-    frame_graph::FrameCommandStats,
+    frame_graph::{FrameCommandRecorder, FrameCommandStats},
     geometry::SegmentTransform,
     retained_pass::{
-        RetainedArenaSubchunk, RetainedPassCache, StagedSubchunkTables, upload_retained_subchunk,
+        RetainedArenaSubchunk, RetainedPassCache, RetainedUploadTarget, StagedSubchunkTables,
+        upload_retained_subchunk,
     },
     run_geometry::ShapeFill,
     scene::RunDraw,
@@ -93,12 +94,13 @@ pub(crate) fn take_staged_arena(store: &mut RunStore, chunk: usize) -> Option<St
 // Uploads a validated `StagedArenaSubchunk` into immutable retained GPU
 // buffers and recycles its table capacities back into `store.staging`.
 #[cold]
-pub(crate) fn upload_staged_subchunk(
+pub(crate) fn upload_staged_subchunk<C: FrameCommandRecorder>(
     store: &mut RunStore,
     device: &wgpu::Device,
     staged: StagedArenaSubchunk,
     draws: Vec<RunDrawCall>,
     cache: &mut RetainedPassCache,
+    recorder: &mut C,
 ) -> (RetainedArenaSubchunk, FrameCommandStats, Option<ShapeFill>) {
     let tables = StagedSubchunkTables {
         bodies: &staged.bodies,
@@ -109,13 +111,18 @@ pub(crate) fn upload_staged_subchunk(
         sides: &staged.sides,
     };
     let (subchunk, stats) = upload_retained_subchunk(
-        device,
-        &store.layout,
-        (store.mode, store.upload, store.alignment),
-        &store.empty_tables,
+        &RetainedUploadTarget {
+            device,
+            layout: &store.layout,
+            mode: store.mode,
+            upload: store.upload,
+            alignment: store.alignment,
+            empty_storage: &store.empty_tables,
+        },
         cache,
         tables,
         draws,
+        recorder,
     );
     let fill = store.fill_stats.then_some(staged.fill);
     recycle_staged_arena(store, staged);

@@ -11,7 +11,6 @@ use super::{
 use crate::{
     draw_pass::{FirstRun, PassSegment, ResolvedComposite, SegmentLayout},
     frame_graph::FrameCommandRecorder,
-    geometry::SegmentTransform,
     layer_cache::{LayerRemoval, Retained},
     opaque_prefix::{OpaquePrefix, PrefixContext, opaque_prefix},
     pending_pipelines::RetainedPixels,
@@ -239,14 +238,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         (base, records): (wgpu::LoadOp<wgpu::Color>, u32),
     ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
-            scene: pass.layer,
             ops,
-            composites: &[],
-            offset: pass.page.offset,
-            scissor: None,
             first_run_window: Some(FirstRun::Window(0..records)),
-            transform: SegmentTransform::IDENTITY,
-            scale: pass.scale,
+            ..PassSegment::plain(pass.layer, pass.page.offset, pass.scale)
         };
         let mark = self.renderer.stand_in_mark();
         self.renderer.encode_pass(

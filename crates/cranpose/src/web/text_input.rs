@@ -815,7 +815,7 @@ impl cranpose_app_shell::PlatformTextInputHandler for WebTextInput {
             if !self.opening.replace(true)
                 && let Some(input) = self.me.upgrade()
             {
-                wasm_bindgen_futures::spawn_local(async move { input.open_after_event() });
+                super::task::spawn(async move { input.open_after_event() });
             }
             return;
         }

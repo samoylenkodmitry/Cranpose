@@ -10,15 +10,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use fluent_syntax::ast::{Entry, Expression, InlineExpression, Message, Pattern, PatternElement};
-
 mod capture;
 mod demand;
+mod identity;
 mod network;
 mod tracking;
+mod usage_strings;
 mod uses;
 
 pub use demand::Demand;
+pub use usage_strings::apple_usage_strings;
+use usage_strings::write_usage_strings;
 
 /// Something an application uses that the device has to allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +35,8 @@ pub enum Service {
     Microphone,
     /// Where the device is.
     Location,
+    /// Reading the device's address book.
+    Contacts,
     /// Notifications the person sees.
     Notifications,
     /// Work that carries on with the application off screen.
@@ -90,6 +94,17 @@ pub enum Service {
     ScreenCapture,
     /// Reading the device's system screenshot and screen-recording library.
     MediaCaptures,
+    /// Floating Picture-in-Picture window presentation.
+    PictureInPicture,
+    /// Platform passkey (WebAuthn / FIDO2) creation and sign-in sheets.
+    Passkeys,
+    /// Native incoming and active VoIP call screen integration (Apple CallKit,
+    /// Android Telecom `ConnectionService` and `Notification.CallStyle`).
+    CallUi,
+    /// Converting spoken audio from the microphone into text via the platform's
+    /// speech recognizer (Apple `Speech`, Android `SpeechRecognizer`, Windows
+    /// WinRT `SpeechRecognizer`, and the browser Web Speech API).
+    SpeechRecognition,
 }
 
 impl Service {
@@ -100,12 +115,16 @@ impl Service {
             | Self::PhotoLibrary
             | Self::PhotoLibraryAdd
             | Self::ScreenCapture
-            | Self::MediaCaptures => capture::of(self).name,
+            | Self::MediaCaptures
+            | Self::SpeechRecognition => capture::of(self).name,
             Self::Microphone => "microphone",
-            Self::Location => "location",
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
+                identity::of(self).name
+            }
             Self::Notifications => "notifications",
             Self::Background => "background",
             Self::Media => "media",
+            Self::PictureInPicture => "picture-in-picture",
             Self::Billing => "billing",
             Self::Overlay => "overlay",
             Self::Haptics => "haptics",
@@ -114,7 +133,6 @@ impl Service {
             Self::HeartRate => "heart-rate",
             Self::MicrophoneStandby => "microphone-standby",
             Self::Wearable => "wearable",
-            Self::DeviceAuth => "device-auth",
             Self::DeviceMotion => "device-motion",
             Self::HandTracking
             | Self::BodyTracking
@@ -137,9 +155,12 @@ impl Service {
             | Self::PhotoLibrary
             | Self::PhotoLibraryAdd
             | Self::ScreenCapture
-            | Self::MediaCaptures => capture::of(self).permissions,
+            | Self::MediaCaptures
+            | Self::SpeechRecognition => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
-            Self::Location => &["android.permission.ACCESS_COARSE_LOCATION"],
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
+                identity::of(self).permissions
+            }
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
             Self::Background => &[
                 "android.permission.FOREGROUND_SERVICE",
@@ -149,6 +170,7 @@ impl Service {
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             ],
+            Self::PictureInPicture => &[],
             Self::Billing => &["com.android.vending.BILLING"],
             Self::Overlay => &["android.permission.SYSTEM_ALERT_WINDOW"],
             Self::Haptics => &["android.permission.VIBRATE"],
@@ -166,9 +188,6 @@ impl Service {
             // The Data Layer runs through Google Play services and asks for
             // nothing.
             Self::Wearable => &[],
-            // Android 9 and older ask with the screen lock alone, which
-            // needs no permission.
-            Self::DeviceAuth => &["android.permission.USE_BIOMETRIC"],
             // Android 12 caps a sensor at 200 Hz for an application without
             // it. The permission is a normal one: the system grants it at
             // install and asks nobody. Reading the rotation needs no other.
@@ -217,11 +236,11 @@ impl Service {
             Self::PhotoLibrary | Self::MediaCaptures => Some("NSPhotoLibraryUsageDescription"),
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
-            Self::Location => Some("NSLocationWhenInUseUsageDescription"),
+            Self::SpeechRecognition => Some("NSSpeechRecognitionUsageDescription"),
+            Self::Location | Self::Contacts | Self::DeviceAuth | Self::Passkeys | Self::CallUi => {
+                identity::of(self).apple_key
+            }
             Self::HeartRate => Some("NSHealthShareUsageDescription"),
-            // Face ID shows it the first time; Touch ID and the passcode
-            // need no sentence.
-            Self::DeviceAuth => Some("NSFaceIDUsageDescription"),
             _ => None,
         }
     }
@@ -833,149 +852,6 @@ fn apple_content_types(opens: &[&str]) -> Vec<&'static str> {
         }
     }
     found
-}
-
-/// The usage descriptions in each language the application's Fluent
-/// catalogs translate them into: pairs of a language tag and the text of the
-/// `InfoPlist.strings` an Apple bundle reads from `<tag>.lproj`.
-///
-/// `catalogs` holds `<tag>/<name>.ftl`, as `cranpose-l10n` lays them out. The
-/// message of a reason is the one whose text is the reason itself, which
-/// `cranpose-l10n extract` writes into the source catalog from the build
-/// script. A language with no reason translated is left out, and the system
-/// shows the `Info.plist` reasons in it.
-pub fn apple_usage_strings(
-    capabilities: &Capabilities<'_>,
-    catalogs: &Path,
-) -> Vec<(String, String)> {
-    let (tags, languages) = read_catalogs(catalogs);
-    let keyed: Vec<(&str, &str)> = capabilities
-        .uses
-        .iter()
-        .filter_map(|entry| {
-            let key = entry.service.apple_key()?;
-            let reason = entry.reason?;
-            let id = languages.iter().find_map(|messages| {
-                messages
-                    .iter()
-                    .find(|(_, text)| text.as_str() == reason)
-                    .map(|(id, _)| id.as_str())
-            })?;
-            let keys = std::iter::once(key).chain(entry.service.apple_more_keys().iter().copied());
-            Some(keys.map(move |key| (key, id)))
-        })
-        .flatten()
-        .collect();
-    tags.into_iter()
-        .zip(&languages)
-        .filter_map(|(tag, messages)| {
-            let mut text = String::new();
-            for (key, id) in &keyed {
-                if let Some(translation) = messages.get(*id) {
-                    let _ = writeln!(text, "\"{key}\" = \"{}\";", escape_strings(translation));
-                }
-            }
-            (!text.is_empty()).then_some((tag, text))
-        })
-        .collect()
-}
-
-/// The language tags of a folder of Fluent catalogs, `<tag>/<name>.ftl`, in
-/// order, and the plain-text messages of each by id.
-fn read_catalogs(folder: &Path) -> (Vec<String>, Vec<BTreeMap<String, String>>) {
-    let mut languages: Vec<(String, PathBuf)> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
-    languages.sort();
-    languages
-        .into_iter()
-        .map(|(tag, folder)| (tag, plain_messages(&folder)))
-        .unzip()
-}
-
-/// The messages of the Fluent catalogs in a folder whose values are plain
-/// text, by id.
-fn plain_messages(folder: &Path) -> BTreeMap<String, String> {
-    let mut messages = BTreeMap::new();
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "ftl") {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(&path) else {
-            continue;
-        };
-        // A catalog with errors still gives the messages it parsed;
-        // `cranpose-l10n check` reports the errors.
-        let resource =
-            fluent_syntax::parser::parse(source.as_str()).unwrap_or_else(|(resource, _)| resource);
-        for entry in resource.body {
-            if let Entry::Message(Message {
-                id,
-                value: Some(pattern),
-                ..
-            }) = entry
-                && let Some(text) = plain_text(&pattern)
-            {
-                messages.insert(id.name.to_owned(), text);
-            }
-        }
-    }
-    messages
-}
-
-/// The text of a Fluent pattern with no variables, functions or references.
-fn plain_text(pattern: &Pattern<&str>) -> Option<String> {
-    pattern
-        .elements
-        .iter()
-        .map(|element| match element {
-            PatternElement::TextElement { value } => Some(*value),
-            PatternElement::Placeable {
-                expression: Expression::Inline(InlineExpression::StringLiteral { value }),
-            } => Some(*value),
-            PatternElement::Placeable { .. } => None,
-        })
-        .collect()
-}
-
-/// Writes each language's usage descriptions to
-/// `<folder>/<tag>.lproj/InfoPlist.strings`, removes the languages the
-/// catalogs no longer translate, and returns the files.
-fn write_usage_strings(folder: &Path, languages: Vec<(String, String)>) -> Vec<PathBuf> {
-    let written: Vec<PathBuf> = languages
-        .into_iter()
-        .map(|(tag, text)| {
-            let language = folder.join(format!("{tag}.lproj"));
-            fs::create_dir_all(&language)
-                .unwrap_or_else(|error| panic!("creating {}: {error}", language.display()));
-            let path = language.join("InfoPlist.strings");
-            write_file(&path, &text);
-            path
-        })
-        .collect();
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let stale = entry.path();
-        if !written
-            .iter()
-            .any(|file| file.parent() == Some(stale.as_path()))
-        {
-            fs::remove_dir_all(&stale)
-                .unwrap_or_else(|error| panic!("removing {}: {error}", stale.display()));
-        }
-    }
-    written
-}
-
-/// Escapes text for a quoted value of an `InfoPlist.strings` file.
-fn escape_strings(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
 }
 
 fn escape_xml(text: &str) -> String {

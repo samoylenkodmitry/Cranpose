@@ -17,6 +17,8 @@ struct ShadowInstance {
     // less 6 where the instance's rect turns with the shadow.
     @location(3) ramp: vec4<f32>,
     @location(4) color: vec4<f32>,
+    // Its place in the order of a pass that lays opaque interiors down first.
+    @location(5) place: f32,
 }
 
 struct VertexOutput {
@@ -42,13 +44,13 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
-// The batch's depth in a pass that lays opaque interiors down first: its
-// place in the pass's order from `uniforms.reserved.x`, on the step the
-// shape stage's records use (`record_depth`), so later interiors hide it.
+// The depth of a `place`, on the step the shape stage's records use
+// (`record_depth`), so later interiors hide the shadow. Shadows of several
+// places then draw at once.
 const DEPTH_STEP: f32 = 1.0 / 65535.0;
 
-fn batch_depth() -> f32 {
-    return max(1.0 - (uniforms.reserved.x + 1.0) * DEPTH_STEP, 0.0);
+fn place_depth(place: f32) -> f32 {
+    return max(1.0 - (place + 1.0) * DEPTH_STEP, 0.0);
 }
 
 // Each instance is one rect drawn as a four-corner triangle strip: corner 0
@@ -80,7 +82,7 @@ fn rrect_shadow_vs_main(
     ) + uniforms.translation;
     let x = ((placed.x - uniforms.viewport_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
     let y = 1.0 - ((placed.y - uniforms.viewport_offset.y) / uniforms.viewport.y) * 2.0;
-    output.clip_position = vec4<f32>(x, y, batch_depth(), 1.0);
+    output.clip_position = vec4<f32>(x, y, place_depth(shadow.place), 1.0);
     let from_shadow = at - 0.5 * (shadow.bounds.xy + shadow.bounds.zw);
     let turned_back = vec2<f32>(
         turn.x * from_shadow.x + turn.y * from_shadow.y,

@@ -12,7 +12,7 @@ use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
     glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
-    index_range::{IndexRange, widen},
+    index_range::{IndexRange, narrow, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
@@ -150,10 +150,10 @@ pub(crate) struct LineRun {
 
 // One cluster of a run, left to right: the offset its text starts at, its
 // glyphs within the run and its width with the run's spacing.
-pub(crate) struct Cluster {
-    pub(crate) offset: usize,
-    pub(crate) glyphs: Range<usize>,
-    pub(crate) width: f32,
+struct Cluster {
+    offset: usize,
+    glyphs: Range<usize>,
+    width: f32,
 }
 
 impl LineRun {
@@ -168,7 +168,7 @@ impl LineRun {
     }
 
     // Pixels per design unit of `face`, the run's typeface.
-    pub(crate) fn scale(&self, face: &Typeface) -> f32 {
+    fn scale(&self, face: &Typeface) -> f32 {
         self.size / f32::from(face.units_per_em())
     }
 
@@ -179,11 +179,28 @@ impl LineRun {
         glyphs: RunGlyphs<'a>,
         face: &Typeface,
     ) -> impl Iterator<Item = Cluster> + 'a {
+        let scale = self.scale(face);
+        let space = face.space();
         let mut at = 0;
         std::iter::from_fn(move || {
-            let (cluster, next_at) = crate::line_caret_cursor::cluster_at(self, glyphs, face, at)?;
-            at = next_at;
-            Some(cluster)
+            let first = glyphs.get(at)?;
+            let start = at;
+            let mut width = self.spacing;
+            while let Some(glyph) = glyphs
+                .get(at)
+                .filter(|glyph| glyph.cluster == first.cluster)
+            {
+                width += font_units(glyph.advance) * scale;
+                if space == Some(glyph.id()) {
+                    width += self.word_spacing;
+                }
+                at += 1;
+            }
+            Some(Cluster {
+                offset: first.text_offset(),
+                glyphs: start..at,
+                width,
+            })
         })
     }
 
@@ -265,6 +282,19 @@ pub struct GlyphRun<'a> {
     pub(crate) baseline: f32,
 }
 
+/// A plain horizontal glyph run (no per-glyph positioning offsets or extra
+/// spacing), ready to place along one baseline.
+pub struct PlainGlyphRun<'a> {
+    /// The typeface the glyphs come from.
+    pub typeface: &'a Typeface,
+    /// The font size in pixels.
+    pub size: f32,
+    /// Where the run's baseline sits, from the layout's top edge.
+    pub baseline: f32,
+    /// Pull iterator of `(GlyphId, x)` pairs left to right.
+    pub glyphs: crate::PlainRunGlyphs<'a>,
+}
+
 /// A glyph placed in a layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
@@ -279,46 +309,7 @@ pub struct PositionedGlyph {
     pub offset: usize,
 }
 
-// The pen along a run without offsets or spacing.
-struct PlainPen {
-    // Where the cluster starts whose glyphs the pen places.
-    x: f32,
-    y: f32,
-    // Pixels a design unit.
-    scale: f32,
-    // That cluster, where its next glyph goes and its width so far.
-    cluster: Option<(u32, f32, f32)>,
-}
-
-impl PlainPen {
-    #[inline]
-    fn place(&mut self, id: GlyphId, advance_units: i32, cluster: u32) -> PositionedGlyph {
-        let step = font_units(advance_units) * self.scale;
-        let x = match &mut self.cluster {
-            Some((placed, next, width)) if *placed == cluster => {
-                let at = *next;
-                *next = at + step;
-                *width += step;
-                at
-            }
-            slot => {
-                if let Some((_, _, width)) = *slot {
-                    self.x += width;
-                }
-                *slot = Some((cluster, self.x + step, step));
-                self.x
-            }
-        };
-        PositionedGlyph {
-            id,
-            x,
-            y: self.y,
-            offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-        }
-    }
-}
-
-impl GlyphRun<'_> {
+impl<'a> GlyphRun<'a> {
     /// Each glyph with the position of its origin in the layout, left to
     /// right.
     pub fn positions(&self) -> impl Iterator<Item = PositionedGlyph> + '_ {
@@ -353,31 +344,31 @@ impl GlyphRun<'_> {
     /// right.
     #[inline]
     pub fn for_each_position(&self, mut visit: impl FnMut(PositionedGlyph)) {
-        let run = &self.run;
-        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+        let Some(mut plain) = self.plain_glyphs() else {
             self.for_each_positioned_slow(&mut visit);
             return;
-        }
-        let mut pen = PlainPen {
-            x: self.pen,
-            y: self.baseline - run.baseline_shift,
-            scale: run.scale(self.typeface),
-            cluster: None,
         };
-        match self.glyphs {
-            RunGlyphs::Inline { glyphs, clusters } => {
-                for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
-                    let cluster = u32::from(cluster);
-                    visit(pen.place(glyph.id(), glyph.advance_units(), cluster));
-                }
-            }
-            RunGlyphs::Packed(glyphs) => {
-                for glyph in glyphs {
-                    visit(pen.place(glyph.id(), glyph.advance_units(), glyph.cluster()));
-                }
-            }
-            RunGlyphs::Full(_) => self.for_each_positioned_slow(&mut visit),
+        let y = self.baseline - self.run.baseline_shift;
+        while let Some((id, x, cluster)) = plain.next_with_cluster() {
+            visit(PositionedGlyph {
+                id,
+                x,
+                y,
+                offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+            });
         }
+    }
+
+    /// Pull iterator of `(GlyphId, x)` pairs left to right when the run carries
+    /// no per-glyph offsets or extra spacing, or `None` when callers must fall
+    /// back to [`Self::for_each_position`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn plain_glyphs(&self) -> Option<crate::PlainRunGlyphs<'a>> {
+        let run = &self.run;
+        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+            return None;
+        }
+        self.glyphs.plain_glyphs(self.pen, run.scale(self.typeface))
     }
 
     // One copy for all callers: runs with offsets or spacing are rare.
@@ -703,25 +694,53 @@ impl TextLayout {
         self.position_on_line(line, offset, CaretDirection::Primary)
     }
 
-    /// A cursor that computes caret x positions across `line` in linear total
-    /// time for monotonically increasing offsets, without allocating.
-    pub fn line_caret_cursor(&self, line: usize) -> crate::LineCaretCursor<'_> {
-        crate::LineCaretCursor::new(self, line)
-    }
-
     fn position_on_line(&self, line_index: usize, offset: usize, direction: CaretDirection) -> f32 {
         let line = self.body.line(line_index);
+        match self.run_at_caret(line_index, offset, direction) {
+            Some(run) => line.left + self.caret_in_run(&run, offset),
+            None if line.level.is_rtl() => line.right(),
+            None => line.left,
+        }
+    }
+
+    // The run that a caret at `offset` stands in or beside; `None` on a line
+    // with no run there.
+    pub(crate) fn run_at_caret(
+        &self,
+        line_index: usize,
+        offset: usize,
+        direction: CaretDirection,
+    ) -> Option<LineRun> {
         let runs = self.body.line_runs(line_index);
-        let Some(run_index) =
-            crate::line_caret_cursor::pick_run_index(&runs, line.level, offset, direction)
-        else {
-            return if line.level.is_rtl() {
-                line.right()
-            } else {
-                line.left
-            };
-        };
-        line.left + crate::line_caret_cursor::caret_in_run(&self.body, &runs[run_index], offset)
+        let after = runs
+            .iter()
+            .find(|run| run.text.start() <= offset && offset < run.text.end());
+        let before = runs
+            .iter()
+            .find(|run| run.text.start() < offset && offset <= run.text.end());
+        match (before, after) {
+            (Some(before), Some(after)) if before.level != after.level => {
+                let level = self.body.line(line_index).level;
+                if (before.level == level) == (direction == CaretDirection::Primary) {
+                    Some(*before)
+                } else {
+                    Some(*after)
+                }
+            }
+            (_, Some(run)) | (Some(run), None) => Some(*run),
+            (None, None) => None,
+        }
+    }
+
+    // Where the text of each cluster of `run` starts and its width, left to
+    // right.
+    pub(crate) fn cluster_widths<'a>(
+        &'a self,
+        run: &'a LineRun,
+    ) -> impl Iterator<Item = (u32, f32)> + 'a {
+        let (glyphs, face) = self.body.run_glyphs(run);
+        run.clusters(glyphs, face)
+            .map(|cluster| (narrow(cluster.offset), cluster.width))
     }
 
     /// The offset of the caret nearest to the point `x`, `y`.
@@ -748,6 +767,35 @@ impl TextLayout {
     /// The glyph runs of `line`, left to right.
     pub fn glyph_runs(&self, line: usize) -> impl Iterator<Item = GlyphRun<'_>> + '_ {
         self.body.glyph_runs(line)
+    }
+
+    /// The sole plain horizontal run when the layout is a compact single-line,
+    /// single-face paragraph without per-glyph offsets.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn single_plain_run(&self) -> Option<PlainGlyphRun<'_>> {
+        self.body.single_plain_run()
+    }
+
+    /// Compact visual fingerprint of `line` (horizontal placement, width,
+    /// stretch, and text length), independent of vertical baseline.
+    #[inline]
+    pub fn line_fingerprint(&self, line: usize) -> u64 {
+        self.body.line_fingerprint(line)
+    }
+
+    /// Whether `line` in this layout places the exact same glyphs, advances,
+    /// offsets, typefaces, sizes, horizontal coordinates, and spacing as
+    /// `other_line` in `other`, apart from vertical baseline position.
+    #[inline]
+    pub fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        self.body.line_matches_glyphs(line, &other.body, other_line)
+    }
+
+    /// Whether every glyph's ink stays within its line's vertical band and
+    /// carries no per-glyph positioning offsets.
+    #[inline]
+    pub fn glyphs_stay_within_lines(&self) -> bool {
+        !may_ink_past_lines(&self.body, self.body.ink_reach())
     }
 
     /// The box of the character at `offset`, across its line: Compose's
@@ -846,6 +894,21 @@ impl TextLayout {
             width: held.width,
             height: whole::ceil(held.height * grid) / grid,
         })
+    }
+
+    // The caret x of `offset` inside `run`, from the line's left edge.
+    fn caret_in_run(&self, run: &LineRun, offset: usize) -> f32 {
+        let (glyphs, face) = self.body.run_glyphs(run);
+        let before: f32 = run
+            .clusters(glyphs, face)
+            .filter(|cluster| cluster.offset < offset)
+            .map(|cluster| cluster.width)
+            .sum();
+        if run.level.is_rtl() {
+            run.right() - before
+        } else {
+            run.left() + before
+        }
     }
 
     // The offset nearest to `x` pixels from the left edge of `run`: each

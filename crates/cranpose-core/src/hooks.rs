@@ -1,13 +1,13 @@
 use std::{hash::Hash, rc::Rc};
 
 use crate::{
-    composer_context,
+    Key, composer_context,
     observed_derivation::observed_derived_state,
     owned::Owned,
     runtime,
     state::{
-        DerivedState, MutableState, OwnedMutableState, SnapshotStateList, SnapshotStateMap, State,
-        StructuralEqual,
+        Compute, DerivedState, MutableState, OwnedMutableState, SnapshotStateList,
+        SnapshotStateMap, State, StructuralEqual,
     },
 };
 
@@ -307,14 +307,20 @@ pub fn rememberMutableStateOfNeverEqual<T: Clone + 'static>(
 pub fn derivedStateOf<T: 'static + Clone + PartialEq>(
     compute: impl Fn() -> T + 'static,
 ) -> State<T> {
-    let source = crate::caller_location_key();
+    derive_state(crate::caller_location_key(), &mut Some(compute))
+}
+
+fn derive_state<T: 'static + Clone + PartialEq>(
+    source: Key,
+    compute: &mut dyn Compute<T>,
+) -> State<T> {
     let composer = if runtime::building_owned_value() {
         None
     } else {
         composer_context::current_composer()
     };
     let Some(composer) = composer else {
-        return observed_derived_state(&current_runtime("derivedStateOf"), Rc::new(compute));
+        return observed_derived_state(&current_runtime("derivedStateOf"), compute.share());
     };
     composer.with_group(source, |composer| {
         let derivation = composer.current_recompose_scope();
@@ -336,24 +342,21 @@ pub fn derivedStateOf<T: 'static + Clone + PartialEq>(
                     // it read; the next change runs the new closure, which
                     // can hold values the old one did not.
                     Some(derived) if restarted_for(composer, &derived) => {
-                        derived.set_compute(Rc::new(compute));
+                        derived.set_compute(compute);
                         if let Some(scope) = &derivation {
                             scope.keep_reads();
                         }
                         (derived, false)
                     }
                     Some(derived) => {
-                        derived.set_compute(Rc::new(compute));
+                        derived.set_compute(compute);
                         derived.recompute();
                         (derived, false)
                     }
-                    None => {
-                        let compute = Rc::new(compute);
-                        (
-                            DerivedState::new(runtime, compute, derivation.as_ref()),
-                            true,
-                        )
-                    }
+                    None => (
+                        DerivedState::new(runtime, compute.share(), derivation.as_ref()),
+                        true,
+                    ),
                 };
                 let state = derived.state();
                 // A scope keeps the callback its first composition gave

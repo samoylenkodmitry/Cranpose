@@ -16,6 +16,9 @@ use crate::{
     typeface::Typeface,
 };
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) mod short_ascii;
+
 const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
 const FLAG_RTL: u8 = 1 << 1;
 const FLAG_OFF_INDENT: u8 = 1 << 2;
@@ -297,6 +300,13 @@ impl LayoutBody {
     }
 
     #[inline]
+    pub(crate) fn holds_all_finite_wrap(&self, min_width: f32) -> bool {
+        (self.flags() & (HOLD_MASK | FLAG_FOLLOWS_MAX)) == (HOLD_ALL << HOLD_SHIFT)
+            && min_width.is_finite()
+            && self.content_width.is_finite()
+    }
+
+    #[inline]
     pub(crate) fn line_width(&self) -> f32 {
         self.lines
             .extras()
@@ -403,6 +413,26 @@ impl LayoutBody {
         })
     }
 
+    // Direct plain run for a single compact line and face without offsets:
+    // skips `LayoutLine`, `RunSlice`, `LineRun`, and the `glyph_runs` closure.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn single_plain_run(&self) -> Option<crate::text_layout::PlainGlyphRun<'_>> {
+        if let BodyLines::Single { single, .. } = &self.lines
+            && let Some(typeface) = self.first_face.as_ref()
+            && let LaidGlyphs::Plain(glyphs) = &self.glyphs
+        {
+            let scale = single.size / f32::from(typeface.units_per_em());
+            let plain = glyphs.all().plain_glyphs(single.left, scale)?;
+            return Some(crate::text_layout::PlainGlyphRun {
+                typeface,
+                size: single.size,
+                baseline: single.baseline,
+                glyphs: plain,
+            });
+        }
+        None
+    }
+
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -471,6 +501,63 @@ impl LayoutBody {
         )
     }
 
+    // Compact visual fingerprint of `line` (horizontal placement, width,
+    // stretch, and text byte length), ignoring vertical baseline so shifted
+    // suffixes still match across consecutive frames.
+    pub(crate) fn line_fingerprint(&self, line: usize) -> u64 {
+        if line >= self.lines.len() {
+            return 0;
+        }
+        let l = self.line(line);
+        let a = u64::from(l.left.to_bits()) | (u64::from(l.width.to_bits()) << 32);
+        let b = u64::from(l.stretch.to_bits()) | ((l.text.range().len() as u64) << 32);
+        a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(17)
+    }
+
+    // Whether `line` in `self` and `other_line` in `other` place identical
+    // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
+    // spacing, apart from vertical baseline position.
+    pub(crate) fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        if line >= self.lines.len()
+            || other_line >= other.lines.len()
+            || self.glyphs.has_offsets()
+            || other.glyphs.has_offsets()
+            || self.faces() != other.faces()
+        {
+            return false;
+        }
+        let a = self.line(line);
+        let b = other.line(other_line);
+        if a.left.to_bits() != b.left.to_bits()
+            || a.width.to_bits() != b.width.to_bits()
+            || a.stretch.to_bits() != b.stretch.to_bits()
+            || a.level != b.level
+            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
+        {
+            return false;
+        }
+        let a_runs = self.line_runs(line);
+        let b_runs = other.line_runs(other_line);
+        if a_runs.len() != b_runs.len() {
+            return false;
+        }
+        for i in 0..a_runs.len() {
+            let (ra, rb) = (&a_runs[i], &b_runs[i]);
+            let ga = ra.glyphs.range();
+            let gb = rb.glyphs.range();
+            if !run_matches_geometry(ra, rb)
+                || ga.len() != gb.len()
+                || !self.glyphs.run(ga).matches_visual(
+                    other.glyphs.run(gb),
+                    ra.text.start() as i64 - rb.text.start() as i64,
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     #[inline]
     pub(crate) fn first_face(&self) -> Option<&Typeface> {
         self.first_face.as_ref().or_else(|| self.faces().first())
@@ -484,6 +571,62 @@ impl LayoutBody {
             self.lines
                 .extras()
                 .map_or(&[], |extras| extras.faces.as_slice())
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn new_short_ascii(
+        face: Typeface,
+        glyphs: LaidGlyphs,
+        single: crate::single_line_run::SingleLineRun,
+        meta: u16,
+        metrics: short_ascii::ShortAsciiMetrics,
+    ) -> Self {
+        Self {
+            first_face: Some(face),
+            glyphs,
+            lines: BodyLines::from_single(single, meta, crate::text_layout::next_id()),
+            glyph_reach: metrics.glyph_reach,
+            widest: metrics.widest,
+            height: metrics.height,
+            advance: metrics.advance,
+            content_width: metrics.content_width,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, mut made: Self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.refill(std::mem::take(&mut made.lines), made.line_context());
+        made.lines = lines;
+        *self = made;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn finish_short_ascii_rare(&mut self, rare: short_ascii::ShortAsciiRare) {
+        if let Some(hold) = rare.hold {
+            self.lines.extras_mut().hold = Some(hold);
+        }
+        if let Some(bold_size) = rare.synthesized_bold {
+            self.lines.extras_mut().synthesized_bold = Some(bold_size);
+        }
+        let aligned = !matches!(
+            rare.align,
+            TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+        );
+        if aligned {
+            self.align_lines(rare.wrap, rare.align);
+        }
+        if rare.ink_reach == InkReach::Glyphs {
+            crate::text_layout::update_glyph_reach(self, InkReach::Glyphs);
+        } else if aligned {
+            let (left, right) = self.lines_reach();
+            self.glyph_reach.x = left;
+            self.glyph_reach.width = right - left;
         }
     }
 
@@ -614,6 +757,17 @@ impl LayoutBody {
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
         self.lines.give_back_room();
+    }
+
+    // Whether `align` places every line at its indent and the lines are
+    // already positioned at their indent, so aligning at any width is a no-op.
+    #[inline]
+    pub(crate) fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.flags() & (FLAG_RTL | FLAG_LINES_ALIGN_APART | FLAG_OFF_INDENT) == 0
+            && matches!(
+                align,
+                TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+            )
     }
 
     // Whether `align` places every line at its indent whatever the width:
@@ -781,4 +935,17 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
         TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => start,
         TextAlign::End => 1.0 - start,
     }
+}
+
+fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
+    ra.face == rb.face
+        && ra.size.to_bits() == rb.size.to_bits()
+        && ra.spacing.to_bits() == rb.spacing.to_bits()
+        && ra.word_spacing.to_bits() == rb.word_spacing.to_bits()
+        && ra.spaces == rb.spaces
+        && ra.baseline_shift.to_bits() == rb.baseline_shift.to_bits()
+        && ra.level == rb.level
+        && ra.x.to_bits() == rb.x.to_bits()
+        && ra.width.to_bits() == rb.width.to_bits()
+        && ra.shift.to_bits() == rb.shift.to_bits()
 }

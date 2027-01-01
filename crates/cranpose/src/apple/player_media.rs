@@ -19,19 +19,19 @@ use cranpose_services::{
 };
 use dispatch2::DispatchQueue;
 use objc2::{
-    AllocAnyThread, DefinedClass, define_class, msg_send,
+    AllocAnyThread, DefinedClass, Message, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObject, ProtocolObject},
     sel,
 };
 use objc2_av_foundation::{
-    AVAsset, AVAssetResourceLoaderDelegate, AVAssetResourceLoadingRequest,
-    AVMediaCharacteristicAudible, AVMediaCharacteristicLegible, AVMediaSelectionGroup,
-    AVMediaTypeAudio, AVMediaTypeVideo, AVPlayerItem, AVPlayerItemDidPlayToEndTimeNotification,
-    AVPlayerItemFailedToPlayToEndTimeNotification, AVPlayerItemLegibleOutput,
-    AVPlayerItemLegibleOutputPushDelegate, AVPlayerItemOutput, AVPlayerItemOutputPushDelegate,
-    AVPlayerItemVideoOutput, AVURLAsset, AVURLAssetOverrideMIMETypeKey,
-    NSValueAVFoundationExtensions,
+    AVAsset, AVAssetResourceLoaderDelegate, AVAssetResourceLoadingContentInformationRequest,
+    AVAssetResourceLoadingRequest, AVMediaCharacteristicAudible, AVMediaCharacteristicLegible,
+    AVMediaSelectionGroup, AVMediaTypeAudio, AVMediaTypeVideo, AVPlayerItem,
+    AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemFailedToPlayToEndTimeNotification,
+    AVPlayerItemLegibleOutput, AVPlayerItemLegibleOutputPushDelegate, AVPlayerItemOutput,
+    AVPlayerItemOutputPushDelegate, AVPlayerItemVideoOutput, AVURLAsset,
+    AVURLAssetOverrideMIMETypeKey, NSValueAVFoundationExtensions,
 };
 use objc2_core_foundation::{CGAffineTransform, CGSize};
 use objc2_core_media::{CMTime, kCMTimeZero};
@@ -46,6 +46,8 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSData, NSDictionary, NSNotification, NSNotificationCenter,
     NSNumber, NSObjectProtocol, NSString, NSURL,
 };
+
+use super::player_source::SourceResourceDelegate;
 
 const SEEK_TIMESCALE: i32 = 1_000_000;
 
@@ -65,7 +67,8 @@ pub(super) struct LoadedSubtitle {
 
 pub(super) struct OpenedAsset {
     pub(super) asset: Retained<AVURLAsset>,
-    pub(super) _memory_delegate: Option<Retained<MemoryResourceDelegate>>,
+    // `AVAssetResourceLoader` keeps no reference to its delegate.
+    pub(super) _delegate: Option<Retained<NSObject>>,
 }
 
 pub(super) struct ItemSignal {
@@ -133,10 +136,7 @@ define_class!(
             let total_len = ivars.bytes.len();
             unsafe {
                 if let Some(info) = loading_request.contentInformationRequest() {
-                    let uti = NSString::from_str(&ivars.content_type);
-                    info.setContentType(Some(&uti));
-                    info.setContentLength(total_len as i64);
-                    info.setByteRangeAccessSupported(true);
+                    describe_content(&info, &ivars.content_type, total_len as u64);
                     info.setEntireLengthAvailableOnDemand(true);
                 }
                 if let Some(data_req) = loading_request.dataRequest() {
@@ -347,25 +347,29 @@ unsafe fn cf_str_as_ns(cf: &'static objc2_core_foundation::CFString) -> &'static
     unsafe { &*ptr.cast::<NSString>() }
 }
 
+// Tells AVFoundation the type and the length of a file that a delegate serves.
+pub(super) fn describe_content(
+    info: &AVAssetResourceLoadingContentInformationRequest,
+    content_type: &str,
+    size: u64,
+) {
+    unsafe {
+        info.setContentType(Some(&NSString::from_str(content_type)));
+        info.setContentLength(i64::try_from(size).unwrap_or(i64::MAX));
+        info.setByteRangeAccessSupported(true);
+    }
+}
+
 pub(super) fn open_asset(item: &MediaItem) -> Result<OpenedAsset, PlayerError> {
+    let uti = uti_for_mime(item.mime_type.as_deref());
     if let Some(bytes) = &item.bytes {
-        let uti = uti_for_mime(item.mime_type.as_deref());
-        let url_str = NSString::from_str("cranpose-mem://item.mp4");
-        let url = NSURL::URLWithString(&url_str)
-            .ok_or_else(|| PlayerError::Source("invalid in-memory media URL".into()))?;
         let delegate = MemoryResourceDelegate::new(Arc::clone(bytes), uti.to_owned());
-        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-        unsafe {
-            let loader = asset.resourceLoader();
-            let proto: &ProtocolObject<dyn AVAssetResourceLoaderDelegate> =
-                ProtocolObject::from_ref(&*delegate);
-            let queue = DispatchQueue::new("cranpose.apple.player.mem", None);
-            loader.setDelegate_queue(Some(proto), Some(&queue));
-        }
-        return Ok(OpenedAsset {
-            asset,
-            _memory_delegate: Some(delegate),
-        });
+        return delegated_asset(ProtocolObject::from_ref(&*delegate), &delegate);
+    }
+    if let Some(source) = &item.source {
+        let delegate = SourceResourceDelegate::open(source.clone(), uti)
+            .map_err(|error| PlayerError::Source(error.to_string()))?;
+        return delegated_asset(ProtocolObject::from_ref(&*delegate), &delegate);
     }
 
     let url = url_for(&item.uri)
@@ -374,7 +378,27 @@ pub(super) fn open_asset(item: &MediaItem) -> Result<OpenedAsset, PlayerError> {
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, options.as_deref()) };
     Ok(OpenedAsset {
         asset,
-        _memory_delegate: None,
+        _delegate: None,
+    })
+}
+
+fn delegated_asset(
+    delegate: &ProtocolObject<dyn AVAssetResourceLoaderDelegate>,
+    owner: &NSObject,
+) -> Result<OpenedAsset, PlayerError> {
+    let url = NSURL::URLWithString(&NSString::from_str("cranpose-mem://item.mp4"))
+        .ok_or_else(|| PlayerError::Source("invalid in-memory media URL".into()))?;
+    let queue = DispatchQueue::new("cranpose.apple.player.mem", None);
+    let asset = unsafe {
+        let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+        asset
+            .resourceLoader()
+            .setDelegate_queue(Some(delegate), Some(&queue));
+        asset
+    };
+    Ok(OpenedAsset {
+        asset,
+        _delegate: Some(owner.retain()),
     })
 }
 
@@ -430,8 +454,12 @@ fn uti_for_mime(mime: Option<&str>) -> &'static str {
     match mime.map(str::to_ascii_lowercase).as_deref() {
         Some("video/quicktime") => "com.apple.quicktime-movie",
         Some("video/mp2t") => "public.mpeg-2-transport-stream",
-        Some("audio/mpeg") => "public.mp3",
-        Some("audio/mp4" | "audio/aac") => "public.mpeg-4-audio",
+        Some("audio/mpeg" | "audio/mp3") => "public.mp3",
+        Some("audio/mp4" | "audio/x-m4a" | "audio/m4a") => "public.mpeg-4-audio",
+        Some("audio/aac" | "audio/aacp") => "public.aac-audio",
+        Some("audio/flac" | "audio/x-flac") => "org.xiph.flac",
+        Some("audio/wav" | "audio/x-wav" | "audio/vnd.wave") => "com.microsoft.waveform-audio",
+        Some("audio/aiff" | "audio/x-aiff") => "public.aiff-audio",
         _ => "public.mpeg-4",
     }
 }

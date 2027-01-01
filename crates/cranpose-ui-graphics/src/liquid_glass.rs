@@ -8,8 +8,8 @@
 
 pub use crate::liquid_glass_uniforms::*;
 use crate::{
-    Color, PlaceholderShape, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, SubstrateSpec,
-    runtime_shader_registry::LIQUID_GLASS,
+    Color, PlaceholderShape, Rect, RenderEffect, RoundedCornerShape, RuntimeShader,
+    ShaderPlaceholder, SubstrateSpec, runtime_shader_registry::LIQUID_GLASS,
 };
 
 /// One pipeline-overridable flag of `liquid_glass.wgsl` and the uniform
@@ -210,6 +210,16 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
         inactive: |u| slot(u, GLASS_TAIL_UNIFORM) == 0.0,
     },
     LiquidGlassSpecialization {
+        flag: "GLASS_RIPPLE_OFF",
+        slots: &[GLASS_RIPPLE_UNIFORM],
+        inactive: |u| slot(u, GLASS_RIPPLE_UNIFORM) == 0.0,
+    },
+    LiquidGlassSpecialization {
+        flag: "GLASS_LENS_OFF",
+        slots: &[GLASS_LENS_UNIFORM],
+        inactive: |u| slot(u, GLASS_LENS_UNIFORM) == 0.0,
+    },
+    LiquidGlassSpecialization {
         flag: "GLASS_INTERIOR_GUARD",
         slots: &[],
         inactive: |_| true,
@@ -225,7 +235,119 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
                 && slot(u, GLASS_TINT_CROSSFADE_UNIFORM) <= 0.0
         },
     },
+    LiquidGlassSpecialization {
+        flag: "GLASS_SEPARATE_CORNERS_OFF",
+        // Positioned glass still needs the same four slots for its geometry.
+        slots: &[],
+        inactive: |u| cover_radii(u).is_none(),
+    },
 ];
+
+fn cover_radii(uniforms: &[f32]) -> Option<[f32; 4]> {
+    if slot(uniforms, 0) > 0.0 && slot(uniforms, 1) > 0.0 {
+        return None;
+    }
+    let radii = std::array::from_fn(|i| slot(uniforms, GLASS_COVER_CORNERS_UNIFORM + i));
+    radii.iter().any(|&r| r > 0.0).then_some(radii)
+}
+
+pub(crate) fn cover_corners(shader: &RuntimeShader) -> Option<RoundedCornerShape> {
+    if !crate::is_liquid_glass_shader(shader) {
+        return None;
+    }
+    let u = shader.uniforms();
+    let density = slot(u, GLASS_EFFECT_DENSITY_UNIFORM).max(f32::EPSILON);
+    let [tl, tr, br, bl] = cover_radii(u)?.map(|r| r / density);
+    Some(RoundedCornerShape::new(tl, tr, br, bl))
+}
+
+const _: () = assert!(
+    LIQUID_GLASS_SPECIALIZATIONS.len() <= 64,
+    "every specialization has a bit of its own"
+);
+
+/// The bits of the named flags, each at its place in
+/// [`LIQUID_GLASS_SPECIALIZATIONS`]. A name that the table lacks stops the
+/// build of a constant.
+pub const fn liquid_glass_flags(names: &[&str]) -> u64 {
+    let mut flags = 0;
+    let mut name = 0;
+    while name < names.len() {
+        let mut place = 0;
+        while !same_text(LIQUID_GLASS_SPECIALIZATIONS[place].flag, names[name]) {
+            place += 1;
+        }
+        flags |= 1 << place;
+        name += 1;
+    }
+    flags
+}
+
+const fn same_text(one: &str, other: &str) -> bool {
+    let (one, other) = (one.as_bytes(), other.as_bytes());
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < one.len() {
+        if one[at] != other[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+// The lens, which sets how wide the edge of a glass without a key fill fades.
+const LENS: u64 = liquid_glass_flags(&[
+    "GLASS_DIRECTIONAL_REFRACTION_OFF",
+    GLASS_PHYSICAL_REFRACTION_OFF_FLAG,
+]);
+
+// What the mask that cuts the content of a glass to its shape reads: the
+// outline, the edge and what lets the shader leave outside of them.
+const MASK_READS: u64 = LENS
+    | liquid_glass_flags(&[
+        "GLASS_SCENE_SHAPES_OFF",
+        "GLASS_WOBBLE_OFF",
+        "GLASS_ELLIPSE_BLEND_OFF",
+        "GLASS_STRAIN_OFF",
+        "GLASS_CONTENT_MASK_OFF",
+        "GLASS_SHADOW_OFF",
+        "GLASS_RING_SHADOW_OFF",
+        "GLASS_CONTOUR_HIGHLIGHT_OFF",
+        "GLASS_KEY_FILL_OFF",
+        "GLASS_PARTIAL_ACTIVITY_OFF",
+        "GLASS_CAPSULE_SMOOTHING_OFF",
+        "GLASS_TAIL_OFF",
+        "GLASS_RIPPLE_OFF",
+        "GLASS_SEPARATE_CORNERS_OFF",
+    ]);
+
+const DROP: u64 = liquid_glass_flags(&["GLASS_LENS_OFF"]);
+
+// What a drop of water reads: its outline, its shade and the colours of what it shows.
+const DROP_READS: u64 = DROP
+    | liquid_glass_flags(&[
+        "GLASS_SCENE_SHAPES_OFF",
+        "GLASS_WOBBLE_OFF",
+        "GLASS_ELLIPSE_BLEND_OFF",
+        "GLASS_STRAIN_OFF",
+        "GLASS_OPTICAL_BLUR_OFF",
+        "GLASS_SHADOW_OFF",
+        "GLASS_TONE_CURVE_OFF",
+        "GLASS_FACE_TONE_OFF",
+        "GLASS_PARTIAL_ACTIVITY_OFF",
+        "GLASS_CAPSULE_SMOOTHING_OFF",
+        "GLASS_TINT_TRANSMISSION_OFF",
+        "GLASS_TAIL_OFF",
+        "GLASS_RIPPLE_OFF",
+        "GLASS_SEPARATE_CORNERS_OFF",
+    ]);
+
+// A touch stretches a glass. A drop keeps the program that can do so, or its first touch would wait
+// for another one.
+const DROP_KEEPS: u64 = liquid_glass_flags(&["GLASS_STRAIN_OFF"]);
 
 /// The inset shadow's presence, the last of its eight slots.
 const GLASS_INNER_SHADOW_PRESENCE_UNIFORM: usize = GLASS_INNER_SHADOW_UNIFORM + 7;
@@ -273,6 +395,37 @@ fn pinned_refraction_mode(uniforms: &[f32]) -> Option<u8> {
 pub(crate) const GLASS_SPECIALIZATION_CACHE_CAPACITY: usize = 32;
 
 impl GlassSpecializationKey {
+    // The mask of the content draws the same whatever the optics of its glass
+    // are, so glasses that differ only there share one program for it.
+    fn of_content_mask(self) -> Self {
+        let own = Self {
+            flags: self.flags | !MASK_READS,
+            pane_still: false,
+            face_tone: false,
+            ..self
+        };
+        // The edge of a key fill is a pixel wide with any lens.
+        if self.key_fill == Some(true) {
+            Self {
+                flags: own.flags | LENS,
+                refraction_mode: Some(0),
+                ..own
+            }
+        } else {
+            own
+        }
+    }
+
+    // The optics of other glass leave a drop alone.
+    fn of_drop(self) -> Self {
+        Self {
+            flags: (self.flags | !DROP_READS) & !DROP_KEEPS,
+            refraction_mode: Some(0),
+            key_fill: Some(false),
+            ..self
+        }
+    }
+
     fn for_uniforms(uniforms: &[f32]) -> Self {
         let content_mask = slot(uniforms, 112) > 0.5;
         let substrate_radius =
@@ -288,7 +441,7 @@ impl GlassSpecializationKey {
         let backdrop_radius =
             (!content_mask && stage == 2 && slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM) > 0.0)
                 .then(|| slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM).to_bits());
-        Self {
+        let own = Self {
             flags: specialization_flags(uniforms),
             substrate_radius,
             mean_tone,
@@ -300,6 +453,13 @@ impl GlassSpecializationKey {
             content_mask,
             key_fill: pinned_key_fill(uniforms),
             face_tone: slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5,
+        };
+        if content_mask {
+            own.of_content_mask()
+        } else if own.flags & DROP == 0 {
+            own.of_drop()
+        } else {
+            own
         }
     }
 
@@ -329,6 +489,7 @@ impl GlassSpecializationKey {
         let flag = |on: bool| f64::from(u8::from(on));
         shader.set_override(GLASS_CONTENT_MASK_OVERRIDE, flag(content_mask));
         shader.set_override("GLASS_FACE_TONE_MODE", flag(face_tone));
+        shader.set_override("GLASS_LENS_MODE", flag(flags & DROP == 0));
         for (name, value) in [
             ("GLASS_REFRACTION_MODE", refraction_mode.map(f64::from)),
             ("GLASS_KEY_FILL_MODE", key_fill.map(flag)),
@@ -457,6 +618,7 @@ pub fn liquid_glass_runtime_effect(shader: RuntimeShader) -> RenderEffect {
             if index < 3 {
                 pass.set_output_support(None);
                 pass.set_output_padding(0.0);
+                pass.set_output_fringe(0.0);
             }
             glass_shader_effect(pass)
         };

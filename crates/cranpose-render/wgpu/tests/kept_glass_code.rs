@@ -62,6 +62,7 @@ fn constant_sets() -> Vec<Vec<(&'static str, f64)>> {
             ("GLASS_CONTENT_MASK_MODE", &[-1, 0, 1]),
             ("GLASS_KEY_FILL_MODE", &[-1, 0, 1]),
             ("GLASS_FACE_TONE_MODE", &[-1, 0, 1]),
+            ("GLASS_LENS_MODE", &[-1, 0]),
         ] {
             constants.push((name, f64::from(modes[index % modes.len()])));
         }

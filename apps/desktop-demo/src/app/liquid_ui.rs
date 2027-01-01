@@ -82,7 +82,7 @@ fn tab_swipe_reference_layout() -> TabSwipeReferenceLayout {
 }
 
 fn tab_swipe_reference_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
 }
 
 fn tab_swipe_reference_tabs() -> Vec<LiquidTab> {
@@ -187,7 +187,7 @@ fn touched_up_action_spec() -> GlassButtonSpec {
     let action = Color::from_rgb_u8(0, 199, 208);
     GlassButtonSpec::prominent()
         .with_glass(
-            Glass::regular()
+            Glass::frosted()
                 .tint(action.with_alpha(0.82))
                 .blur_radius(3.0)
                 .saturation(1.15)
@@ -1918,7 +1918,7 @@ pub fn LiquidUiTab() {
         .with(std::rc::Rc::clone);
         let absorbed_button_spec = GlassButtonSpec::glass()
             .with_glass(
-                Glass::regular()
+                Glass::frosted()
                     .lift(0.05)
                     .highlight(0.30)
                     .adaptive_frost(colors.label, 0.35),

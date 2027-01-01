@@ -229,7 +229,7 @@ fn turned_index(rotation: u16, width: usize, height: usize, x: usize, y: usize) 
     }
 }
 
-fn rgb8_to_rgba8(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn rgb8_to_rgba8(bytes: &[u8]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(bytes.len() / 3 * 4);
     for [red, green, blue] in bytes.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[*red, *green, *blue, 255]);
@@ -237,7 +237,7 @@ fn rgb8_to_rgba8(bytes: &[u8]) -> Vec<u8> {
     rgba
 }
 
-fn nv12_to_rgba8(width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn nv12_to_rgba8(width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
     let (width, height) = (width as usize, height as usize);
     let pixels = width * height;
     let mut rgba = vec![0u8; pixels * 4];

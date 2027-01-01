@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{cell::Cell, ops::Range, sync::Arc};
 
 use cranpose_core::{NodeId, RecordRef};
 pub use cranpose_render_common::graph_scene::{HitRegion, Scene};
@@ -8,15 +8,17 @@ use cranpose_render_common::{
     layer_paint::LayerPaint,
     primitive_emit::ShapeDrawParams,
     scene_store::{ItemRef as RecordItem, LayerRef, RecordChanges, RecordKind},
+    shape_outline::ShapeOutline,
 };
 use cranpose_ui::text::SharedTextStyle;
 use cranpose_ui_graphics::{
-    ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
-    LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
+    BlendMode, Brush, Color, ColorFilter, ImageBitmap, ImageSampling, Point, Rect,
+    RoundedCornerShape,
     space::{MeshPicture, MeshPlace, SeenMesh},
 };
 
 use crate::{
+    backdrop::BackdropDraw,
     draw::RenderItem,
     frame::Frames,
     pipeline::LightSource,
@@ -32,68 +34,9 @@ pub(crate) struct DrawShape {
     pub snap_anchor: Option<Point>,
     pub snap_to_pixel_grid: bool,
     pub brush: Brush,
-    pub outline: Outline,
+    pub outline: ShapeOutline,
     pub clip: Option<Rect>,
     pub blend_mode: BlendMode,
-}
-
-// What a shape draws of its rect. The parameters a shape comes from hold
-// one geometry at a time, so one enum keeps it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Outline {
-    // The rect, or the shape rounded within it, filled.
-    Fill(Option<RoundedCornerShape>),
-    // The edge of the rect, or of the shape rounded within it.
-    Stroke(Option<RoundedCornerShape>, Stroke),
-    Arc(ArcGeometry),
-    Line(LineGeometry),
-    Trapezoid(Trapezoid),
-}
-
-impl Outline {
-    // The rounded shape a fill or a stroke follows.
-    pub(crate) fn rounded(self) -> Option<RoundedCornerShape> {
-        match self {
-            Self::Fill(shape) | Self::Stroke(shape, _) => shape,
-            Self::Arc(_) | Self::Line(_) | Self::Trapezoid(_) => None,
-        }
-    }
-
-    // The geometry `shift` moves, as the pixels of a frame draw it.
-    pub(crate) fn shifted(self, shift: Shift) -> Self {
-        let (dx, dy) = shift.offset();
-        if shift.is_none() {
-            self
-        } else {
-            self.translated(dx, dy)
-        }
-    }
-
-    fn translated(self, dx: f32, dy: f32) -> Self {
-        match self {
-            Self::Arc(arc) => Self::Arc(ArcGeometry {
-                center: shifted(arc.center, dx, dy),
-                ..arc
-            }),
-            Self::Line(line) => {
-                Self::Line(line.placed(shifted(line.start, dx, dy), shifted(line.end, dx, dy), 1.0))
-            }
-            Self::Trapezoid(trapezoid) => Self::Trapezoid(trapezoid.translate(dx, dy)),
-            Self::Fill(_) | Self::Stroke(..) => self,
-        }
-    }
-
-    // The geometry of `params`: a line, a slice and an arc each stand for
-    // the whole shape, and a stroke or a fill follows its rounded shape.
-    fn of_params(params: &ShapeDrawParams) -> Self {
-        match (params.line, params.trapezoid, params.arc, params.stroke) {
-            (Some(line), ..) => Self::Line(line),
-            (None, Some(trapezoid), ..) => Self::Trapezoid(trapezoid),
-            (None, None, Some(arc), _) => Self::Arc(arc),
-            (None, None, None, Some(stroke)) => Self::Stroke(params.shape, stroke),
-            (None, None, None, None) => Self::Fill(params.shape),
-        }
-    }
 }
 
 pub(crate) fn shifted(point: Point, dx: f32, dy: f32) -> Point {
@@ -105,7 +48,7 @@ impl DrawShape {
         Self {
             rect: self.rect.translate(dx, dy),
             snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
-            outline: self.outline.translated(dx, dy),
+            outline: self.outline.translate(dx, dy),
             clip: None,
             ..self.clone()
         }
@@ -115,7 +58,7 @@ impl DrawShape {
     pub(crate) fn shift_by(&mut self, shift: Shift) {
         self.rect = shift.rect(self.rect);
         self.snap_anchor = self.snap_anchor.map(|anchor| shift.point(anchor));
-        self.outline = self.outline.shifted(shift);
+        self.outline = shift.outline(self.outline);
     }
 
     // Takes the place of `old`. A shape with a solid brush owns nothing, so
@@ -144,8 +87,8 @@ impl DrawShape {
             rect: params.rect,
             snap_anchor: None,
             snap_to_pixel_grid: false,
-            outline: Outline::of_params(&params),
-            brush: params.brush.into_brush(),
+            outline: params.outline,
+            brush: params.brush,
             clip: params.clip,
             blend_mode: params.blend_mode,
         }
@@ -196,16 +139,6 @@ pub(crate) enum ImagePlace {
     Turned(ProjectiveTransform),
     // On a mesh, which the whole image covers.
     OnMesh(MeshPlace, MeshPicture),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BackdropBlurDraw {
-    pub rect: Rect,
-    pub snap_anchor: Option<Point>,
-    pub radii: Option<CornerRadii>,
-    pub clip: Option<Rect>,
-    pub radius_x: f32,
-    pub radius_y: f32,
 }
 
 impl TextDraw {
@@ -299,7 +232,7 @@ pub(crate) struct ItemCounts {
     pub images: usize,
     pub texts: usize,
     pub shadows: usize,
-    pub backdrop_blurs: usize,
+    pub backdrops: usize,
 }
 
 impl ItemCounts {
@@ -310,7 +243,7 @@ impl ItemCounts {
             images: self.images - start.images,
             texts: self.texts - start.texts,
             shadows: self.shadows - start.shadows,
-            backdrop_blurs: self.backdrop_blurs - start.backdrop_blurs,
+            backdrops: self.backdrops - start.backdrops,
         }
     }
 
@@ -323,7 +256,7 @@ impl ItemCounts {
             images: self.images - removed.images + added.images,
             texts: self.texts - removed.texts + added.texts,
             shadows: self.shadows - removed.shadows + added.shadows,
-            backdrop_blurs: self.backdrop_blurs - removed.backdrop_blurs + added.backdrop_blurs,
+            backdrops: self.backdrops - removed.backdrops + added.backdrops,
         }
     }
 
@@ -334,8 +267,7 @@ impl ItemCounts {
             images: to.images + self.images.saturating_sub(from.images),
             texts: to.texts + self.texts.saturating_sub(from.texts),
             shadows: to.shadows + self.shadows.saturating_sub(from.shadows),
-            backdrop_blurs: to.backdrop_blurs
-                + self.backdrop_blurs.saturating_sub(from.backdrop_blurs),
+            backdrops: to.backdrops + self.backdrops.saturating_sub(from.backdrops),
         }
     }
 }
@@ -466,7 +398,7 @@ pub(crate) struct RasterScene {
     pub images: Vec<ImageDraw>,
     pub texts: Vec<TextDraw>,
     pub shadows: Vec<ShadowDraw>,
-    pub backdrop_blurs: Vec<BackdropBlurDraw>,
+    pub backdrops: Vec<BackdropDraw>,
     /// Every item in the order it was pushed, which is the order it draws in.
     pub order: Vec<RenderItem>,
     /// A record for each layer the scene was built from, in the order the
@@ -484,6 +416,9 @@ pub(crate) struct RasterScene {
     /// shadow light comes from.
     pub start: Option<LightSource>,
     pub(crate) kept: Vec<Range<usize>>,
+    // While a window of the scene draws: the pixels that the round corners open
+    // there keep, in units of two bytes. Empty between two windows, with its room.
+    pub(crate) under_corners: Cell<Vec<u16>>,
     // The surfaces of the scenes that push now, which none holds in between:
     // the room for them stays.
     pub(crate) seen: Vec<SeenMesh>,
@@ -513,7 +448,7 @@ impl RasterScene {
             images: Vec::new(),
             texts: Vec::new(),
             shadows: Vec::new(),
-            backdrop_blurs: Vec::new(),
+            backdrops: Vec::new(),
             order: Vec::new(),
             subtrees: Vec::new(),
             passed_down: Vec::new(),
@@ -521,6 +456,7 @@ impl RasterScene {
             culled: 0,
             start: None,
             kept: Vec::new(),
+            under_corners: Cell::default(),
             seen: Vec::new(),
             pictures: Vec::new(),
             snap_anchor: None,
@@ -535,7 +471,7 @@ impl RasterScene {
         self.images.clear();
         self.texts.clear();
         self.shadows.clear();
-        self.backdrop_blurs.clear();
+        self.backdrops.clear();
         self.order.clear();
         self.subtrees.clear();
         self.passed_down.clear();
@@ -595,7 +531,7 @@ impl RasterScene {
             images: self.images.len(),
             texts: self.texts.len(),
             shadows: self.shadows.len(),
-            backdrop_blurs: self.backdrop_blurs.len(),
+            backdrops: self.backdrops.len(),
         }
     }
 
@@ -606,7 +542,7 @@ impl RasterScene {
             RenderItem::Image(index) => ItemRef::Image(&self.images[index]),
             RenderItem::Text(index) => ItemRef::Text(&self.texts[index]),
             RenderItem::Shadow(index) => ItemRef::Shadow(&self.shadows[index]),
-            RenderItem::BackdropBlur(index) => ItemRef::BackdropBlur(&self.backdrop_blurs[index]),
+            RenderItem::Backdrop(index) => ItemRef::Backdrop(&self.backdrops[index]),
         }
     }
 
@@ -735,9 +671,9 @@ impl RasterScene {
                 .get(run(from.shadows, stop.shadows))
                 .unwrap_or_default(),
         );
-        self.backdrop_blurs.extend_from_slice(
-            old.backdrop_blurs
-                .get(run(from.backdrop_blurs, stop.backdrop_blurs))
+        self.backdrops.extend_from_slice(
+            old.backdrops
+                .get(run(from.backdrops, stop.backdrops))
                 .unwrap_or_default(),
         );
         let moved = |index: usize, from: usize, to: usize| to + index.saturating_sub(from);
@@ -851,7 +787,7 @@ impl RasterScene {
             snap_anchor: None,
             snap_to_pixel_grid: false,
             brush,
-            outline: Outline::Fill(shape),
+            outline: ShapeOutline::Fill(shape),
             clip,
             blend_mode,
         });
@@ -861,7 +797,7 @@ impl RasterScene {
         self.push_item(draw);
     }
 
-    pub(crate) fn push_backdrop_blur(&mut self, draw: BackdropBlurDraw) {
+    pub(crate) fn push_backdrop(&mut self, draw: BackdropDraw) {
         self.push_item(draw);
     }
 
@@ -878,7 +814,7 @@ impl RasterScene {
             snap_anchor: None,
             snap_to_pixel_grid: true,
             brush,
-            outline: Outline::Fill(shape),
+            outline: ShapeOutline::Fill(shape),
             clip,
             blend_mode,
         });
@@ -939,8 +875,8 @@ fn remap_item(item: RenderItem, from: ItemCounts, to: ItemCounts) -> RenderItem 
         RenderItem::Image(index) => RenderItem::Image(moved(index, from.images, to.images)),
         RenderItem::Text(index) => RenderItem::Text(moved(index, from.texts, to.texts)),
         RenderItem::Shadow(index) => RenderItem::Shadow(moved(index, from.shadows, to.shadows)),
-        RenderItem::BackdropBlur(index) => {
-            RenderItem::BackdropBlur(moved(index, from.backdrop_blurs, to.backdrop_blurs))
+        RenderItem::Backdrop(index) => {
+            RenderItem::Backdrop(moved(index, from.backdrops, to.backdrops))
         }
     }
 }

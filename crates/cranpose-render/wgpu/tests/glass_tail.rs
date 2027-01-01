@@ -27,7 +27,7 @@ const GENERAL: &str = "CRANPOSE_NO_SHADER_SPECIALIZATION";
 const ROUNDING: u8 = 1;
 
 fn card_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(34.0))
         .transmission_refraction(1.0)
         .shadow(false)

@@ -9,6 +9,8 @@
 //! allowed to get, which is why [`ThumbBounds`] is a parameter rather than a
 //! constant here.
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 /// Thumb length and position, both as fractions of the track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThumbGeometry {
@@ -77,7 +79,7 @@ impl ThumbBounds {
     /// The bounds that keep a thumb at least `extent` long on a track of
     /// `track` — the pixel-shaped way to say it.
     pub fn at_least(extent: f32, track: f32) -> Self {
-        if !(extent.is_finite() && track.is_finite()) || track <= 0.0 || extent <= 0.0 {
+        if !is_finite_positive(extent) || !is_finite_positive(track) {
             return Self::FULL;
         }
         Self::new(extent / track, 1.0)

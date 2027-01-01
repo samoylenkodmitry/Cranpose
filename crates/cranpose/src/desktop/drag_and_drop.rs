@@ -148,6 +148,7 @@ impl DesktopDragAndDrop {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         window: &dyn Window,
+        scale_factor: f64,
         event: &WindowEvent,
         surface: &mut SurfaceMut<'_, R>,
     ) -> bool
@@ -157,7 +158,7 @@ impl DesktopDragAndDrop {
     {
         let handled = match event {
             WindowEvent::DragEntered { id, position } => {
-                self.on_entered(event_loop, *id, *position, window.scale_factor(), surface);
+                self.on_entered(event_loop, *id, *position, scale_factor, surface);
                 true
             }
             WindowEvent::DragPosition {
@@ -165,13 +166,7 @@ impl DesktopDragAndDrop {
                 position,
                 proposed_action,
             } => {
-                self.on_position(
-                    *id,
-                    *position,
-                    *proposed_action,
-                    window.scale_factor(),
-                    surface,
-                );
+                self.on_position(*id, *position, *proposed_action, scale_factor, surface);
                 true
             }
             WindowEvent::DragLeft { id } => {

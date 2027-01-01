@@ -36,6 +36,28 @@ impl FirstRun {
     }
 }
 
+// Whether `ops` holds the segment's whole op list, or the ops `WindowCut`
+// already filtered to `scissor` together with their precomputed item rects
+// (and whether any kept op is an image or shadow).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum OpsScope<'a> {
+    #[default]
+    Whole,
+    CutPlain(&'a [[f32; 4]]),
+    CutMixed(&'a [[f32; 4]]),
+}
+
+impl OpsScope<'_> {
+    #[inline]
+    pub(crate) fn slice(self, range: Range<usize>) -> Self {
+        match self {
+            Self::Whole => Self::Whole,
+            Self::CutPlain(rects) => Self::CutPlain(&rects[range]),
+            Self::CutMixed(rects) => Self::CutMixed(&rects[range]),
+        }
+    }
+}
+
 /// One scene's contribution to a pass: its ops in z order, the composites
 /// resolved for it, where its device space origin sits in the target's
 /// scene space, the target pixels it may touch (the whole target when
@@ -52,6 +74,7 @@ pub(crate) struct PassSegment<'a> {
     pub(crate) first_run_window: Option<FirstRun>,
     pub(crate) transform: SegmentTransform,
     pub(crate) scale: f32,
+    pub(crate) ops_scope: OpsScope<'a>,
 }
 
 impl<'a> PassSegment<'a> {
@@ -64,8 +87,9 @@ impl<'a> PassSegment<'a> {
             offset,
             scissor: None,
             first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             scale,
+            ops_scope: OpsScope::Whole,
         }
     }
 }
@@ -183,6 +207,7 @@ impl PassSegmentSpec {
             first_run_window: self.first_run_window.clone(),
             transform: self.transform,
             scale: self.scale,
+            ops_scope: OpsScope::Whole,
         }
     }
 }
@@ -340,27 +365,8 @@ impl<'s> PassSegments<'s> {
     }
 
     #[inline]
-    pub(super) fn ops_len_at(&self, index: usize) -> usize {
-        match self {
-            Self::Slice(slice) => slice[index].ops.len(),
-            Self::Indexed { specs, .. } => match specs[index].ops {
-                OpsSpan::Empty => 0,
-                OpsSpan::Layer(a, b) | OpsSpan::Deferred(a, b) | OpsSpan::Scratch(a, b) => b - a,
-            },
-        }
-    }
-
-    #[inline]
     pub(super) fn single(&self) -> Option<PassSegment<'s>> {
         (self.len() == 1).then(|| self.at(0))
-    }
-
-    #[inline]
-    pub(super) fn max_ops(&self) -> usize {
-        (0..self.len())
-            .map(|i| self.ops_len_at(i))
-            .max()
-            .unwrap_or(0)
     }
 
     #[inline]

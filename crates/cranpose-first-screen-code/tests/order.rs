@@ -82,6 +82,27 @@ fn copies_of_a_function_far_apart_compress_together() {
 }
 
 #[test]
+fn functions_that_share_a_half_follow_each_other() {
+    const FUNCTIONS: u32 = 32;
+    // Each function shares its second half with the first half of the next one.
+    // gzip looks back on two functions.
+    let half = |of: u32| numbers(of * 7919 + 1).take(1100);
+    let functions = (0..FUNCTIONS).map(|place| {
+        let place = place * 13 % FUNCTIONS;
+        steps(
+            &format!("f{place}"),
+            half(place).chain(half(place + 1)),
+            place,
+        )
+    });
+    let run = "(func (export \"run\") (param i32 i32) (result i64) (i64.extend_i32_s (call $f9 (local.get 0))))";
+    let wasm = module(functions, run);
+    let compressed = |wasm: &[u8]| miniz_oxide::deflate::compress_to_vec(wasm, 9).len();
+    let (before, after) = (compressed(&wasm), compressed(&ordered(&wasm)));
+    assert!(after * 5 < before * 4, "{before} -> {after} bytes");
+}
+
+#[test]
 fn a_function_keeps_its_names() {
     let functions = (0..12).map(|place| {
         let function = steps(&format!("f{place}"), numbers(place % 3).take(9), place);

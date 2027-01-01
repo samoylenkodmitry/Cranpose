@@ -48,13 +48,20 @@ impl<const WAYS: usize> RecentHashes<WAYS> {
     /// Puts `hash` first in its bucket.
     #[inline]
     pub fn put(&mut self, hash: u64) {
+        let _: bool = self.contains_or_put(hash);
+    }
+
+    /// Returns `true` if `hash` was already present in its bucket; otherwise
+    /// inserts it first in its bucket and returns `false`.
+    #[inline]
+    pub fn contains_or_put(&mut self, hash: u64) -> bool {
         if self.buckets.is_empty() {
             self.take_room();
         }
         let (bucket, tag) = self.bucket_and_tag(hash);
-        if let Some(tags) = self.buckets.get_mut(bucket) {
-            put_first(tags, tag);
-        }
+        self.buckets
+            .get_mut(bucket)
+            .is_some_and(|tags| put_first(tags, tag))
     }
 
     /// The number of hashes it holds the tags of.
@@ -115,14 +122,15 @@ impl<const WAYS: usize> RecentHashes<WAYS> {
 
 // Puts `tag` first among `tags` unless they hold it, each tag after it
 // moving one way down up to the first free way, the oldest leaving a full
-// bucket.
-fn put_first<const WAYS: usize>(tags: &mut [Option<NonZeroU32>; WAYS], tag: NonZeroU32) {
+// bucket. Returns `true` when `tags` already held `tag`.
+fn put_first<const WAYS: usize>(tags: &mut [Option<NonZeroU32>; WAYS], tag: NonZeroU32) -> bool {
     if let [way] = tags.as_mut_slice() {
+        let present = *way == Some(tag);
         *way = Some(tag);
-        return;
+        return present;
     }
     if tags.contains(&Some(tag)) {
-        return;
+        return true;
     }
     let mut moved = Some(tag);
     for way in tags {
@@ -131,6 +139,7 @@ fn put_first<const WAYS: usize>(tags: &mut [Option<NonZeroU32>; WAYS], tag: NonZ
             break;
         }
     }
+    false
 }
 
 #[cfg(test)]

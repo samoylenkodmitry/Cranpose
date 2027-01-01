@@ -17,16 +17,16 @@ use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
-    render::PassDepth,
+    render::{PassDepth, TargetRect},
     scissor::{read_scissor, scaled_scissor, widened_scissor},
-    shader_cache::{
-        PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit, shader_specialization_enabled,
-    },
+    shader_cache::{PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit},
     shaders,
     shared_shader::SharedShader,
 };
 
+mod blit_dest;
 mod blit_labels;
+mod blit_variant;
 mod blur_draw;
 mod blur_pipelines;
 mod blur_region;
@@ -42,9 +42,12 @@ mod readiness;
 mod reserved_uniforms;
 mod scratch_targets;
 mod shader_atlas;
+mod texel_blit;
 mod uniform_values;
 mod upload_specs;
 mod warm_up;
+pub(crate) use blit_dest::BlitDest;
+use blit_variant::{BlitKind, BlitVariant};
 use blur_draw::{
     BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
 };
@@ -53,6 +56,7 @@ use blur_region::kernel_margin;
 pub(crate) use blur_region::{BlurInput, BlurRegion};
 pub(crate) use capture_substrates::CaptureSubstrates;
 use chained_substrates::ChainedSubstrates;
+use composite::CompositeValues;
 use glass_interior::GlassInteriorPipeline;
 pub(crate) use painting_draw::PaintingDraw;
 use projective_variant::ProjectiveVariant;
@@ -171,9 +175,10 @@ pub(crate) struct EffectRenderer {
     offset_pipeline: FixedPipeline,
     offset_uniform_bind_group_layout: wgpu::BindGroupLayout,
     blit_shader: SharedShader,
-    blit_pipeline: [FixedPipeline; CompositeVariant::COUNT],
-    blit_pipeline_src: [FixedPipeline; CompositeVariant::COUNT],
-    blit_pipeline_dst_out: [FixedPipeline; CompositeVariant::COUNT],
+    texel_blit_shader: SharedShader,
+    blit_pipeline: [FixedPipeline; BlitVariant::COUNT],
+    blit_pipeline_src: [FixedPipeline; BlitVariant::COUNT],
+    blit_pipeline_dst_out: [FixedPipeline; BlitVariant::COUNT],
     blit_uniform_bind_group_layout: wgpu::BindGroupLayout,
     projective_blit_shader: SharedShader,
     projective_blit_pipeline: [FixedPipeline; ProjectiveVariant::COUNT],
@@ -229,29 +234,6 @@ struct BlitUniforms {
     depth: [f32; 4],
 }
 
-/// Where a blit lands: `rect` (x, y, width, height) in the pixels of a
-/// target `target` pixels in size.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct BlitDest {
-    pub(crate) rect: (f32, f32, f32, f32),
-    pub(crate) target: (u32, u32),
-}
-
-impl BlitDest {
-    /// The rect's left, top, right and bottom in clip space, where the
-    /// blit's vertex stage places its quad.
-    fn clip(self) -> [f32; 4] {
-        let (x, y, width, height) = self.rect;
-        let (target_width, target_height) = (self.target.0 as f32, self.target.1 as f32);
-        [
-            x / target_width * 2.0 - 1.0,
-            1.0 - y / target_height * 2.0,
-            (x + width) / target_width * 2.0 - 1.0,
-            1.0 - (y + height) / target_height * 2.0,
-        ]
-    }
-}
-
 /// The whole target in clip space: a blit with no destination rect.
 const WHOLE_TARGET_CLIP: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
 
@@ -281,6 +263,15 @@ struct ProjectiveBlitVertex {
     position: [f32; 2],
 }
 
+impl ProjectiveBlitVertex {
+    const LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
+        [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+        })];
+}
+
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct RoundedCompositeMask {
     pub rect: [f32; 4],
@@ -299,16 +290,8 @@ struct CompositePassOptions {
     sample_mode: CompositeSampleMode,
 }
 
-impl CompositePassOptions {
-    fn unmasked_nearest(self, backend: wgpu::Backend) -> bool {
-        let mask = composite::CompositeMask::rounded(self.rounded_mask.is_some());
-        composite::unmasked_nearest(backend, self.sample_mode, mask)
-    }
-}
-
 /// What sets a composite pipeline apart beside its blend: its specialized
-/// sampling (a blit's nearest texels through no mask, a projective blit's
-/// bilinear over the surface's own texels), and whether the pass it draws
+/// sampling (a projective blit's bilinear over the surface's own texels), and whether the pass it draws
 /// into has a depth buffer its opaque interiors fill first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CompositeVariant {
@@ -337,6 +320,7 @@ impl CompositeVariant {
 
 pub(crate) use readiness::ShaderPrograms;
 pub(crate) use shader_atlas::{PreparedShaderDraw, ShaderCompositeBatchItem};
+pub(crate) use texel_blit::TexelLayer;
 
 #[derive(Clone, Copy)]
 struct ShaderPassOptions {
@@ -498,10 +482,12 @@ pub(crate) struct CompositeBatchItem<'a> {
 }
 
 pub(crate) struct PreparedCompositeDraw {
-    uniform: UniformUpload,
+    values: CompositeValues,
     scissor: Option<(u32, u32, u32, u32)>,
+    // The pixels it can colour, or `None` for any.
+    pub(crate) reach: Option<TargetRect>,
     blend_mode: BlendMode,
-    variant: CompositeVariant,
+    variant: BlitVariant,
 }
 
 pub(crate) struct ProjectiveCompositeItem<'a> {
@@ -609,21 +595,24 @@ fn fullscreen_pipeline_job(
     })
 }
 
-fn projective_pipeline_job(
+// A pipeline of quads whose vertex stage reads `buffers` and no override
+// constants.
+fn quad_pipeline_job(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     label: &'static str,
-    shader: &SharedShader,
+    entry: ShaderEntry<'_>,
+    buffers: &'static [Option<wgpu::VertexBufferLayout<'static>>],
     surface_format: wgpu::TextureFormat,
-    blend: wgpu::BlendState,
-    variant: ProjectiveVariant,
+    (blend, depth_stencil): (wgpu::BlendState, Option<wgpu::DepthStencilState>),
 ) -> FixedPipelineJob {
     let device = device.clone();
     let cache = cache.cloned();
-    let shader = shader.clone();
-    let constants = variant.constants();
+    let shader = entry.shader.clone();
+    let entries = entry.entries;
+    let constants = entry.constants.to_vec();
     Box::new(move || {
-        let stages = shader.stages(("projective_blit_vs", "projective_blit_fs"), &constants);
+        let stages = shader.stages(entries, &constants);
         crate::render::create_render_pipeline_logged(
             &device,
             cache.as_ref(),
@@ -634,17 +623,7 @@ fn projective_pipeline_job(
                 vertex: wgpu::VertexState {
                     module: &stages.vertex,
                     entry_point: Some(stages.vertex_entry.as_ref()),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<ProjectiveBlitVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[wgpu::VertexAttribute {
-                            offset: 0,
-                            shader_location: 0,
-                            format: wgpu::VertexFormat::Float32x2,
-                        }],
-                    })],
-                    // `projective_blit_vs` reads no override constants; only
-                    // the fragment stage reads them.
+                    buffers,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -667,7 +646,7 @@ fn projective_pipeline_job(
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: variant.composite.depth.overlay_state(),
+                depth_stencil,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -703,9 +682,10 @@ impl EffectRenderer {
             wgpu::ShaderStages::VERTEX_FRAGMENT,
         );
 
-        let blur_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let shader = |label, code, layouts: &[_]| {
+            SharedShader::new(device, adapter_backend, label, code, layouts)
+        };
+        let blur_shader = shader(
             "Blur Shader",
             shaders::BLUR,
             &[
@@ -714,9 +694,7 @@ impl EffectRenderer {
             ],
         );
 
-        let offset_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let offset_shader = shader(
             "Offset Shader",
             shaders::OFFSET,
             &[
@@ -731,20 +709,15 @@ impl EffectRenderer {
             Some(&effect_texture_bind_group_layout),
             Some(&blit_uniform_bind_group_layout),
         ];
-        let blit_shader = SharedShader::new(
-            device,
-            adapter_backend,
-            "Blit Shader",
-            shaders::BLIT,
-            &blit_layouts,
-        );
+        let blit_shader = shader("Blit Shader", shaders::BLIT, &blit_layouts);
+
+        let texel_blit_shader =
+            shader("Texel Blit Shader", shaders::TEXEL_BLIT, &blit_layouts[..1]);
 
         let [blit_pipeline, blit_pipeline_src, blit_pipeline_dst_out] = blit_labels::BLIT_LABELS
             .map(|labels| pipeline_cache.fixed_array(surface_format, labels));
 
-        let projective_blit_shader = SharedShader::new(
-            device,
-            adapter_backend,
+        let projective_blit_shader = shader(
             "Projective Blit Shader",
             shaders::PROJECTIVE_BLIT,
             &blit_layouts,
@@ -798,6 +771,7 @@ impl EffectRenderer {
             offset_pipeline,
             offset_uniform_bind_group_layout,
             blit_shader,
+            texel_blit_shader,
             blit_pipeline,
             blit_pipeline_src,
             blit_pipeline_dst_out,
@@ -853,7 +827,7 @@ impl EffectRenderer {
     fn blit_pipeline_target(
         &self,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: BlitVariant,
     ) -> (&FixedPipeline, &'static str, wgpu::BlendState) {
         match blend_mode {
             BlendMode::Src => (
@@ -878,21 +852,32 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: BlitVariant,
     ) -> FixedPipelineJob {
         let (_, label, blend) = self.blit_pipeline_target(blend_mode, variant);
-        fullscreen_pipeline_job(
+        let (shader, entries, buffers): (_, _, &'static [_]) = match variant.kind {
+            BlitKind::Placed => (&self.blit_shader, ("blit_vs", "blit_fs"), &[]),
+            BlitKind::Texels => (
+                &self.texel_blit_shader,
+                ("texel_blit_vs", "texel_blit_fs"),
+                &TexelLayer::LAYOUT,
+            ),
+            BlitKind::RoundedTexels => (
+                &self.texel_blit_shader,
+                ("rounded_texel_blit_vs", "rounded_texel_blit_fs"),
+                &TexelLayer::LAYOUT,
+            ),
+        };
+        quad_pipeline_job(
             device,
             self.pipeline_cache.as_ref(),
             label,
             ShaderEntry {
-                shader: &self.blit_shader,
-                entries: ("blit_vs", "blit_fs"),
-                constants: &[(
-                    "BLIT_UNMASKED_NEAREST",
-                    if variant.sampling { 1.0 } else { 0.0 },
-                )],
+                shader,
+                entries,
+                constants: &[],
             },
+            buffers,
             self.surface_format,
             (blend, variant.depth.overlay_state()),
         )
@@ -903,21 +888,12 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: BlitVariant,
     ) -> Option<&wgpu::RenderPipeline> {
         let (resource, _, _) = self.blit_pipeline_target(blend_mode, variant);
-        let pipeline = resource
-            .when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
+        let pipeline =
+            resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
                 self.blit_pipeline_job(device, blend_mode, variant)
-            })
-            // A nearest-sampled blit of whole texels draws the same through
-            // the general blit while its own compiles.
-            .or_else(|| {
-                variant.sampling.then_some(())?;
-                let general = CompositeVariant::new(false, variant.depth);
-                self.blit_pipeline_target(blend_mode, general)
-                    .0
-                    .built_if_unheld(&self.compiler)
             });
         if pipeline.is_none() {
             self.note_skipped(resource);
@@ -989,14 +965,18 @@ impl EffectRenderer {
         variant: ProjectiveVariant,
     ) -> FixedPipelineJob {
         let (_, label, blend) = self.projective_pipeline_target(blend_mode, variant);
-        projective_pipeline_job(
+        quad_pipeline_job(
             device,
             self.pipeline_cache.as_ref(),
             label,
-            &self.projective_blit_shader,
+            ShaderEntry {
+                shader: &self.projective_blit_shader,
+                entries: ("projective_blit_vs", "projective_blit_fs"),
+                constants: &variant.constants(),
+            },
+            &ProjectiveBlitVertex::LAYOUT,
             self.surface_format,
-            blend,
-            variant,
+            (blend, variant.composite.depth.overlay_state()),
         )
     }
 
@@ -2088,10 +2068,10 @@ impl EffectRenderer {
         let Some(pipeline) = self.blit_pipeline(
             device,
             options.blend_mode,
-            CompositeVariant::new(
-                options.unmasked_nearest(self.adapter_backend),
-                PassDepth::Off,
-            ),
+            BlitVariant {
+                kind: BlitKind::Placed,
+                depth: PassDepth::Off,
+            },
         ) else {
             return;
         };

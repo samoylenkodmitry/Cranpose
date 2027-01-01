@@ -293,12 +293,16 @@ impl SceneBank {
         self.push_run_unflushed(run);
     }
 
-    fn push_run_unflushed(&mut self, run: RunDraw) {
+    pub(crate) fn push_run_unflushed(&mut self, run: RunDraw) {
         self.push_drawn(run, |bank| &mut bank.runs, DRAW_OP_TAG_RUN);
     }
 
     pub(crate) fn push_solid_fill(&mut self, fill: SolidFill, placement: Placement) {
         self.flush_loose();
+        self.push_solid_fill_unflushed(fill, placement);
+    }
+
+    pub(crate) fn push_solid_fill_unflushed(&mut self, fill: SolidFill, placement: Placement) {
         self.push_drawn(
             SolidFillDraw { fill, placement },
             |bank| &mut bank.solid_fills,
@@ -317,6 +321,10 @@ impl SceneBank {
 
     pub(crate) fn push_text(&mut self, draw: TextDraw) {
         self.flush_loose();
+        self.push_text_unflushed(draw);
+    }
+
+    pub(crate) fn push_text_unflushed(&mut self, draw: TextDraw) {
         self.push_drawn(draw, |bank| &mut bank.texts, DRAW_OP_TAG_TEXT);
     }
 

@@ -22,13 +22,19 @@ UNITS = {'fps': 'fps', 'cpu_mcycles_per_frame': 'million CPU cycles/frame', 'cpu
 STARTS = {'first': 'first start after install', 'second': 'second start'}
 
 
-def previous_main(run):
-    """The main commit of the night before, from the data branch."""
+def published_index():
+    """The data branch's index of runs, or None where there is no such branch."""
     shown = subprocess.run(['git', 'show', f'origin/{DATA_BRANCH}:index.json'], cwd=REPO,
                            capture_output=True, text=True)
-    if shown.returncode != 0:
+    return json.loads(shown.stdout) if shown.returncode == 0 else None
+
+
+def previous_main(run):
+    """The main commit of the night before, from the data branch."""
+    index = published_index()
+    if index is None:
         return None
-    nights = [entry for entry in json.loads(shown.stdout)['runs']
+    nights = [entry for entry in index['runs']
               if entry['kind'] == 'nightly' and entry['main'] != run['main']
               and entry['started_at'] < run['started_at']]
     return nights[-1]['main'] if nights else None
@@ -81,6 +87,19 @@ def open_issue():
     return min(numbers) if numbers else None
 
 
+def send(title, text):
+    """Comments on the open regression issue, or creates it with `title`."""
+    subprocess.run(['gh', 'label', 'create', LABEL, '--force', '--color', 'B60205',
+                    '--description', 'Confirmed by the nightly performance runs'],
+                   cwd=REPO, check=True)
+    number = open_issue()
+    if number is not None:
+        subprocess.run(['gh', 'issue', 'comment', str(number), '--body', text], cwd=REPO, check=True)
+        return
+    subprocess.run(['gh', 'issue', 'create', '--title', title, '--label', LABEL, '--body', text],
+                   cwd=REPO, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -90,17 +109,8 @@ def main():
     if run.get('skipped') or not run.get('confirmed_regressions'):
         print('no confirmed regression')
         return
-    subprocess.run(['gh', 'label', 'create', LABEL, '--force', '--color', 'B60205',
-                    '--description', 'Confirmed by the nightly release-against-main comparison'],
-                   cwd=REPO, check=True)
-    number = open_issue()
-    if number is not None:
-        subprocess.run(['gh', 'issue', 'comment', str(number), '--body', body(run)], cwd=REPO, check=True)
-        return
-    title = (f'Nightly: main {run["main"][:9]} slower than {run["release"]} on '
-             f'{", ".join(run["confirmed_regressions"])}')
-    subprocess.run(['gh', 'issue', 'create', '--title', title, '--label', LABEL, '--body', body(run)],
-                   cwd=REPO, check=True)
+    send(f'Nightly: main {run["main"][:9]} slower than {run["release"]} on '
+         f'{", ".join(run["confirmed_regressions"])}', body(run))
 
 
 if __name__ == '__main__':

@@ -1,5 +1,8 @@
 use super::{FirstRun, PassSegment, ResolvedCompositeKind, pass_segment::PassSegments};
-use crate::scene::DrawOpKind;
+use crate::{
+    scene::{DrawOp, DrawOpKind, RunDraw},
+    scenes::SceneView,
+};
 
 /// Whether passes on `backend` may lay opaque interiors down first. On GL
 /// and in a browser's WebGPU the depth buffer is memory of its own and the
@@ -20,17 +23,43 @@ pub(crate) fn lays_interiors_first(backend: wgpu::Backend) -> bool {
 const MAX_DEPTH_ORDINALS: usize = 65_534;
 
 pub(super) fn takes_depth(segments: PassSegments<'_>) -> bool {
-    !cranpose_core::DIAGNOSTICS.no_interiors_first.equals("1")
-        && segments.iter().all(|segment| {
-            segment
-                .composites
-                .iter()
-                .all(|composite| !matches!(composite.kind, ResolvedCompositeKind::Shader { .. }))
-        })
-        && segments
+    if cranpose_core::DIAGNOSTICS.no_interiors_first.equals("1") {
+        return false;
+    }
+    let mut occluders = false;
+    // The most depth steps the pass can take. A pass of a page cut to its
+    // damage holds a segment of one scene for each part.
+    let mut steps = 0usize;
+    let (mut scene_ops, mut scene_steps): (&[DrawOp], usize) = (&[], 0);
+    for segment in segments.iter() {
+        if segment
+            .composites
             .iter()
-            .any(|segment| segment_has_occluders(&segment))
-        && pass_fits_depth(segments)
+            .any(|composite| matches!(composite.kind, ResolvedCompositeKind::Shader { .. }))
+        {
+            return false;
+        }
+        occluders = occluders || segment_has_occluders(&segment);
+        if !std::ptr::eq(scene_ops, segment.scene.draw_ops()) {
+            scene_ops = segment.scene.draw_ops();
+            scene_steps = steps_in_lists(segment.scene);
+        }
+        steps = steps
+            .saturating_add(segment.composites.len())
+            .saturating_add(segment.ops.len())
+            .saturating_add(scene_steps);
+    }
+    occluders && (steps <= MAX_DEPTH_ORDINALS || pass_fits_depth(segments))
+}
+
+// The depth steps of all runs and kept chunks of `scene`: with one for each of
+// its ops, no fewer than any of its segments takes. The lists are far shorter
+// than the ops of a page.
+fn steps_in_lists(scene: SceneView<'_>) -> usize {
+    let runs = scene.runs().iter().map(RunDraw::record_count);
+    let chunks = scene.retained_chunks().iter().map(|chunk| chunk.depth_span);
+    runs.chain(chunks)
+        .fold(0, |steps, more| steps.saturating_add(more as usize))
 }
 
 fn pass_fits_depth(segments: PassSegments<'_>) -> bool {

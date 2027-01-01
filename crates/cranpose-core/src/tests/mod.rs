@@ -539,18 +539,10 @@ fn teardown_composer(
         .unwrap_or_else(|(_, error)| panic!("applier disposal failed: {error}"));
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Operation {
-    Insert(NodeId),
-    Remove(NodeId),
-    Move { from: usize, to: usize },
-}
-
 #[derive(Default)]
 struct RecordingNode {
     parent: Option<NodeId>,
     children: Vec<NodeId>,
-    operations: Vec<Operation>,
     is_virtual: bool,
 }
 
@@ -582,18 +574,13 @@ impl Node for RecordingNode {
             return false;
         }
         self.children.push(child);
-        self.operations.push(Operation::Insert(child));
         true
     }
 
     fn remove_child(&mut self, child: NodeId) -> bool {
         let before = self.children.len();
         self.children.retain(|&c| c != child);
-        let removed = self.children.len() < before;
-        if removed {
-            self.operations.push(Operation::Remove(child));
-        }
-        removed
+        self.children.len() < before
     }
 
     fn move_child(&mut self, from: usize, to: usize) {
@@ -602,12 +589,7 @@ impl Node for RecordingNode {
         }
         let child = self.children.remove(from);
         let target = to.min(self.children.len());
-        if target >= self.children.len() {
-            self.children.push(child);
-        } else {
-            self.children.insert(target, child);
-        }
-        self.operations.push(Operation::Move { from, to });
+        self.children.insert(target, child);
     }
 }
 

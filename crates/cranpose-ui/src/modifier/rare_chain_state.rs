@@ -1,10 +1,33 @@
 //! Sparse thread-local storage for rare per-chain state on `ModifierChainHandle`.
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, sync::OnceLock};
 
-use cranpose_foundation::ModifierInvalidations;
+use cranpose_foundation::{ModifierInvalidations, ModifierNodeChain};
 
-use super::{ModifierLocalsHandle, SharedParentData, chain::ChainLog};
+use super::{
+    ModifierLocalAncestorResolver, ModifierLocalsHandle, SharedParentData, chain::ChainLog,
+};
+
+pub(super) type SyncModifierLocalsFn = fn(
+    &mut Option<NonZeroU32>,
+    &ModifierNodeChain,
+    &mut ModifierLocalAncestorResolver<'_>,
+) -> ModifierInvalidations;
+
+// Populated once a modifier local provider, consumer or manager is constructed,
+// keeping `ModifierLocalManager::sync` out of binaries that construct none.
+static SYNC_MODIFIER_LOCALS: OnceLock<SyncModifierLocalsFn> = OnceLock::new();
+
+pub(super) fn register_sync_modifier_locals(sync: SyncModifierLocalsFn) {
+    if SYNC_MODIFIER_LOCALS.get().is_none() {
+        SYNC_MODIFIER_LOCALS.get_or_init(|| sync);
+    }
+}
+
+#[inline]
+pub(super) fn sync_modifier_locals_fn() -> Option<SyncModifierLocalsFn> {
+    SYNC_MODIFIER_LOCALS.get().copied()
+}
 
 #[derive(Default)]
 pub(super) struct RareChainState {
@@ -57,4 +80,119 @@ impl RareChainStates {
             self.free.push(slot);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RareRead {
+    DebugLog,
+    ParentData,
+    ModifierLocals,
+    HasDebugLog,
+    HasPendingInvalidations,
+    HasModifierLocals,
+}
+
+pub(super) enum RareValue {
+    Bool(bool),
+    DebugLog(Option<ChainLog>),
+    ParentData(SharedParentData),
+    ModifierLocals(Option<ModifierLocalsHandle>),
+}
+
+pub(super) enum RareWrite {
+    PendingInvalidations(ModifierInvalidations),
+    ParentData(cranpose_ui_layout::ParentData),
+    ClearParentData,
+    DebugLog(Option<ChainLog>),
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
+pub(super) fn drop_rare_slot(id: NonZeroU32) {
+    let _: Option<()> = crate::thread_state::try_with(|state| {
+        if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
+            rare_states.free(id);
+        }
+    });
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn read_rare(id: NonZeroU32, query: RareRead) -> RareValue {
+    crate::thread_state::with(|state| {
+        let states = state.rare_chain_states.borrow();
+        let entry = states.entry(id);
+        match query {
+            RareRead::HasDebugLog => RareValue::Bool(entry.is_some_and(|r| r.debug_log.is_some())),
+            RareRead::HasPendingInvalidations => {
+                RareValue::Bool(entry.is_some_and(|r| !r.pending_invalidations.is_empty()))
+            }
+            RareRead::HasModifierLocals => {
+                RareValue::Bool(entry.is_some_and(|r| r.modifier_locals.is_some()))
+            }
+            RareRead::DebugLog => RareValue::DebugLog(entry.and_then(|r| r.debug_log)),
+            RareRead::ParentData => RareValue::ParentData(
+                entry.map_or_else(SharedParentData::default, |r| r.parent_data.clone()),
+            ),
+            RareRead::ModifierLocals => {
+                RareValue::ModifierLocals(entry.and_then(|r| r.modifier_locals.clone()))
+            }
+        }
+    })
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn write_rare(slot: &mut Option<NonZeroU32>, write: RareWrite) {
+    crate::thread_state::with(|state| {
+        let mut states = state.rare_chain_states.borrow_mut();
+        let clear = matches!(
+            write,
+            RareWrite::ClearParentData | RareWrite::DebugLog(None)
+        );
+        let Some(id) = (if clear {
+            *slot
+        } else {
+            Some(*slot.get_or_insert_with(|| states.alloc()))
+        }) else {
+            return;
+        };
+        let Some(rare) = states.entry_mut(id) else {
+            return;
+        };
+        match write {
+            RareWrite::PendingInvalidations(inv) => rare.pending_invalidations = inv,
+            RareWrite::ParentData(data) => rare.parent_data.set(data),
+            RareWrite::ClearParentData => rare.parent_data = SharedParentData::default(),
+            RareWrite::DebugLog(log) => rare.debug_log = log,
+        }
+    });
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn take_pending_invalidations(id: NonZeroU32) -> ModifierInvalidations {
+    crate::thread_state::with(|state| {
+        let mut states = state.rare_chain_states.borrow_mut();
+        states
+            .entry_mut(id)
+            .map_or_else(ModifierInvalidations::default, |rare| {
+                std::mem::take(&mut rare.pending_invalidations)
+            })
+    })
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn get_or_init_modifier_locals(slot: &mut Option<NonZeroU32>) -> ModifierLocalsHandle {
+    crate::thread_state::with(|state| {
+        let mut states = state.rare_chain_states.borrow_mut();
+        let id = *slot.get_or_insert_with(|| states.alloc());
+        let rare = states
+            .entry_mut(id)
+            .expect("allocated rare chain slot exists");
+        std::rc::Rc::clone(
+            rare.modifier_locals
+                .get_or_insert_with(ModifierLocalsHandle::default),
+        )
+    })
 }

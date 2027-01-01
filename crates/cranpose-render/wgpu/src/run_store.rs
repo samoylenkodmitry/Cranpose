@@ -3,8 +3,8 @@ use std::sync::Arc;
 use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
-    ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    ShapeRecordBody, ShapeRecordCurve, SliceSide, band_class_segments,
+    ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, OCCLUDER_MIN_AREA, RecordLane,
+    RecordSegment, ShapeRecordBody, ShapeRecordCurve, SliceSide, band_class_segments,
 };
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     idle_pool::IDLE_FRAMES,
     run_geometry::ShapeFill,
     scene::{RunDraw, SolidFillDraw},
+    shape_pipelines::PipelineDemand,
 };
 
 pub(crate) const BRUSH_CHUNK: usize = 256;
@@ -41,6 +42,8 @@ mod draw_call;
 mod empty_tables;
 mod occlusion_cut;
 mod paint;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod parallel_solids;
 mod path_row;
 mod placement_data;
 mod record_frame;
@@ -56,7 +59,7 @@ pub(crate) use empty_tables::EmptyRunTables;
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
 use arena_generation::ArenaGeneration;
-use arena_staging::{ArenaStaging, FillTracking};
+use arena_staging::{ArenaStaging, FillTracking, SolidOcclusion};
 use arena_tables::ArenaTables;
 use arena_upload::ArenaUpload;
 #[cfg(test)]
@@ -64,8 +67,10 @@ use draw_call::JOINED_PLAIN_RECORDS;
 pub(crate) use draw_call::{ArcTrig, PathLayout, RunDrawCall, window_draws};
 use draw_call::{DrawnSegment, stored_sides};
 use paint::{PaintKey, painted_stops};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use parallel_solids::{SolidBatchPaint, SolidSlice};
+use placement_data::FoldedPlacement;
 pub(crate) use placement_data::PlacementData;
-use placement_data::{FoldedPlacement, snapped_offset};
 pub(crate) use run_buffer_mode::RunBufferMode;
 use seen::{Candidates, Seen, TablesChange};
 use strip_index_buffer::StripIndexBuffer;
@@ -126,8 +131,8 @@ pub(crate) struct StoredTables {
     buffer: wgpu::Buffer,
     records: [u32; 2],
     sides: u64,
-    // Where the bodies and the curves begin behind the brushes, in vectors.
-    pub(crate) record_columns: [f32; 2],
+    // Where the bodies begin behind the brushes, in vectors.
+    pub(crate) bodies_start: f32,
     bind_group: wgpu::BindGroup,
 }
 
@@ -518,7 +523,7 @@ impl RunStore {
             };
             if !out[start..]
                 .last_mut()
-                .is_some_and(|last| last.absorb(&drawn))
+                .is_some_and(|last| last.absorb(&drawn).is_some())
             {
                 out.push(RunDrawCall::new(&drawn, None));
             }
@@ -737,12 +742,9 @@ impl RunStore {
         &mut self,
         chunk: usize,
         solid: &SolidFillDraw,
-        (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
-        key_for: &mut dyn FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
-        (pipelines, oldest): (
-            &mut crate::shape_pipelines::PipelineDemand,
-            &mut dyn FnMut() -> usize,
-        ),
+        (root_scale, turn, shift, skip): (f32, &SegmentTransform, [f32; 2], u32),
+        key: crate::render::ShapePipelineKey,
+        demand: (&mut PipelineDemand, &mut dyn FnMut() -> usize),
     ) -> Appended {
         debug_assert_eq!(
             chunk + 1,
@@ -750,36 +752,39 @@ impl RunStore {
             "only the open chunk appends"
         );
         let (mode, fill_tracking) = (self.mode, self.fill_tracking());
-        let (mut body, curve, segment) = solid.gpu_record();
-        let key = key_for(&segment);
+        let (mut body, curve) = solid.gpu_shape();
         let staging = &mut self.staging;
         let (placement_index, folded_offset) =
             staging.prepare_solid_placement(&solid.placement, (root_scale, turn, shift, skip));
+        if fill_tracking == FillTracking::On {
+            let class_segments = mode.storage.then(|| band_class_segments(0));
+            let offset = folded_offset.unwrap_or(solid.placement.offset);
+            let record = SolidFillDraw::shape_record_from(&body, &curve);
+            staging
+                .fill
+                .add_record(&record, offset, root_scale, class_segments);
+        }
         let records_start = staging.record_count();
         if let Some(offset) = folded_offset {
             body.rect[0] += offset.x;
             body.rect[1] += offset.y;
         }
+        let occlusion = if body.rect[2] * body.rect[3] < OCCLUDER_MIN_AREA {
+            SolidOcclusion::Small
+        } else {
+            SolidOcclusion::Check(solid)
+        };
         body.placement = placement_index;
         staging.bodies.push(body);
         staging.curves.push(curve);
-        if fill_tracking == FillTracking::On {
-            let class_segments = mode.storage.then(|| band_class_segments(0));
-            let offset = folded_offset.unwrap_or(solid.placement.offset);
-            let record = solid.shape_record();
-            staging
-                .fill
-                .add_record(&record, offset, root_scale, class_segments);
-        }
-        let drawn = DrawnSegment::of(
+        let newest = staging.push_solid_draw(
             key,
-            0,
-            (records_start..staging.record_count(), 0..0),
-            &segment,
-            ArcTrig::Written,
+            records_start,
+            placement_index,
+            fill_tracking,
+            occlusion,
+            demand,
         );
-        let newest = staging.push_draw(&drawn, placement_index, fill_tracking, oldest);
-        pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, &segment));
         Appended { records: 1, newest }
     }
 
@@ -803,10 +808,7 @@ impl RunStore {
             impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
             impl FnMut(crate::render::ShapePipelineKey) -> PathLayout,
         ),
-        (pipelines, oldest): (
-            &mut crate::shape_pipelines::PipelineDemand,
-            &mut dyn FnMut() -> usize,
-        ),
+        (pipelines, oldest): (&mut PipelineDemand, &mut dyn FnMut() -> usize),
     ) -> Appended {
         if STORES_RUNS && fills_tables(run) {
             self.note_arena_run(run);
@@ -862,23 +864,24 @@ impl RunStore {
                 taken += room;
             }
             if taken > segment_start {
-                let drawn = DrawnSegment::of(
+                let drawn = DrawnSegment {
                     key,
                     band_class,
-                    (
-                        records_start..staging.record_count(),
-                        sides_start.map_or(0..0, |start| start..staging.side_count()),
-                    ),
-                    segment,
-                    ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
-                );
+                    records: records_start..staging.record_count(),
+                    sides: sides_start.map_or(0..0, |start| start..staging.side_count()),
+                    occluders: segment.occluders,
+                    kinds: segment.kinds,
+                    arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
+                };
                 // The run's own shapes may overlap: a later segment stays
                 // behind none of them.
-                let draw = staging.push_draw(&drawn, placement_index, fill_tracking, &mut || {
-                    oldest().max(newest)
-                });
+                let draw = staging.push_draw(
+                    &drawn,
+                    placement_index,
+                    fill_tracking,
+                    (&mut *pipelines, &mut || oldest().max(newest)),
+                );
                 newest = newest.max(draw);
-                pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, segment));
             }
             if stopped || available < segment.count - skip_in_segment {
                 break;

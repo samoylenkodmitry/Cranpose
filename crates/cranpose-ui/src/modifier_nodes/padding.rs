@@ -5,6 +5,7 @@ use cranpose_foundation::{
     Constraints, Measurable, ModifierNodeContext, NodeCapabilities, PlainElement, PlainIntrinsic,
     PlainLayout, PlainLayoutFns, PrepareAt, Size,
 };
+use cranpose_ui_graphics::float::at_least;
 
 use crate::modifier::EdgeInsets;
 
@@ -48,10 +49,10 @@ impl PaddingElement {
         let horizontal_padding = padding.horizontal_sum();
         let vertical_padding = padding.vertical_sum();
         Constraints {
-            min_width: (constraints.min_width - horizontal_padding).max(0.0),
-            max_width: (constraints.max_width - horizontal_padding).max(0.0),
-            min_height: (constraints.min_height - vertical_padding).max(0.0),
-            max_height: (constraints.max_height - vertical_padding).max(0.0),
+            min_width: at_least(constraints.min_width - horizontal_padding, 0.0),
+            max_width: at_least(constraints.max_width - horizontal_padding, 0.0),
+            min_height: at_least(constraints.min_height - vertical_padding, 0.0),
+            max_height: at_least(constraints.max_height - vertical_padding, 0.0),
         }
     }
 
@@ -195,13 +196,29 @@ impl PlainLayout for PaddingElement {
     }
 
     fn intrinsic(&self, measurable: &dyn Measurable, kind: PlainIntrinsic, density: f32) -> f32 {
+        self.intrinsic_range(measurable, kind, density).size
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
         let padding = self.device(density);
         let (along, across) = if kind.is_width() {
             (padding.horizontal_sum(), padding.vertical_sum())
         } else {
             (padding.vertical_sum(), padding.horizontal_sum())
         };
-        kind.at((kind.cross() - across).max(0.0)).of(measurable) + along
+        let inner = measurable.intrinsic_range(kind.at((kind.cross() - across).max(0.0)));
+        let size = inner.size + along;
+        let range = inner.range.outset(across);
+        if range.contains(kind.cross()) {
+            cranpose_ui_layout::HeldIntrinsic { size, range }
+        } else {
+            cranpose_ui_layout::HeldIntrinsic::exact(size, kind.cross())
+        }
     }
 }
 

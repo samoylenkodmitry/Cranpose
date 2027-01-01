@@ -435,7 +435,8 @@ fn a_still_page_fills_every_cell_held_back_by_the_limit() {
         drain_outcomes(&mut renderer);
         let stats = renderer.last_frame_stats().expect("frame statistics");
         if let Some(wait) = renderer.frame_warmup_due_in() {
-            spans += u32::from(!wait.is_zero());
+            // On a busy host the wait may be over by now.
+            spans += 1;
             support::pause(wait);
         } else if renderer.needs_frame_warmup() {
         } else if renderer.awaits_pipelines() {

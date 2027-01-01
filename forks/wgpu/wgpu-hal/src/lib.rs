@@ -266,7 +266,7 @@ pub mod vulkan;
 pub mod auxil;
 mod glsl_template;
 pub use glsl_template::{
-    GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture, kept_wgsl,
+    GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture, OWN_PROGRAMS, kept_wgsl,
 };
 
 /// Progress of reading pending GL program links.
@@ -425,7 +425,7 @@ pub enum DeviceError {
     Unexpected,
 }
 
-#[cfg(any(dx12, vulkan))]
+#[cfg(dx12)]
 impl From<gpu_allocator::AllocationError> for DeviceError {
     fn from(result: gpu_allocator::AllocationError) -> Self {
         match result {
@@ -464,7 +464,7 @@ impl From<gpu_allocator::AllocationError> for DeviceError {
 // the dx12 backend, we should instead add getters to gpu_allocator::AllocationSizes
 // and remove this type.
 // https://github.com/Traverse-Research/gpu-allocator/issues/295
-#[cfg_attr(not(any(dx12, vulkan)), expect(dead_code))]
+#[cfg(dx12)]
 #[derive(Clone, Copy)]
 pub(crate) struct AllocationSizes {
     pub(crate) min_device_memblock_size: u64,
@@ -473,8 +473,8 @@ pub(crate) struct AllocationSizes {
     pub(crate) max_host_memblock_size: u64,
 }
 
+#[cfg(dx12)]
 impl AllocationSizes {
-    #[allow(dead_code, reason = "may be unused on some platforms")]
     pub(crate) fn from_memory_hints(memory_hints: &wgt::MemoryHints) -> Self {
         // TODO: the allocator's configuration should take hardware capability into
         // account.
@@ -515,7 +515,7 @@ impl AllocationSizes {
     }
 }
 
-#[cfg(any(dx12, vulkan))]
+#[cfg(dx12)]
 impl From<AllocationSizes> for gpu_allocator::AllocationSizes {
     fn from(value: AllocationSizes) -> gpu_allocator::AllocationSizes {
         gpu_allocator::AllocationSizes::new(
@@ -820,6 +820,12 @@ pub trait Surface: WasmNotSendSync {
     /// [`SurfaceTexture`]: Api::SurfaceTexture
     /// [`self.acquire_texture`]: Surface::acquire_texture
     unsafe fn discard_texture(&self, texture: <Self::A as Api>::SurfaceTexture);
+
+    /// Whether [`Queue::copy_presented`] reads the images presented to this
+    /// surface, as it is configured (Cranpose fork).
+    fn copies_presented(&self) -> bool {
+        false
+    }
 }
 
 pub trait Adapter: WasmNotSendSync {
@@ -1426,6 +1432,30 @@ pub trait Queue: WasmNotSendSync {
         texture: <Self::A as Api>::SurfaceTexture,
         damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), SurfaceError>;
+    /// Copies the image of identity `from` ([`DynSurfaceTexture::image_id`]),
+    /// as it was presented last, into the whole of `to`, after everything
+    /// submitted so far and before everything submitted later. Returns
+    /// `false`, with `to` as it was acquired, where the image is gone or the
+    /// surface does not let its presented images be read
+    /// ([`Surface::copies_presented`]) (Cranpose fork).
+    ///
+    /// # Safety
+    ///
+    /// - `to` must have been acquired from `surface` via
+    ///   [`Surface::acquire_texture`] and not yet presented or discarded.
+    /// - The image of identity `from` must have been presented to `surface`
+    ///   since it was configured and must not be acquired.
+    /// - Must be externally synchronized with all other queue operations on the
+    ///   same queue, and with [`Surface::configure`] and
+    ///   [`Surface::unconfigure`] on its device.
+    unsafe fn copy_presented(
+        &self,
+        _surface: &<Self::A as Api>::Surface,
+        _from: u64,
+        _to: &<Self::A as Api>::SurfaceTexture,
+    ) -> bool {
+        false
+    }
     /// Block until all previously submitted work on this queue has completed,
     /// including any pending presentations.
     ///
@@ -1540,6 +1570,75 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
     /// function are idempotent, and thus should not call it
     /// multiple times in a row.
     unsafe fn discard_encoding(&mut self);
+
+    /// Whether an open command buffer can wait aside while this
+    /// `CommandEncoder` records another one.
+    fn sets_aside(&self) -> bool {
+        false
+    }
+
+    /// Takes the open command buffer out of this `CommandEncoder` as it is, for
+    /// [`take_up`] to record on in it later.
+    ///
+    /// This puts this `CommandEncoder` in the "closed" state.
+    ///
+    /// [`take_up`]: CommandEncoder::take_up
+    ///
+    /// # Safety
+    ///
+    /// - [`sets_aside`] must be true, and this `CommandEncoder` must be in the
+    ///   "recording" state, outside of a pass.
+    /// - The buffer must be taken up again before it is submitted or reset.
+    ///
+    /// [`sets_aside`]: CommandEncoder::sets_aside
+    unsafe fn set_aside(&mut self) -> <Self::A as Api>::CommandBuffer {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
+    /// Records on in `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder`.
+    ///
+    /// This puts this `CommandEncoder` in the "recording" state.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    ///
+    /// # Safety
+    ///
+    /// This `CommandEncoder` must be in the "closed" state.
+    unsafe fn take_up(&mut self, _buffer: <Self::A as Api>::CommandBuffer) {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
+    /// Records on in `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder`, and leaves the open command buffer there in its place.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    ///
+    /// # Safety
+    ///
+    /// As for [`set_aside`].
+    unsafe fn swap_aside(&mut self, _buffer: &mut <Self::A as Api>::CommandBuffer) {
+        unreachable!("the backend records one command buffer at a time")
+    }
+
+    /// Ends the recording into `buffer`, which [`set_aside`] took from this
+    /// `CommandEncoder` and [`swap_aside`] may have exchanged since: it holds
+    /// what [`end_encoding`] would return.
+    ///
+    /// [`set_aside`]: CommandEncoder::set_aside
+    /// [`swap_aside`]: CommandEncoder::swap_aside
+    /// [`end_encoding`]: CommandEncoder::end_encoding
+    ///
+    /// # Safety
+    ///
+    /// - The buffer must not be taken up again.
+    /// - After an error it may only be dropped.
+    unsafe fn end_aside(
+        &mut self,
+        _buffer: &mut <Self::A as Api>::CommandBuffer,
+    ) -> Result<(), DeviceError> {
+        unreachable!("the backend records one command buffer at a time")
+    }
 
     /// Return a fresh [`CommandBuffer`] holding the recorded commands.
     ///

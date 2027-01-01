@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Native VoIP call UI on Android: self-managed Telecom ConnectionService and
+    CallStyle notification action receiver. Permissions come from `Use::call_ui()`.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <service
+            android:name="dev.cranpose.android.CranposeCallConnectionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name="dev.cranpose.android.CranposeCallActionReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

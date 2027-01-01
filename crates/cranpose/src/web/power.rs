@@ -11,7 +11,7 @@ use cranpose_services::{
     set_platform_power_monitor,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::JsFuture;
 
 pub(crate) fn register() {
     set_platform_power_monitor(Arc::new(WebPowerMonitor));
@@ -37,7 +37,7 @@ pub(crate) fn start_battery_probe(request_frame: Rc<dyn Fn()>) {
     BATTERY_SUPPORTED.store(true, Ordering::Release);
     publish_power_state(power_state());
 
-    spawn_local(async move {
+    super::task::spawn(async move {
         let manager = match JsFuture::from(promise).await {
             Ok(value) => match value.dyn_into::<web_sys::BatteryManager>() {
                 Ok(manager) => manager,

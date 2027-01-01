@@ -2,10 +2,15 @@
 //! global shortcut hands to the system.
 
 use cranpose_ui::{Key, Modifiers};
-use muda::accelerator::{Accelerator, Code, Modifiers as AcceleratorModifiers};
+#[cfg(target_os = "linux")]
+use global_hotkey::hotkey::{Code, Modifiers as AcceleratorModifiers};
+#[cfg(not(target_os = "linux"))]
+use {
+    super::KeyShortcut,
+    muda::accelerator::{Accelerator, Code, Modifiers as AcceleratorModifiers},
+};
 
-use super::KeyShortcut;
-
+#[cfg(not(target_os = "linux"))]
 /// The native accelerator of `shortcut`, or `None` for a key a menu cannot
 /// take.
 pub(super) fn accelerator(shortcut: KeyShortcut) -> Option<Accelerator> {

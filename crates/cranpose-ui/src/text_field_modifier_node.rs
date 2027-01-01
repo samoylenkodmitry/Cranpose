@@ -12,7 +12,9 @@ use cranpose_foundation::{
     SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, Point, Rect, WindowCoordinates};
+use cranpose_ui_graphics::{
+    Brush, Color, Point, Rect, WindowCoordinates, float::is_finite_positive,
+};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
@@ -412,7 +414,7 @@ impl TextFieldModifierNode {
     }
 
     fn wrap_width(&self, available_width: f32) -> Option<f32> {
-        (!self.line_limits.is_single_line() && available_width.is_finite() && available_width > 0.0)
+        (!self.line_limits.is_single_line() && is_finite_positive(available_width))
             .then_some(available_width)
     }
 
@@ -640,7 +642,7 @@ impl DrawModifierNode for TextFieldModifierNode {
     fn create_draw_closure(
         &self,
     ) -> Option<Rc<dyn Fn(&mut cranpose_ui_graphics::DrawScopeDefault)>> {
-        use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
+        use cranpose_ui_graphics::DrawScope as _;
 
         let is_focused = Rc::clone(&self.refs.is_focused);
         let state = self.state;
@@ -674,8 +676,6 @@ impl DrawModifierNode for TextFieldModifierNode {
                 }
                 return;
             }
-
-            let mut primitives = Vec::new();
 
             let presentation = presentation_cache.get(state);
             let text = presentation.text();
@@ -717,11 +717,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                             height: underline_height,
                         };
                         if let Some(clipped) = intersect_rect(underline_rect, clip_bounds) {
-                            primitives.push(DrawPrimitive::Rect {
-                                rect: clipped,
-                                brush: underline_brush.clone(),
-                                stroke: None,
-                            });
+                            scope.draw_rect_at(clipped, underline_brush.clone());
                         }
                     }
                 }
@@ -739,22 +735,16 @@ impl DrawModifierNode for TextFieldModifierNode {
                 };
 
                 if let Some(clipped) = intersect_rect(cursor_rect, clip_bounds) {
-                    primitives.push(DrawPrimitive::Rect {
-                        rect: clipped,
-                        brush: cursor_brush.clone(),
-                        stroke: None,
-                    });
+                    scope.draw_rect_at(clipped, cursor_brush.clone());
                 }
             }
-
-            scope.push_recorded(primitives);
         }))
     }
 
     fn create_behind_draw_closure(
         &self,
     ) -> Option<Rc<dyn Fn(&mut cranpose_ui_graphics::DrawScopeDefault)>> {
-        use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
+        use cranpose_ui_graphics::DrawScope as _;
 
         let is_focused = Rc::clone(&self.refs.is_focused);
         let state = self.state;
@@ -780,7 +770,6 @@ impl DrawModifierNode for TextFieldModifierNode {
             let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
             let clip_bounds = Rect::from_size(viewport);
 
-            let mut primitives = Vec::new();
             let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
             for sel_rect in lines.range_rects(selection_start..selection_end) {
                 let sel_rect = Rect {
@@ -789,14 +778,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                     ..sel_rect
                 };
                 if let Some(clipped) = intersect_rect(sel_rect, clip_bounds) {
-                    primitives.push(DrawPrimitive::Rect {
-                        rect: clipped,
-                        brush: selection_brush.clone(),
-                        stroke: None,
-                    });
+                    scope.draw_rect_at(clipped, selection_brush.clone());
                 }
             }
-            scope.push_recorded(primitives);
         }))
     }
 }

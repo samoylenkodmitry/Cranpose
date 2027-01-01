@@ -1,5 +1,5 @@
 use cranpose_render_common::graph::quad_bounds;
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, float::is_finite_positive};
 
 use super::{PassDepth, ShapeTurns, ViewportSnap, ViewportUniformParams};
 use crate::{
@@ -55,7 +55,7 @@ pub(super) fn draw_rect_is_visible_in_viewport(
     viewport: ViewportUniformParams,
     root_scale: f32,
 ) -> bool {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return false;
     }
     rect_is_visible_in_rect(rect, clip, viewport.scene_rect(root_scale))

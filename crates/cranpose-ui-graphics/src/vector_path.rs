@@ -14,7 +14,11 @@
 
 use thiserror::Error;
 
-use crate::{geometry::Rect, point::Point};
+use crate::{
+    float::finite_points,
+    geometry::{Rect, Size},
+    point::Point,
+};
 
 /// Maximum recursion depth for adaptive curve flattening.
 const MAX_FLATTEN_DEPTH: u32 = 12;
@@ -63,7 +67,9 @@ pub enum PathFillRule {
     EvenOdd,
 }
 
-/// A parsed SVG path: subpaths flattened to polylines, ready to fill.
+/// A parsed SVG path: subpaths flattened to polylines, ready to fill. A path
+/// with a coordinate that is not finite is empty: it draws nothing, as in
+/// Jetpack Compose.
 #[derive(Debug, Clone)]
 pub struct VectorPath {
     subpaths: Vec<Vec<Point>>,
@@ -84,7 +90,11 @@ impl VectorPath {
         Ok(Self::from_subpaths(subpaths, fill_rule))
     }
 
-    pub(crate) fn from_subpaths(subpaths: Vec<Vec<Point>>, fill_rule: PathFillRule) -> Self {
+    pub(crate) fn from_subpaths(mut subpaths: Vec<Vec<Point>>, fill_rule: PathFillRule) -> Self {
+        // A mask over an infinite rect would have no end.
+        if !subpaths.iter().all(|points| finite_points(points)) {
+            subpaths.clear();
+        }
         let mut min = Point::new(f32::INFINITY, f32::INFINITY);
         let mut max = Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         for point in subpaths.iter().flatten() {
@@ -177,8 +187,19 @@ impl VectorPath {
         scale: f32,
         opacity: f32,
     ) -> Vec<u8> {
+        self.sampled_mask((width, height), origin, Size::new(scale, scale), opacity)
+    }
+
+    // `coverage_mask`, at a scale of its own along each axis.
+    pub(crate) fn sampled_mask(
+        &self,
+        (width, height): (usize, usize),
+        origin: Point,
+        scale: Size,
+        opacity: f32,
+    ) -> Vec<u8> {
         let mut mask = vec![0u8; width * height];
-        if width == 0 || height == 0 || scale <= 0.0 {
+        if width == 0 || height == 0 || scale.width <= 0.0 || scale.height <= 0.0 {
             return mask;
         }
         let edges = self.scanline_edges(origin, scale);
@@ -218,8 +239,13 @@ impl VectorPath {
 
     /// The path's non-horizontal edges in pixel space, each from its top
     /// to its bottom, with the direction it ran in.
-    fn scanline_edges(&self, origin: Point, scale: f32) -> Vec<Edge> {
-        let map = |p: &Point| Point::new((p.x - origin.x) * scale, (p.y - origin.y) * scale);
+    fn scanline_edges(&self, origin: Point, scale: Size) -> Vec<Edge> {
+        let map = |p: &Point| {
+            Point::new(
+                (p.x - origin.x) * scale.width,
+                (p.y - origin.y) * scale.height,
+            )
+        };
         let closed = self.subpaths.iter().filter(|subpath| subpath.len() >= 3);
         closed
             .flat_map(|subpath| {

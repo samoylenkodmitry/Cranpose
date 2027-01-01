@@ -49,18 +49,41 @@ fn message_numbers(numbers: &[i32]) -> impl Iterator<Item = u8> + '_ {
         .flat_map(i32::to_le_bytes)
 }
 
-/// What the host was last sent: the density its pixel bounds were made at,
+/// How the points of the app map to the pixels of the window's frame, by which
+/// Android places a view: `left` and `top` are the border of the surface
+/// outside that frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowPixels {
+    pub(crate) density: f32,
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+}
+
+impl WindowPixels {
+    fn bounds(self, bounds: AccessibilityRect) -> [i32; 4] {
+        let x = |points: f32| (points * self.density - self.left).round() as i32;
+        let y = |points: f32| (points * self.density - self.top).round() as i32;
+        [
+            x(bounds.x),
+            y(bounds.y),
+            x(bounds.x + bounds.width),
+            y(bounds.y + bounds.height),
+        ]
+    }
+}
+
+/// What the host was last sent: the window its pixel bounds were made for,
 /// and the list above each control, in the published snapshot's order.
 #[derive(Default)]
 pub(crate) struct AccessibilityWire {
-    density: Option<u32>,
+    window: Option<WindowPixels>,
     parents: Vec<i32>,
 }
 
 impl AccessibilityWire {
     /// Forgets what the host holds, so the next update sends every control.
     pub(crate) fn forget(&mut self) {
-        self.density = None;
+        self.window = None;
     }
 
     /// Moves `snapshot` on to `elements` and says what the host needs to
@@ -69,13 +92,12 @@ impl AccessibilityWire {
         &mut self,
         snapshot: &mut AccessibilitySnapshot,
         elements: Vec<AccessibilityElement>,
-        density: f32,
+        window: WindowPixels,
     ) -> Result<AccessibilityUpdate, AccessibilityIdentityError> {
-        let density = density.max(f32::EPSILON);
         let mut replaced = snapshot.update(elements)?;
         let changed = spoken_changes(&replaced.elements, &snapshot.elements, &replaced.was);
         let parents = scroll_parent_ids(&snapshot.elements, &snapshot.ids);
-        let known = self.density == Some(density.to_bits());
+        let known = self.window == Some(window);
         let mut records = Vec::new();
         let mut moves = Vec::new();
         for (((element, id), parent), (spoken_change, was)) in snapshot
@@ -95,20 +117,20 @@ impl AccessibilityWire {
                 published.and_then(|was| same_but_bounds(was, element).then_some(was.bounds));
             match kept {
                 Some(was) => {
-                    let bounds = pixel_bounds(element.bounds, density);
-                    if pixel_bounds(was, density) != bounds {
+                    let bounds = window.bounds(element.bounds);
+                    if window.bounds(was) != bounds {
                         moves.push(*id);
                         moves.extend(bounds);
                     }
                 }
                 None => {
-                    encode_record(&mut records, element, *id, *parent, spoken_change, density);
+                    encode_record(&mut records, element, *id, *parent, spoken_change, window);
                 }
             }
         }
         let reordered = !known || snapshot.ids != replaced.ids;
         snapshot.recycle(replaced.elements);
-        self.density = Some(density.to_bits());
+        self.window = Some(window);
         self.parents = parents;
         Ok(AccessibilityUpdate {
             order: snapshot.ids.clone(),
@@ -127,16 +149,6 @@ fn same_but_bounds(was: &mut AccessibilityElement, now: &AccessibilityElement) -
     same
 }
 
-/// A control's bounds in pixels, as the host's `Rect` holds them.
-fn pixel_bounds(bounds: AccessibilityRect, density: f32) -> [i32; 4] {
-    [
-        (bounds.x * density).round() as i32,
-        (bounds.y * density).round() as i32,
-        ((bounds.x + bounds.width) * density).round() as i32,
-        ((bounds.y + bounds.height) * density).round() as i32,
-    ]
-}
-
 /// Appends one control's record to `out`: its fields in the order Java
 /// reads them.
 fn encode_record(
@@ -145,10 +157,10 @@ fn encode_record(
     id: i32,
     parent: i32,
     changed: bool,
-    density: f32,
+    window: WindowPixels,
 ) {
     let details = element.details();
-    let [left, top, right, bottom] = pixel_bounds(element.bounds, density);
+    let [left, top, right, bottom] = window.bounds(element.bounds);
     let (center_x, center_y) = element.bounds.center();
     let progress = details.progress;
     let scroll = details.vertical_scroll.or(details.horizontal_scroll);

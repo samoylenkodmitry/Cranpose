@@ -348,18 +348,18 @@ fn apply_child_diff(
     applier: &mut MemoryApplier,
     runtime: &Runtime,
     parent_id: NodeId,
-    previous: Vec<NodeId>,
-    new_children: Vec<NodeId>,
-) -> Vec<Operation> {
+    new_children: &[NodeId],
+) {
     let handle = runtime.handle();
     let (composer, slots_host, applier_host) =
         setup_composer(slots, applier, handle, Some(parent_id));
     composer.push_parent(parent_id);
     {
         let mut stack = composer.parent_stack();
-        let frame = stack.last_mut().expect("parent frame available");
-        frame.previous = previous.into();
-        frame.new_children = new_children.into();
+        let mut top = stack.top_mut().expect("parent frame available");
+        for &child in new_children {
+            top.join_made_child(child);
+        }
     }
     composer.pop_parent();
     let mut commands = composer.take_commands();
@@ -367,15 +367,10 @@ fn apply_child_diff(
     drop(composer);
     teardown_composer(slots, applier, slots_host, applier_host);
     commands.apply(applier).expect("apply diff command");
-    applier
-        .with_node(parent_id, |node: &mut RecordingNode| {
-            node.operations.clone()
-        })
-        .expect("read parent operations")
 }
 
 #[test]
-fn reorder_keyed_children_emits_moves() {
+fn reordered_children_keep_their_nodes() {
     let mut slots = SlotTable::default();
     let mut applier = test_applier();
     let runtime = Runtime::new(Arc::new(TestScheduler));
@@ -400,26 +395,16 @@ fn reorder_keyed_children_emits_moves() {
     applier
         .with_node(parent_id, |node: &mut RecordingNode| {
             node.children = vec![child_a, child_b, child_c];
-            node.operations.clear();
         })
         .expect("seed parent state");
     let initial_len = applier.len();
 
-    let operations = apply_child_diff(
+    apply_child_diff(
         &mut slots,
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c],
-        vec![child_c, child_b, child_a],
-    );
-
-    assert_eq!(
-        operations,
-        vec![
-            Operation::Move { from: 2, to: 0 },
-            Operation::Move { from: 2, to: 1 },
-        ]
+        &[child_c, child_b, child_a],
     );
 
     let final_children = applier
@@ -440,7 +425,7 @@ fn reorder_keyed_children_emits_moves() {
 }
 
 #[test]
-fn insert_and_remove_emit_expected_ops() {
+fn an_inserted_and_a_removed_child_change_the_list() {
     let mut slots = SlotTable::default();
     let mut applier = test_applier();
     let runtime = Runtime::new(Arc::new(TestScheduler));
@@ -460,7 +445,6 @@ fn insert_and_remove_emit_expected_ops() {
     applier
         .with_node(parent_id, |node: &mut RecordingNode| {
             node.children = vec![child_a, child_b];
-            node.operations.clear();
         })
         .expect("seed parent state");
     let initial_len = applier.len();
@@ -472,37 +456,27 @@ fn insert_and_remove_emit_expected_ops() {
     }));
     assert_eq!(applier.len(), initial_len + 1);
 
-    let insert_ops = apply_child_diff(
+    apply_child_diff(
         &mut slots,
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b],
-        vec![child_a, child_b, child_c],
+        &[child_a, child_b, child_c],
     );
 
-    assert_eq!(insert_ops, vec![Operation::Insert(child_c)]);
     let after_insert_children = applier
         .with_node(parent_id, |node: &mut RecordingNode| node.children.clone())
         .expect("read children after insert");
     assert_eq!(after_insert_children, vec![child_a, child_b, child_c]);
 
-    applier
-        .with_node(parent_id, |node: &mut RecordingNode| {
-            node.operations.clear();
-        })
-        .expect("clear operations");
-
-    let remove_ops = apply_child_diff(
+    apply_child_diff(
         &mut slots,
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c],
-        vec![child_a, child_c],
+        &[child_a, child_c],
     );
 
-    assert_eq!(remove_ops, vec![Operation::Remove(child_b)]);
     let after_remove_children = applier
         .with_node(parent_id, |node: &mut RecordingNode| node.children.clone())
         .expect("read children after remove");
@@ -697,7 +671,6 @@ fn child_diff_handles_interleaved_remove_move_and_insert() {
     applier
         .with_node(parent_id, |node: &mut RecordingNode| {
             node.children = vec![child_a, child_b, child_c, child_d];
-            node.operations.clear();
         })
         .expect("seed parent state");
     let initial_len = applier.len();
@@ -709,23 +682,12 @@ fn child_diff_handles_interleaved_remove_move_and_insert() {
     }));
     assert_eq!(applier.len(), initial_len + 1);
 
-    let operations = apply_child_diff(
+    apply_child_diff(
         &mut slots,
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c, child_d],
-        vec![child_d, child_a, child_e, child_c],
-    );
-
-    assert_eq!(
-        operations,
-        vec![
-            Operation::Remove(child_b),
-            Operation::Move { from: 2, to: 0 },
-            Operation::Insert(child_e),
-            Operation::Move { from: 3, to: 2 },
-        ]
+        &[child_d, child_a, child_e, child_c],
     );
 
     let final_children = applier

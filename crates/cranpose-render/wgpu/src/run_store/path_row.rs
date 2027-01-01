@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use cranpose_ui_graphics::{BrushRecord, ShapeRecordBody, ShapeRecordCurve};
+use cranpose_ui_graphics::{BrushRecord, ShapeRecordBody};
 
 // What the slices of a path share, as a row of an arena chunk's brush table:
 // a slice of its own holds no more than its sides.
@@ -13,18 +13,19 @@ pub(super) struct PathRow {
     // counts.
     pub(super) instance: u32,
     color: [f32; 4],
-    brush_rect: [f32; 4],
+    // The table's rows are as long as a brush.
+    reserved: [u32; 4],
 }
 
 impl PathRow {
-    pub(super) fn of(body: &ShapeRecordBody, curve: &ShapeRecordCurve, instance: u32) -> Self {
+    pub(super) fn of(body: &ShapeRecordBody, instance: u32) -> Self {
         Self {
             brush: body.brush,
             flags: body.flags,
             placement: body.placement,
             instance,
             color: body.color,
-            brush_rect: curve.radii,
+            reserved: [0; 4],
         }
     }
 }

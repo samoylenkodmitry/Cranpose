@@ -335,28 +335,22 @@ impl MemoryApplier {
         f: impl FnOnce(&mut N) -> R,
     ) -> Result<R, NodeError> {
         let Some(typed) = self.typed_mut::<N>(id) else {
-            return Err(self.typed_lookup_error::<N>(id));
+            return Err(self.typed_lookup_error(id, std::any::type_name::<N>()));
         };
         Ok(f(typed))
     }
 
     #[cold]
     #[inline(never)]
-    fn typed_lookup_error<N: Node + 'static>(&self, id: NodeId) -> NodeError {
+    fn typed_lookup_error(&self, id: NodeId, expected: &'static str) -> NodeError {
         if let Some(slot) = self.state.stable_index.slot(id) {
             if self.state.slabs.node_ref(slot).is_none() {
                 return NodeError::Missing { id };
             }
-            return NodeError::TypeMismatch {
-                id,
-                expected: std::any::type_name::<N>(),
-            };
+            return NodeError::TypeMismatch { id, expected };
         }
         match self.high_id_node(id) {
-            Ok(_) => NodeError::TypeMismatch {
-                id,
-                expected: std::any::type_name::<N>(),
-            },
+            Ok(_) => NodeError::TypeMismatch { id, expected },
             Err(err) => err,
         }
     }

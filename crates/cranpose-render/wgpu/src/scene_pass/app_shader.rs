@@ -29,7 +29,7 @@ pub(crate) struct AppShader<const N: usize> {
 // A volume shader's pipelines, one for each [`super::VolumeVariant`].
 pub(crate) type VolumeShader = AppShader<4>;
 // A shaded surface's shader's pipelines, one for each [`super::ShadedVariant`].
-pub(crate) type ShadedShader = AppShader<7>;
+pub(crate) type ShadedShader = AppShader<9>;
 
 impl<const N: usize> AppShader<N> {
     pub(super) fn new(
@@ -144,6 +144,37 @@ impl ShaderPipeline {
                 None
             }
         }
+    }
+
+    // The pipeline once built, for a draw that looks the same without it. No
+    // frame waits for a missing one, which is queued on `lane`.
+    pub(crate) fn if_ready<J>(
+        &self,
+        (recorder, compiler, backend): (&PipelineRecorder, &PipelineCompiler, wgpu::Backend),
+        lane: CompileLane,
+        job: impl FnOnce() -> J,
+    ) -> Option<&wgpu::RenderPipeline>
+    where
+        J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
+    {
+        use crate::pipeline_compiler::QueueState;
+        let built =
+            self.resource
+                .get()
+                .or_else(|| match compiler.queue_state(self.queued_epoch.get()) {
+                    QueueState::BuildInline => {
+                        Some(self.resource.for_draw(recorder, backend, job()))
+                    }
+                    QueueState::InFlight => None,
+                    QueueState::Enqueue => {
+                        let assigned = self.resource.queue(compiler, lane, backend, job());
+                        self.queued_epoch.set(assigned);
+                        None
+                    }
+                });
+        built?.as_ref().filter(|pipeline| {
+            !compiler.holds_pipeline(self.resource.slot_addr()) && pipeline.is_ready()
+        })
     }
 
     pub(crate) fn pending(&self) -> crate::lazy_resource::Pending<Option<wgpu::RenderPipeline>> {

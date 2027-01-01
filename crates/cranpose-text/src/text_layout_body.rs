@@ -6,6 +6,21 @@ use crate::{
     text_layout::{TextLayout, align_body_in_place},
 };
 
+/// Metrics and single-line status of a [`TextLayoutBody`] read in one pass.
+#[derive(Clone, Copy, Debug)]
+pub struct CompactLayoutSummary {
+    /// The paragraph's intrinsic content width.
+    pub content_width: f32,
+    /// The widest laid-out line width.
+    pub widest: f32,
+    /// The height of all lines.
+    pub height: f32,
+    /// The first and last line baselines.
+    pub baselines: (f32, f32),
+    /// Whether the body holds an inline single line.
+    pub is_single: bool,
+}
+
 /// The shared lines, glyphs, and identity of a laid-out paragraph in a single
 /// pointer (`8 B`).
 ///
@@ -73,6 +88,12 @@ impl Drop for CachedBody {
 }
 
 impl TextLayoutBody {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_arc(body: Arc<LayoutBody>) -> Self {
+        Self(body)
+    }
+
     #[inline]
     pub(crate) fn strong_count(&self) -> usize {
         Arc::strong_count(&self.0)
@@ -109,13 +130,26 @@ impl TextLayoutBody {
         self.0.content_width
     }
 
+    /// Reads intrinsic metrics, single-line status, and baselines in one deref.
+    #[inline]
+    pub fn compact_summary(&self) -> CompactLayoutSummary {
+        let body = &*self.0;
+        let (is_single, baselines) = body.lines.single_and_baselines();
+        CompactLayoutSummary {
+            content_width: body.content_width,
+            widest: body.widest,
+            height: body.height,
+            baselines,
+            is_single,
+        }
+    }
+
     /// Whether this body is a single-line paragraph whose wrap width and
     /// measured width both equal `content_width` without width overflow under
     /// `(0.0, max_width)`.
     #[inline]
     pub fn is_single_exact_content(&self, max_width: f32) -> bool {
         self.0.lines.is_single()
-            && self.0.follows_max()
             && self.0.content_width <= max_width
             && self.0.widest <= self.0.content_width
     }
@@ -125,10 +159,14 @@ impl TextLayoutBody {
     /// to infinity, and that has no width overflow under `(max_width, max_width)`.
     #[inline]
     pub fn is_single_exact_max(&self, max_width: f32) -> bool {
-        self.0.lines.is_single()
-            && self.0.follows_max()
-            && self.0.content_width <= max_width
-            && self.0.widest <= max_width
+        self.0.lines.is_single() && self.0.content_width <= max_width && self.0.widest <= max_width
+    }
+
+    /// Whether aligning this body with `align` keeps every line at its current
+    /// indent regardless of width.
+    #[inline]
+    pub fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.0.keeps_aligned_at_indent(align)
     }
 
     /// The width the lines wrap at between `min_width` and `max_width`.
@@ -161,6 +199,9 @@ impl TextLayoutBody {
     /// lines between `target`.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn holds_wrap(&self, current_wrap: f32, target: (f32, f32)) -> bool {
+        if self.0.holds_all_finite_wrap(target.0) {
+            return true;
+        }
         let target_wrap = self.0.wrap_width(target.0, target.1);
         self.0.holds_wrap(current_wrap, target_wrap)
     }
@@ -213,6 +254,9 @@ impl TextLayoutBody {
     /// Returns a body aligned for `target`, sharing this allocation when no
     /// line moves and cloning a fresh body when alignment shifts lines.
     pub fn aligned_at(&self, target: (f32, f32), align: TextAlign) -> Self {
+        if self.0.keeps_aligned_at_indent(align) {
+            return self.clone();
+        }
         let width = self.0.width_between(target.0, target.1);
         if !self.0.lines_move(width, align) {
             return self.clone();

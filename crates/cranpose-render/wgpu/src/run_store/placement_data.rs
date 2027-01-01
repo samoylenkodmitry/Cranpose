@@ -103,6 +103,13 @@ impl PlacementData {
         }
     }
 
+    pub(crate) fn plain_snapped_zero(root_scale: f32, depth_skip: u32) -> Self {
+        Self {
+            flags: PLACEMENT_CANONICALIZE,
+            ..Self::plain_zero(root_scale, depth_skip)
+        }
+    }
+
     pub(crate) fn of(
         placement: &Placement,
         root_scale: f32,
@@ -132,7 +139,11 @@ impl PlacementData {
 }
 
 // Where `placement` puts its records, its snap delta added.
+#[inline]
 pub(super) fn snapped_offset(placement: &Placement, root_scale: f32) -> Point {
+    if !placement.has_snap_anchor() {
+        return placement.offset;
+    }
     let delta = placement
         .snap_anchor()
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));

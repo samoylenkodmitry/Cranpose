@@ -166,6 +166,8 @@ fn blended_draws_over_cleared_target_do_not_bleed_prior_frame_pixels() {
 
     verify_depth_on_scene(&mut renderer, &sink_texture, &sink_view, &prime_scene);
     verify_partial_cover_subtraction(&mut renderer, &sink_texture, &sink_view, &prime_scene);
+    verify_large_blended_over_clear(&mut renderer, &sink_texture, &sink_view, &prime_scene);
+    verify_many_ops_after_cover(&mut renderer, &sink_texture, &sink_view, &prime_scene);
 }
 
 fn verify_blend_frame(pixels: &[u8], round: usize) {
@@ -343,6 +345,144 @@ fn verify_partial_cover_subtraction(
             EXPECTED_OVER_COVER,
             round,
             "fully covered blended rect",
+        );
+    }
+}
+
+fn verify_large_blended_over_clear(
+    renderer: &mut WgpuRenderer,
+    sink_texture: &wgpu::Texture,
+    sink_view: &wgpu::TextureView,
+    prime_scene: &LayerNode,
+) {
+    let large_blended = support::layer_node(
+        None,
+        WIDTH as f32,
+        HEIGHT as f32,
+        vec![support::solid_rect(
+            Rect {
+                x: 40.0,
+                y: 40.0,
+                width: (WIDTH - 80) as f32,
+                height: (HEIGHT - 80) as f32,
+            },
+            TRANSLUCENT_WHITE,
+        )],
+    );
+
+    for round in 0..4 {
+        renderer.scene_mut().describe(prime_scene);
+        assert_eq!(
+            renderer
+                .render(sink_texture, sink_view, WIDTH, HEIGHT)
+                .expect("large-blended prime render succeeds"),
+            PresentOutcome::Presented,
+            "large-blended round {round}: prime render must present"
+        );
+        renderer.scene_mut().describe(&large_blended);
+        let frame = renderer
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("large-blended capture succeeds");
+        assert_eq!(
+            renderer.last_frame_stats().expect("stats").composite_passes,
+            0,
+            "large-blended round {round}: ANV pre-clear must not increment composite_passes"
+        );
+        check_region(
+            &frame.pixels,
+            (48, 48, 120, 120),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "large blended top-left",
+        );
+        check_region(
+            &frame.pixels,
+            (WIDTH - 120, HEIGHT - 120, WIDTH - 48, HEIGHT - 48),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "large blended bottom-right",
+        );
+    }
+}
+
+fn verify_many_ops_after_cover(
+    renderer: &mut WgpuRenderer,
+    sink_texture: &wgpu::Texture,
+    sink_view: &wgpu::TextureView,
+    prime_scene: &LayerNode,
+) {
+    let mut after_cover = Vec::with_capacity(602);
+    after_cover.push(support::solid_rect(
+        Rect {
+            x: 0.0,
+            y: 360.0,
+            width: WIDTH as f32,
+            height: 200.0,
+        },
+        LIGHT_SURFACE,
+    ));
+    for idx in 0..600u32 {
+        let col = idx % 120;
+        let row = idx / 120;
+        after_cover.push(support::solid_rect(
+            Rect {
+                x: (col * 8 + 40) as f32,
+                y: (row * 20 + 160) as f32,
+                width: 7.0,
+                height: 16.0,
+            },
+            TRANSLUCENT_WHITE,
+        ));
+    }
+    after_cover.push(support::solid_rect(
+        Rect {
+            x: 40.0,
+            y: 380.0,
+            width: (WIDTH - 80) as f32,
+            height: 120.0,
+        },
+        TRANSLUCENT_WHITE,
+    ));
+    let many_after_cover = support::layer_node(None, WIDTH as f32, HEIGHT as f32, after_cover);
+
+    for round in 0..4 {
+        renderer.scene_mut().describe(prime_scene);
+        assert_eq!(
+            renderer
+                .render(sink_texture, sink_view, WIDTH, HEIGHT)
+                .expect("many-ops prime render succeeds"),
+            PresentOutcome::Presented,
+            "many-ops round {round}: prime render must present"
+        );
+        renderer.scene_mut().describe(&many_after_cover);
+        let frame = renderer
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("many-ops capture succeeds");
+        assert_eq!(
+            renderer.last_frame_stats().expect("stats").composite_passes,
+            0,
+            "many-ops round {round}: ANV pre-clear must not increment composite_passes"
+        );
+        check_region(
+            &frame.pixels,
+            (41, 161, 46, 175),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "many-ops first rect over clear",
+        );
+        check_region(
+            &frame.pixels,
+            (41 + 119 * 8, 161 + 4 * 20, 46 + 119 * 8, 175 + 4 * 20),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "many-ops 600th rect over clear",
+        );
+        check_region(
+            &frame.pixels,
+            (44, 384, WIDTH - 44, 496),
+            EXPECTED_OVER_COVER,
+            round,
+            "many-ops blended over opaque cover",
         );
     }
 }

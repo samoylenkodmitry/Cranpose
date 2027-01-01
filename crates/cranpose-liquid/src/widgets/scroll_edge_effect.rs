@@ -5,7 +5,7 @@ use cranpose_ui::{
 };
 use cranpose_ui_graphics::{
     Brush, Color, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, GraphicsLayer,
-    LayerShape, Rect, gradient_blur_dim_effect,
+    LayerShape, Rect, TileMode, gradient_blur_dim_effect,
 };
 
 use crate::theme::{LiquidColors, liquid_colors};
@@ -34,6 +34,17 @@ const SOFT_DIM_DARK: [(f32, f32); 6] = [
     (0.48, 0.35),
     (0.68, 0.19),
     (0.87, 0.03),
+    (1.0, 0.0),
+];
+// How much of the page color the fade lays over the content, from its outer
+// edge to its inner edge, measured on a chat of an iOS 27 application whose
+// words scroll under the title.
+const FADE_TINT: [(f32, f32); 6] = [
+    (0.0, 0.92),
+    (0.35, 0.86),
+    (0.55, 0.72),
+    (0.75, 0.42),
+    (0.9, 0.12),
     (1.0, 0.0),
 ];
 const FROST_LIGHT: Frost = Frost {
@@ -74,10 +85,14 @@ pub enum LiquidScrollEdge {
 /// stands over the edge. UIKit's `UIScrollEdgeEffect.Style`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LiquidScrollEdgeEffectStyle {
+    /// The content blurs more toward the edge and fades into
+    /// [`LiquidColors::background`], with no line where the effect ends. The
+    /// words of a title over it stay readable without a bar behind them.
+    #[default]
+    Fade,
     /// The content blurs more toward the edge, and in dark mode darkens
     /// too, with no line where the effect ends: `.soft`, the look of a bare
     /// edge under the status bar.
-    #[default]
     Soft,
     /// The content frosts evenly under the whole effect, which ends at a
     /// hairline: `.hard`.
@@ -108,12 +123,30 @@ pub fn LiquidScrollEdgeEffect(
     let colors = liquid_colors();
     // The effect is decoration: readers reach the content under it.
     let modifier = modifier.hide_from_accessibility();
-    let modifier = match style {
-        LiquidScrollEdgeEffectStyle::Soft => soft(modifier, edge, colors.is_dark),
-        LiquidScrollEdgeEffectStyle::Hard => hard(modifier, edge, &colors),
-        LiquidScrollEdgeEffectStyle::Bar => bar_frost(modifier, edge, &colors, 1.0),
-    };
-    Box(modifier, BoxSpec::default(), || {});
+    Box(
+        style.cover(modifier, edge, &colors, 1.0),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+impl LiquidScrollEdgeEffectStyle {
+    // The effect at `strength`, which grows from 0 to 1 while the content
+    // scrolls under a bar.
+    pub(super) fn cover(
+        self,
+        modifier: Modifier,
+        edge: LiquidScrollEdge,
+        colors: &LiquidColors,
+        strength: f32,
+    ) -> Modifier {
+        match self {
+            Self::Fade => fade(modifier, edge, colors.background, strength),
+            Self::Soft => soft(modifier, edge, colors.is_dark, strength),
+            Self::Hard => hard(modifier, edge, colors, strength),
+            Self::Bar => bar_frost(modifier, edge, colors, strength),
+        }
+    }
 }
 
 // The direction from the outer edge to the inner one.
@@ -124,24 +157,47 @@ fn inward(edge: LiquidScrollEdge) -> GradientBlurDirection {
     }
 }
 
-fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
-    let direction = inward(edge);
+fn soft_blur(modifier: Modifier, edge: LiquidScrollEdge, strength: f32) -> Modifier {
+    modifier.backdrop_gradient_blur(
+        Dp(SOFT_RADIUS_LIGHT * strength),
+        Dp(0.0),
+        inward(edge),
+        SOFT_PROFILE,
+    )
+}
+
+fn fade(modifier: Modifier, edge: LiquidScrollEdge, page: Color, strength: f32) -> Modifier {
+    soft_blur(modifier, edge, strength).draw_behind(move |scope| {
+        let height = scope.size().height;
+        let (outer, inner) = match edge {
+            LiquidScrollEdge::Top => (0.0, height),
+            LiquidScrollEdge::Bottom => (height, 0.0),
+        };
+        let stops = FADE_TINT
+            .map(|(place, tint)| (place, page.with_alpha(page.a() * tint * strength)))
+            .to_vec();
+        scope.draw_rect(Brush::vertical_gradient_stops(
+            stops,
+            outer,
+            inner,
+            TileMode::Clamp,
+        ));
+    })
+}
+
+fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool, strength: f32) -> Modifier {
     if !dark {
-        return modifier.backdrop_gradient_blur(
-            Dp(SOFT_RADIUS_LIGHT),
-            Dp(0.0),
-            direction,
-            SOFT_PROFILE,
-        );
+        return soft_blur(modifier, edge, strength);
     }
-    let radius_px = SOFT_RADIUS_DARK * density().density();
+    let direction = inward(edge);
+    let radius_px = SOFT_RADIUS_DARK * strength * density().density();
     modifier.graphics_layer(move || GraphicsLayer {
         backdrop_effect: Some(gradient_blur_dim_effect(
             radius_px,
             0.0,
             direction,
             SOFT_PROFILE,
-            SOFT_DIM_DARK,
+            SOFT_DIM_DARK.map(|(place, dim)| (place, dim * strength)),
         )),
         shape: LayerShape::Rectangle,
         clip: true,
@@ -157,14 +213,18 @@ fn frost(colors: &LiquidColors) -> Frost {
     }
 }
 
-fn hard(modifier: Modifier, edge: LiquidScrollEdge, colors: &LiquidColors) -> Modifier {
+fn hard(
+    modifier: Modifier,
+    edge: LiquidScrollEdge,
+    colors: &LiquidColors,
+    strength: f32,
+) -> Modifier {
     let frost = frost(colors);
-    frost.tint_to_hairline(modifier.backdrop_blur(Dp(frost.radius)), edge, 1.0)
+    let blurred = modifier.backdrop_blur(Dp(frost.radius * strength));
+    frost.tint_to_hairline(blurred, edge, strength)
 }
 
-// The frost of a bar at `strength`, which grows from 0 to 1 while the content
-// scrolls under the bar.
-pub(super) fn bar_frost(
+fn bar_frost(
     modifier: Modifier,
     edge: LiquidScrollEdge,
     colors: &LiquidColors,

@@ -15,6 +15,13 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
+const SCOPE: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    width: 300.0,
+    height: 200.0,
+};
+
 fn solid() -> Brush {
     Brush::Solid(Color(0.1, 0.2, 0.3, 0.4))
 }
@@ -416,10 +423,15 @@ fn the_arc_record_carries_the_normalised_band_the_fragment_stage_reads() {
 fn segments_cut_on_blend_and_brush_class_and_lane_never_on_kind() {
     let mut storage = CommandRecording::default();
     let mut recording = storage.record();
-    recording.push_rect(rect(0.0, 0.0, 1.0, 1.0), &solid(), None, BlendMode::SrcOver);
+    recording.push_rect(
+        rect(0.0, 0.0, 1.0, 1.0),
+        solid().in_scope(SCOPE),
+        None,
+        BlendMode::SrcOver,
+    );
     recording.push_round_rect(
         rect(0.0, 0.0, 1.0, 1.0),
-        &solid(),
+        solid().in_scope(SCOPE),
         CornerRadii::uniform(1.0),
         Some(Stroke::new(1.0)),
         BlendMode::SrcOver,
@@ -427,7 +439,7 @@ fn segments_cut_on_blend_and_brush_class_and_lane_never_on_kind() {
     recording.push_arc(
         rect(0.0, 0.0, 1.0, 1.0),
         &ArcRecordArgs {
-            brush: &solid(),
+            brush: solid().in_scope(SCOPE),
             center: Point::new(0.0, 0.0),
             radius: 5.0,
             start_angle: 0.0,
@@ -439,15 +451,25 @@ fn segments_cut_on_blend_and_brush_class_and_lane_never_on_kind() {
     );
     recording.push_rect(
         rect(0.0, 0.0, 1.0, 1.0),
-        &radial(),
+        radial().in_scope(SCOPE),
         None,
         BlendMode::SrcOver,
     );
-    recording.push_rect(rect(0.0, 0.0, 1.0, 1.0), &solid(), None, BlendMode::Plus);
+    recording.push_rect(
+        rect(0.0, 0.0, 1.0, 1.0),
+        solid().in_scope(SCOPE),
+        None,
+        BlendMode::Plus,
+    );
     recording.push_other(text());
     recording.push_other(text());
     recording.push_content();
-    recording.push_rect(rect(0.0, 0.0, 1.0, 1.0), &solid(), None, BlendMode::SrcOver);
+    recording.push_rect(
+        rect(0.0, 0.0, 1.0, 1.0),
+        solid().in_scope(SCOPE),
+        None,
+        BlendMode::SrcOver,
+    );
     recording.finish();
     let recording = storage;
     let lanes: Vec<(RecordLane, u32, u32, BlendMode, bool, u8)> = recording
@@ -488,26 +510,31 @@ fn a_segment_reports_its_one_brush_kind_and_none_for_a_mixed_or_empty_mask() {
     let mut recording = storage.record();
     recording.push_rect(
         rect(0.0, 0.0, 1.0, 1.0),
-        &linear_explicit(),
+        linear_explicit().in_scope(SCOPE),
         None,
         BlendMode::SrcOver,
     );
     recording.push_rect(
         rect(1.0, 0.0, 1.0, 1.0),
-        &linear_explicit(),
+        linear_explicit().in_scope(SCOPE),
         None,
         BlendMode::SrcOver,
     );
-    recording.push_rect(rect(2.0, 0.0, 1.0, 1.0), &solid(), None, BlendMode::SrcOver);
+    recording.push_rect(
+        rect(2.0, 0.0, 1.0, 1.0),
+        solid().in_scope(SCOPE),
+        None,
+        BlendMode::SrcOver,
+    );
     recording.push_rect(
         rect(3.0, 0.0, 1.0, 1.0),
-        &linear_explicit(),
+        linear_explicit().in_scope(SCOPE),
         None,
         BlendMode::SrcOver,
     );
     recording.push_rect(
         rect(4.0, 0.0, 1.0, 1.0),
-        &radial(),
+        radial().in_scope(SCOPE),
         None,
         BlendMode::SrcOver,
     );
@@ -860,7 +887,7 @@ fn opaque_backgrounds_and_cards_mark_their_segment_as_occluding() {
     assert!(only_segment_occluders(|recorder| {
         recorder.push_rect(
             rect(0.0, 0.0, 300.0, 200.0),
-            &opaque(),
+            opaque().in_scope(SCOPE),
             None,
             BlendMode::SrcOver,
         );
@@ -868,7 +895,7 @@ fn opaque_backgrounds_and_cards_mark_their_segment_as_occluding() {
     assert!(only_segment_occluders(|recorder| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 120.0, 80.0),
-            &opaque(),
+            opaque().in_scope(SCOPE),
             CornerRadii::uniform(12.0),
             None,
             BlendMode::SrcOver,
@@ -884,7 +911,7 @@ fn chips_translucent_gradient_and_stroked_fills_occlude_nothing() {
         Box::new(|recorder| {
             recorder.push_round_rect(
                 rect(0.0, 0.0, 50.0, 20.0),
-                &opaque(),
+                opaque().in_scope(SCOPE),
                 CornerRadii::uniform(2.0),
                 None,
                 BlendMode::SrcOver,
@@ -893,7 +920,7 @@ fn chips_translucent_gradient_and_stroked_fills_occlude_nothing() {
         Box::new(|recorder| {
             recorder.push_rect(
                 rect(0.0, 0.0, 300.0, 200.0),
-                &solid(),
+                solid().in_scope(SCOPE),
                 None,
                 BlendMode::SrcOver,
             );
@@ -901,7 +928,7 @@ fn chips_translucent_gradient_and_stroked_fills_occlude_nothing() {
         Box::new(|recorder| {
             recorder.push_rect(
                 rect(0.0, 0.0, 300.0, 200.0),
-                &linear_explicit(),
+                linear_explicit().in_scope(SCOPE),
                 None,
                 BlendMode::SrcOver,
             );
@@ -909,7 +936,7 @@ fn chips_translucent_gradient_and_stroked_fills_occlude_nothing() {
         Box::new(|recorder| {
             recorder.push_rect(
                 rect(0.0, 0.0, 300.0, 200.0),
-                &opaque(),
+                opaque().in_scope(SCOPE),
                 Some(Stroke {
                     width: 4.0,
                     cap: StrokeCap::Butt,
@@ -932,17 +959,19 @@ fn only_segment_interiors(record: impl FnOnce(&mut ShapeRecorder)) -> bool {
     segments[0].interiors
 }
 
+fn large_card(recorder: &mut ShapeRecorder) {
+    recorder.push_round_rect(
+        rect(0.0, 0.0, 300.0, 200.0),
+        solid().in_scope(SCOPE),
+        CornerRadii::uniform(16.0),
+        None,
+        BlendMode::SrcOver,
+    );
+}
+
 #[test]
 fn a_card_with_a_large_interior_marks_its_segment() {
-    assert!(only_segment_interiors(|recorder| {
-        recorder.push_round_rect(
-            rect(0.0, 0.0, 300.0, 200.0),
-            &solid(),
-            CornerRadii::uniform(16.0),
-            None,
-            BlendMode::SrcOver,
-        );
-    }));
+    assert!(only_segment_interiors(large_card));
 }
 
 #[test]
@@ -951,7 +980,7 @@ fn an_opaque_circle_occludes_by_its_inset_square_once_that_is_large() {
         move |recorder: &mut ShapeRecorder| {
             recorder.push_round_rect(
                 rect(0.0, 0.0, diameter, diameter),
-                &opaque(),
+                opaque().in_scope(SCOPE),
                 CornerRadii::uniform(diameter / 2.0),
                 None,
                 BlendMode::SrcOver,
@@ -969,7 +998,7 @@ fn plain_rects_and_strokes_leave_the_segment_unmarked() {
     assert!(!only_segment_interiors(|recorder| {
         recorder.push_rect(
             rect(0.0, 0.0, 300.0, 200.0),
-            &solid(),
+            solid().in_scope(SCOPE),
             None,
             BlendMode::SrcOver,
         );
@@ -977,7 +1006,7 @@ fn plain_rects_and_strokes_leave_the_segment_unmarked() {
     assert!(!only_segment_interiors(|recorder| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 300.0, 200.0),
-            &solid(),
+            solid().in_scope(SCOPE),
             CornerRadii::uniform(16.0),
             Some(Stroke {
                 width: 2.0,
@@ -994,7 +1023,7 @@ fn a_circle_whose_corners_take_all_of_it_leaves_the_segment_unmarked() {
     assert!(!only_segment_interiors(|recorder| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 24.0, 24.0),
-            &solid(),
+            solid().in_scope(SCOPE),
             CornerRadii::uniform(12.0),
             None,
             BlendMode::SrcOver,
@@ -1009,7 +1038,7 @@ fn a_chip_marks_the_segment_by_the_band_between_its_corners() {
     assert!(only_segment_interiors(|recorder| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 60.0, 24.0),
-            &solid(),
+            solid().in_scope(SCOPE),
             CornerRadii::uniform(8.0),
             None,
             BlendMode::SrcOver,
@@ -1063,18 +1092,12 @@ fn one_large_interior_marks_the_segment_the_small_shapes_share() {
     assert!(only_segment_interiors(|recorder| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 40.0, 40.0),
-            &solid(),
+            solid().in_scope(SCOPE),
             CornerRadii::uniform(20.0),
             None,
             BlendMode::SrcOver,
         );
-        recorder.push_round_rect(
-            rect(0.0, 0.0, 300.0, 200.0),
-            &solid(),
-            CornerRadii::uniform(16.0),
-            None,
-            BlendMode::SrcOver,
-        );
+        large_card(recorder);
     }));
 }
 
@@ -1109,7 +1132,7 @@ fn only_segment_flags(brush: &Brush) -> (bool, bool, bool) {
     let mut recorder = ShapeRecorder::default();
     recorder.push_round_rect(
         rect(0.0, 0.0, 200.0, 120.0),
-        brush,
+        brush.in_scope(SCOPE),
         CornerRadii::uniform(12.0),
         None,
         BlendMode::SrcOver,
@@ -1144,7 +1167,7 @@ fn a_segment_keeps_every_interior_flag_its_records_would_set() {
     let card = |recorder: &mut ShapeRecorder, brush: &Brush| {
         recorder.push_round_rect(
             rect(0.0, 0.0, 200.0, 120.0),
-            brush,
+            brush.in_scope(SCOPE),
             CornerRadii::uniform(12.0),
             None,
             BlendMode::SrcOver,
@@ -1188,7 +1211,7 @@ fn a_drawn_line_records_as_a_line_and_its_slanted_square_ends_widen_the_bounds()
     );
 
     let mut recorder = ShapeRecorder::default();
-    let coverage = recorder.push_line(&line, &solid(), stroke, BlendMode::SrcOver);
+    let coverage = recorder.push_line(&line, solid().in_scope(SCOPE), stroke, BlendMode::SrcOver);
     assert_eq!(coverage, line.bounds());
     assert!(
         coverage.x < line.end_bounds().x - stroke.width * 0.5,

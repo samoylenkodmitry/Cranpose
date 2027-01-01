@@ -16,7 +16,9 @@ use std::{
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 use objc2_core_video::{
     CVImageBufferGetCleanRect, CVPixelBuffer, CVPixelBufferGetHeight,
-    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, kCVImageBufferColorPrimaries_EBU_3213,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, kCVImageBufferChromaLocation_Center,
+    kCVImageBufferChromaLocation_Left, kCVImageBufferChromaLocation_TopLeft,
+    kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferColorPrimaries_EBU_3213,
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020,
     kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferColorPrimariesKey,
     kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_2020,
@@ -30,11 +32,15 @@ use objc2_core_video::{
     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
 };
 
 use super::{
-    ColorPrimaries, ColorRange, ColorTransfer, CropRect, FrameInfo, VideoColorInfo, VideoFrame,
-    VideoRotation, sps::StreamMetadata,
+    ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, CropRect, FrameInfo, VideoColorInfo,
+    VideoFrame, VideoRotation, sps::StreamMetadata,
 };
 
 /// Wraps a valid `CVPixelBufferRef` (retaining one reference count) into a zero-copy
@@ -53,7 +59,16 @@ pub unsafe fn video_frame_from_pixel_buffer_ptr(
     let size = image.size();
     let crop = image.crop();
     let color = image.color(StreamMetadata::default(), None);
-    Some(VideoFrame::new(info, size, crop, color, rotation, image))
+    let chroma_location = image.chroma_location(StreamMetadata::default());
+    Some(VideoFrame::new(
+        info,
+        size,
+        crop,
+        color,
+        chroma_location,
+        rotation,
+        image,
+    ))
 }
 
 // The pictures of a decoder that the decoder or the app holds. The count keeps the app from
@@ -144,10 +159,14 @@ impl Image {
         let format = CVPixelBufferGetPixelFormatType(&self.buffer);
         let range = if format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || format == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
         {
             ColorRange::Full
         } else if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange
         {
             ColorRange::Limited
         } else {
@@ -169,6 +188,12 @@ impl Image {
             range,
             transfer,
         }
+    }
+
+    pub(super) fn chroma_location(&self, stream: StreamMetadata) -> ChromaLocation {
+        attachment_chroma_location(&self.buffer)
+            .or(stream.chroma_location)
+            .unwrap_or_default()
     }
 }
 
@@ -249,6 +274,30 @@ fn match_cv_primaries(value: &CFString) -> Option<ColorPrimaries> {
                 .and_then(|n| n.parse::<u8>().ok())
                 .and_then(ColorPrimaries::from_h273)
         })
+}
+
+fn attachment_chroma_location(buffer: &CVPixelBuffer) -> Option<ChromaLocation> {
+    // SAFETY: CoreVideo exposes immutable constant CFString references.
+    let (key, left, center, top_left) = unsafe {
+        (
+            kCVImageBufferChromaLocationTopFieldKey,
+            kCVImageBufferChromaLocation_Left,
+            kCVImageBufferChromaLocation_Center,
+            kCVImageBufferChromaLocation_TopLeft,
+        )
+    };
+    let attachment = attachment_cf_string(buffer, key)?;
+    let value = attachment.downcast_ref::<CFString>()?;
+    if value == left {
+        return Some(ChromaLocation::Left);
+    }
+    if value == center {
+        return Some(ChromaLocation::Center);
+    }
+    if value == top_left {
+        return Some(ChromaLocation::TopLeft);
+    }
+    None
 }
 
 fn attachment_transfer(buffer: &CVPixelBuffer) -> Option<ColorTransfer> {

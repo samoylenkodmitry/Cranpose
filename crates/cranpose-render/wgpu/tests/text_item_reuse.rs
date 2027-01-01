@@ -542,6 +542,43 @@ fn toggling_alpha_reuses_one_paint_slot_and_matches_fresh_frame() {
     );
 }
 
+// Where a letter covers a whole pixel, the alpha of its layer mixes the ink and
+// the page, all of 8 bits a channel, to within a step.
+#[test]
+fn a_faded_text_shows_the_mix_of_its_ink_and_the_page() {
+    let state = |alpha: f32| ProbeState {
+        clip_width: 300.0,
+        clip_height: 180.0,
+        font_size: 96.0,
+        alpha,
+        ..ProbeState::base()
+    };
+    let alphas: Vec<f32> = (1..=40).map(|step| step as f32 / 40.0).collect();
+    let states: Vec<ProbeState> = alphas.iter().map(|&alpha| state(alpha)).collect();
+    let Some(frames) = render_sequence(&states, 1.0) else {
+        return;
+    };
+    let (ink, page) = (INK.srgb_8bit(), PAGE.srgb_8bit());
+    for (alpha, frame) in alphas.into_iter().zip(frames) {
+        let mix = |ink: f32, page: f32| (page + (ink - page) * alpha) * 255.0;
+        let wanted = [mix(ink.0, page.0), mix(ink.1, page.1), mix(ink.2, page.2)];
+        let brightest = frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .max_by_key(|pixel| pixel[0]);
+        let shown = brightest.expect("a frame has pixels");
+        assert!(
+            wanted
+                .iter()
+                .zip(shown)
+                .all(|(wanted, &shown)| (wanted - f32::from(shown)).abs() <= 1.0),
+            "at an alpha of {alpha} the ink shows as {shown:?} in place of {wanted:?}"
+        );
+    }
+}
+
 #[test]
 fn clipped_and_transformed_text_reuses_exact_draw_across_equal_frames() {
     let clipped = ProbeState {
@@ -641,5 +678,247 @@ fn text_back_on_screen_after_sixty_frames_reuses_its_prepared_draw() {
     assert!(
         stats.text_item_exact_hits + stats.text_item_shifted_hits >= 1,
         "a text back on screen after 60 frames must reuse its prepared draw: {stats:?}"
+    );
+}
+
+const ROWS: usize = 240;
+const ROW_HEIGHT: f32 = 8.0;
+const ROWS_ON_SCREEN: usize = 28;
+
+// A page of short rows, each other than the rest, moved up by `scrolled`. A clip
+// cuts each row at the left, and a layer fades each third one.
+#[composable]
+fn LongPage(scrolled: MutableState<f32>, turn: f32) {
+    let offset = scrolled.get();
+    Box(
+        Modifier::empty()
+            .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+            .background(PAGE)
+            .clip_to_bounds(),
+        BoxSpec::default(),
+        move || {
+            let page = Modifier::empty()
+                .absolute_offset(-6.0, -offset)
+                .size_points(FRAME_WIDTH as f32, ROWS as f32 * ROW_HEIGHT)
+                .graphics_layer(move || GraphicsLayer {
+                    rotation_z: turn,
+                    ..GraphicsLayer::default()
+                });
+            Box(page, BoxSpec::default(), move || {
+                for row in 0..ROWS {
+                    let place = Modifier::empty().absolute_offset(0.0, row as f32 * ROW_HEIGHT);
+                    let faded = place.clone().graphics_layer(|| GraphicsLayer {
+                        alpha: 0.5,
+                        compositing_strategy: CompositingStrategy::ModulateAlpha,
+                        ..GraphicsLayer::default()
+                    });
+                    Text(
+                        format!(
+                            "{row:04} pack my box with five dozen liquor jugs {}",
+                            row * 7919
+                        ),
+                        if row % 3 == 0 { faded } else { place },
+                        TextStyle::from_span_style(SpanStyle {
+                            color: Some(INK),
+                            font_size: TextUnit::Sp(6.0),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            });
+        },
+    );
+}
+
+fn long_page_frames(offsets: &[f32], turn: f32) -> Vec<(CapturedFrame, RenderStatsSnapshot)> {
+    let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
+        eprintln!("skipping the long page because headless WGPU init failed");
+        return Vec::new();
+    };
+    let initial = offsets[0];
+    let holder: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let holder_for_app = Rc::clone(&holder);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let scrolled = cranpose_core::rememberMutableStateOf(|| initial);
+            *holder_for_app.borrow_mut() = Some(scrolled);
+            LongPage(scrolled, turn);
+        },
+    );
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    let draw = |&offset: &f32| {
+        if let Some(scrolled) = *holder.borrow() {
+            scrolled.set(offset);
+        }
+        shell.update();
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("a frame of the long page");
+        let stats = shell.renderer().last_frame_stats();
+        (frame, stats.expect("the stats of the frame"))
+    };
+    offsets.iter().map(draw).collect()
+}
+
+// Scrolls through some eight screens of texts, more than the renderer keeps, and
+// back by two. Each place is drawn twice: as the page arrives, and at rest.
+#[test]
+fn a_scrolled_page_builds_only_the_texts_that_come_on_screen() {
+    const ROWS_A_STEP: usize = 4;
+    let step = ROWS_A_STEP as f32 * ROW_HEIGHT;
+    let down = (0..52).map(|at| at as f32 * step + 3.0);
+    let back = (38..51).rev().map(|at| at as f32 * step + 3.0);
+    let offsets: Vec<f32> = down.chain(back).flat_map(|at| [at, at]).collect();
+    for turn in [0.0, 3.0] {
+        let frames = long_page_frames(&offsets, turn);
+        for (step, pair) in frames.as_chunks::<2>().0.iter().enumerate() {
+            let [(arrived, building), (at_rest, still)] = pair;
+            assert_eq!(
+                arrived.pixels, at_rest.pixels,
+                "step {step} at a turn of {turn}: the page at rest shows what it arrived with"
+            );
+            let most = if step == 0 {
+                ROWS_ON_SCREEN + 2
+            } else {
+                ROWS_A_STEP + 1
+            };
+            assert!(
+                building.text_glyph_runs_collected as usize <= most
+                    && still.text_glyph_runs_collected == 0,
+                "step {step} at a turn of {turn}: a text on screen before was built again: \
+                 {building:?}, then {still:?}"
+            );
+        }
+        if let (Some(last), Some((shown, _))) = (offsets.last(), frames.last()) {
+            let fresh = long_page_frames(&[*last], turn);
+            // The place of a turned text that moved can differ from a new one's
+            // in the last bit of a float, which tips a pixel by a step.
+            let steps = u8::from(turn != 0.0);
+            let tipped = (shown.pixels.iter().zip(&fresh[0].0.pixels))
+                .filter(|(shown, fresh)| shown != fresh)
+                .map(|(shown, fresh)| shown.abs_diff(*fresh));
+            assert!(
+                tipped.clone().count() <= 12 * usize::from(steps)
+                    && tipped.clone().all(|by| by <= steps),
+                "a page scrolled at a turn of {turn} shows what a new one does: {} differ",
+                tipped.count()
+            );
+        }
+    }
+}
+
+#[composable]
+fn ReachCutScrollProbe(offset_y: MutableState<f32>) {
+    let y = offset_y.get();
+    Box(
+        Modifier::empty()
+            .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+            .background(PAGE),
+        BoxSpec::default(),
+        move || {
+            Box(
+                Modifier::empty()
+                    .absolute_offset(10.0, 20.0)
+                    .size_points(200.0, 80.0)
+                    .clip_to_bounds(),
+                BoxSpec::default(),
+                move || {
+                    for (index, label) in ["762", "004", "613", "854"].into_iter().enumerate() {
+                        Text(
+                            label.to_string(),
+                            Modifier::empty()
+                                .absolute_offset(index as f32 * 16.0, y)
+                                .size_points(4.0, 3.0),
+                            TextStyle::from_span_style(SpanStyle {
+                                color: Some(INK),
+                                font_size: TextUnit::Sp(2.6),
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+fn reach_cut_scroll_frames(offsets: &[f32]) -> Option<Vec<(CapturedFrame, RenderStatsSnapshot)>> {
+    let (_lock, renderer) = match support::headless_renderer_parts() {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("skipping reach-cut scroll test because headless WGPU init failed: {err}");
+            return None;
+        }
+    };
+    let initial = offsets[0];
+    let holder: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let holder_for_app = Rc::clone(&holder);
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let state = cranpose_core::rememberMutableStateOf(|| initial);
+            *holder_for_app.borrow_mut() = Some(state);
+            ReachCutScrollProbe(state);
+        },
+        (FRAME_WIDTH, FRAME_HEIGHT),
+        (FRAME_WIDTH as f32, FRAME_HEIGHT as f32),
+        1.0,
+    );
+    let mut out = Vec::with_capacity(offsets.len());
+    for &y in offsets {
+        if let Some(state) = *holder.borrow() {
+            state.set(y);
+        }
+        shell.update();
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("reach-cut frame capture should succeed");
+        let stats = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("reach-cut frame stats should exist");
+        out.push((frame, stats));
+    }
+    Some(out)
+}
+
+#[test]
+fn reach_cut_text_scrolls_and_clips_matching_fresh_frames() {
+    // 1) Start inside the clip (reach-only cut cached), 2) move inside clip
+    // (shifted reach-cut fast path), 3) hold still (exact reach-cut hit),
+    // 4) move to the bottom clip edge (clip cuts tighter than reach),
+    // 5) move back inside clip (re-caches reach-only cut), 6) move again.
+    let offsets = [16.0, 32.0, 32.0, 79.0, 24.0, 44.0];
+    let Some(frames) = reach_cut_scroll_frames(&offsets) else {
+        return;
+    };
+    for (step, (&y, (frame, stats))) in offsets.iter().zip(&frames).enumerate() {
+        let fresh = reach_cut_scroll_frames(&[y]).expect("headless WGPU init failed mid-suite");
+        assert_eq!(
+            frame.pixels, fresh[0].0.pixels,
+            "step {step} at y={y} must match a fresh render pixel-for-pixel"
+        );
+        if step > 0 {
+            assert_eq!(
+                stats.text_glyph_runs_collected, 0,
+                "step {step} at y={y} must reuse cached text runs instead of re-collecting"
+            );
+        }
+    }
+    assert!(
+        frames[1].1.text_item_shifted_hits >= 4,
+        "moving inside the clip must hit shifted cache: {:?}",
+        frames[1].1
+    );
+    assert!(
+        frames[2].1.text_item_exact_hits >= 4,
+        "holding still after a shifted reach-cut must hit exact cache: {:?}",
+        frames[2].1
     );
 }

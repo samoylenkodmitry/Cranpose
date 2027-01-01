@@ -898,7 +898,7 @@ fn reset_with_live_applier_and_reentrant_scope_drop_does_not_reenter_borrow() {
 fn subcompose_measure_slot_uses_handle_api_end_to_end() {
     fn compose_noop(_c: &Composer) {}
 
-    type MeasureSlotResult = Result<((), Vec<cranpose_core::RecomposeScope>), NodeError>;
+    type MeasureSlotResult = Result<((), cranpose_core::ComposedScopes), NodeError>;
     type MeasureSlotFn = fn(
         &ApplierHandle<MemoryApplier>,
         &cranpose_core::RuntimeHandle,

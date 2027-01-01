@@ -24,12 +24,12 @@ use crate::{
 pub(crate) struct LayoutParts {
     cache: NodeCache,
     layout_state: LayoutCells,
-    runtime_state: RefCell<LayoutRuntimeState>,
     // The record the node's parent keeps of it.
     record: LayoutChildMeasureState,
+    runtime_state: RefCell<LayoutRuntimeState>,
 }
 
-// Past 344 B, the block an `Rc` of the parts takes moves to the C library
+// Past 136 B, the block an `Rc` of the parts takes moves to the C library
 // allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
     size_of::<LayoutParts>() <= 136,
@@ -41,8 +41,8 @@ impl LayoutParts {
         Self {
             cache: NodeCache::default(),
             layout_state: LayoutCells::default(),
-            runtime_state: RefCell::new(runtime_state),
             record: LayoutChildMeasureState::default(),
+            runtime_state: RefCell::new(runtime_state),
         }
     }
 
@@ -56,11 +56,22 @@ impl LayoutParts {
     // pool: its parent's record of it, its children and its measure policy.
     // A record that matched the node's revision matches it no more. The
     // block keeps its room for the node that takes it.
-    pub(crate) fn release_for_recycle(&self) {
+    pub(crate) fn release_for_recycle(&self, parent_id: Option<NodeId>) {
         self.cache.advance_revision();
         self.cache.mark_all_sync_dirty();
+        self.cache.clear_cold();
         self.record.start_over();
-        self.runtime_state.borrow_mut().release_for_recycle();
+        self.runtime_state
+            .borrow_mut()
+            .release_for_recycle(parent_id);
+    }
+
+    // Releases bound child records when the owning `LayoutNode` drops without
+    // going through `release_for_recycle`.
+    pub(crate) fn release_children_for(&self, parent_id: NodeId) {
+        if let Ok(mut runtime_state) = self.runtime_state.try_borrow_mut() {
+            runtime_state.release_children(Some(parent_id));
+        }
     }
 
     // Makes `parts`, which `release_for_recycle` let go of, the parts of a
@@ -108,12 +119,14 @@ impl LayoutParts {
     pub(crate) fn mark_modifier_and_parent_data_dirty(&self) {
         self.cache.mark_modifier_dirty();
         self.record.mark_parent_data_dirty();
+        self.layout_state.clear_ordinal_one_fills_node();
     }
 
     #[inline]
     pub(crate) fn mark_all_sync_dirty(&self) {
         self.cache.mark_all_sync_dirty();
         self.record.mark_parent_data_dirty();
+        self.layout_state.clear_ordinal_one_fills_node();
     }
 
     #[inline]
@@ -163,6 +176,16 @@ impl LayoutParts {
         self.cache.held_size_and_hold(self.layout_state.size())
     }
 
+    #[inline]
+    pub(crate) fn held_max_ranges(
+        &self,
+    ) -> Option<(
+        cranpose_ui_layout::BoundRange,
+        cranpose_ui_layout::BoundRange,
+    )> {
+        self.cache.held_max_ranges(self.layout_state.size())
+    }
+
     pub(crate) fn forget_held_constraints(&self) -> bool {
         self.cache.forget_held_constraints()
     }
@@ -203,10 +226,25 @@ impl LayoutParts {
         &self.runtime_state
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn runtime_state_mut(&mut self) -> &mut LayoutRuntimeState {
+        self.runtime_state.get_mut()
+    }
+
     // Where the last measure placed the coordinator `ordinal` of a node of
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
+    #[inline]
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
+        if ordinal == 1 && self.layout_state.ordinal_one_fills_size(node_size) {
+            return Some(Rect::from_size(node_size));
+        }
+        self.placed_coordinator_rect_slow(ordinal, node_size)
+    }
+
+    #[inline(never)]
+    fn placed_coordinator_rect_slow(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
         self.runtime_state
             .borrow()
             .placed_coordinator_rect(ordinal, node_size, || self.layout_state.content_offset())

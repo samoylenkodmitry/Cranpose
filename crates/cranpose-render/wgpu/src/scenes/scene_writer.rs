@@ -10,7 +10,7 @@ use super::{
 #[cfg(test)]
 use crate::scene::{RunDraw, TextDraw};
 use crate::{
-    collect::{ChildExtras, ChildLayer, ExtrasIndex, ShownRecord},
+    collect::{ChildExtras, ChildLayer, ExtrasIndex, ShownSink},
     retained_pass::RetainedSpan,
     scene::{BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, ShadowDraw},
 };
@@ -18,11 +18,11 @@ use crate::{
 // The open layer of a walk. Its lists are its parts of its bank's lists.
 // The bank pushes the layer's draws.
 #[must_use = "a layer ends with `close`"]
-pub(crate) struct SceneWriter<'a> {
+pub(crate) struct SceneWriter<'a, 'b> {
     bank: &'a mut SceneBank,
     // The frame's layers, which the layer joins as it closes.
     layers: &'a mut Vec<LayerNode>,
-    shown: &'a mut Vec<ShownRecord>,
+    shown: Option<&'a mut ShownSink<'b>>,
     // Where the layer's parts of its bank's lists start.
     start: ListMarks,
     depth: u32,
@@ -31,11 +31,17 @@ pub(crate) struct SceneWriter<'a> {
     has_backdrop: bool,
 }
 
-impl<'a> SceneWriter<'a> {
+const _: () = assert!(
+    size_of::<SceneWriter<'_, '_>>() <= 128,
+    "SceneWriter stays at most 128 B"
+);
+
+impl<'a, 'b> SceneWriter<'a, 'b> {
     // Opens a layer at `depth`, whose draws go to `bank`, for `layers`.
     pub(super) fn open(
         bank: &'a mut SceneBank,
-        (layers, shown): (&'a mut Vec<LayerNode>, &'a mut Vec<ShownRecord>),
+        layers: &'a mut Vec<LayerNode>,
+        shown: Option<&'a mut ShownSink<'b>>,
         depth: u32,
     ) -> Self {
         Self {
@@ -56,11 +62,12 @@ impl<'a> SceneWriter<'a> {
 
     // Opens a layer beneath this one; this one takes draws again once
     // that one is closed.
-    pub(crate) fn open_child(&mut self) -> SceneWriter<'_> {
+    pub(crate) fn open_child(&mut self) -> SceneWriter<'_, 'b> {
         let deeper = self.bank.deeper.get_or_insert_with(Box::default);
         SceneWriter::open(
             deeper,
-            (&mut *self.layers, &mut *self.shown),
+            &mut *self.layers,
+            self.shown.as_deref_mut(),
             self.depth + 1,
         )
     }
@@ -91,20 +98,19 @@ impl<'a> SceneWriter<'a> {
         SceneView::at(&*self.layers, layer, (&*self.bank, self.depth))
     }
 
-    // The list a window's walk records how it draws each record into.
-    pub(crate) fn shown(&mut self) -> &mut Vec<ShownRecord> {
-        self.shown
+    // Where a window's walk records how it draws each record.
+    pub(crate) fn shown(&mut self) -> Option<&mut ShownSink<'b>> {
+        self.shown.as_deref_mut()
     }
 
-    // The list a window's walk records how it draws each record into, and
-    // the rounded-rect shadows the layer pushed since `mark`, none without
-    // one.
+    // Where a window's walk records how it draws each record, and the
+    // rounded-rect shadows the layer pushed since `mark`, none without one.
     pub(crate) fn shown_with_shadows(
         &mut self,
         mark: Option<ShadowMark>,
-    ) -> (&mut Vec<ShownRecord>, &[RRectShadowDraw]) {
+    ) -> (Option<&mut ShownSink<'b>>, &[RRectShadowDraw]) {
         let shadows = mark.map_or(&[][..], |mark| &self.bank.rrect_shadows[mark.0..]);
-        (self.shown, shadows)
+        (self.shown.as_deref_mut(), shadows)
     }
 
     pub(crate) fn push_backdrop_layer(&mut self, mut layer: BackdropLayer) {

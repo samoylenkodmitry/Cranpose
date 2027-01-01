@@ -582,19 +582,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .and_then(|at| at.as_ref().map(|at| &at.target.view.inner))
         {
             // default framebuffer (provided externally, or a web canvas a
-            // surface draws into, whose own depth and stencil the pass uses)
+            // surface draws into)
             Some(&super::TextureInner::DefaultRenderbuffer) => {
+                #[cfg(webgl)]
+                assert!(
+                    desc.depth_stencil_attachment.is_none(),
+                    "a WebGL canvas has no depth or stencil: draw into a texture"
+                );
                 self.cmd_buffer
                     .commands
                     .push(C::ResetFramebuffer { is_default: true });
-                if let Some(ref dsat) = desc.depth_stencil_attachment {
-                    if dsat.depth_ops.contains(crate::AttachmentOps::STORE_DISCARD) {
-                        self.state.invalidate_attachments.push(glow::DEPTH);
-                    }
-                    if dsat.stencil_ops.contains(crate::AttachmentOps::STORE_DISCARD) {
-                        self.state.invalidate_attachments.push(glow::STENCIL);
-                    }
-                }
             }
             _ => {
                 // set the framebuffer

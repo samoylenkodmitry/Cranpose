@@ -55,7 +55,8 @@ pub(crate) fn with_layout(
     mut node: cranpose_render_common::graph::TextPrimitiveNode,
 ) -> cranpose_render_common::graph::TextPrimitiveNode {
     let rect = node.rect();
-    node.layout = in_layout_context(|| {
+    let clip = node.clip();
+    let layout = in_layout_context(|| {
         cranpose_ui::text::prepare_text_layout(
             &std::sync::Arc::clone(&node.render_text).into(),
             &node.text_style,
@@ -68,7 +69,7 @@ pub(crate) fn with_layout(
         .layout
         .clone()
     });
-    node.set_rect(rect);
+    node.set_layout_rect_and_clip(layout, rect, clip);
     node
 }
 

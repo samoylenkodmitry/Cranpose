@@ -5,10 +5,12 @@ use cranpose_ui_graphics::SliceSide;
 
 use super::{
     ArenaPlacement, DrawSpace, GpuRenderer, PassDepth, RunStage, RunTier, SegmentClip,
-    ShapePipelineKey, StoreRunBatch, ViewportUniformParams, iter_interior_run_draws,
+    ShapePipelineKey, ShapeTurns, ShapeVariants, StoreRunBatch, ViewportUniformParams,
+    iter_interior_run_draws,
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
+    geometry::SegmentTransform,
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     pending_pipelines::PendingPipeline,
     run_store::{Appended, ArcTrig, ArenaBinding, PathLayout, PlacementData, RunDrawCall},
@@ -118,43 +120,36 @@ impl GpuRenderer {
         self.run_store.arena_accepts_solid(chunk)
     }
 
+    #[inline]
     pub(crate) fn append_arena_solid(
         &mut self,
         chunk: usize,
         solid: &SolidFillDraw,
-        (at, depth_skip): (ArenaPlacement, u32),
-        clip: SegmentClip,
-        (pipelines, mut depth_keys, oldest): (
+        space: (f32, &SegmentTransform, [f32; 2], u32),
+        (variants, turns, depth, clip): (ShapeVariants, ShapeTurns, PassDepth, SegmentClip),
+        (pipelines, depth_keys, oldest): (
             &mut PipelineDemand,
             Option<&mut PipelineDemand>,
             &mut dyn FnMut() -> usize,
         ),
     ) -> Appended {
-        let placement = &solid.placement;
         let ablation = self.ablation.shape;
-        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
-        let turn = viewport.transform;
+        if let Some(keys) = depth_keys {
+            keys.add(DemandedPaint {
+                key: ShapePipelineKey::of_solid_fill_in(
+                    ablation,
+                    variants,
+                    turns,
+                    (PassDepth::On, clip),
+                ),
+                occluders: solid.occludes(),
+            });
+        }
         self.run_store.append_arena_solid(
             chunk,
             solid,
-            (at.space.scale, turn, at.shift, depth_skip),
-            &mut |segment| {
-                let key = |depth| {
-                    ShapePipelineKey::of_run(
-                        segment,
-                        placement,
-                        RunTier::Arena,
-                        ablation,
-                        turns,
-                        (depth, clip),
-                        snap,
-                    )
-                };
-                if let Some(keys) = depth_keys.as_deref_mut() {
-                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
-                }
-                key(depth)
-            },
+            space,
+            ShapePipelineKey::of_solid_fill_in(ablation, variants, turns, (depth, clip)),
             (pipelines, oldest),
         )
     }

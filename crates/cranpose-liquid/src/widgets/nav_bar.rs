@@ -9,7 +9,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::GraphicsLayer;
 use cranpose_ui_layout::{Alignment, VerticalAlignment};
 
-use super::scroll_edge_effect::{LiquidScrollEdge, bar_frost};
+use super::scroll_edge_effect::{LiquidScrollEdge, LiquidScrollEdgeEffectStyle};
 use crate::theme::{liquid_colors, liquid_typography};
 
 /// Configuration for [`LiquidNavBar`].
@@ -24,6 +24,8 @@ pub struct LiquidNavBarSpec {
     /// and its buttons inside and frosts the content up to the window's top.
     /// Zero for a bar that stands below the status bar.
     pub window_insets: EdgeInsets,
+    /// How the content that scrolled under the bar shows there.
+    pub edge_style: LiquidScrollEdgeEffectStyle,
 }
 
 impl LiquidNavBarSpec {
@@ -34,6 +36,7 @@ impl LiquidNavBarSpec {
             title: title.into(),
             collapse_range: 52.0,
             window_insets: EdgeInsets::default(),
+            edge_style: LiquidScrollEdgeEffectStyle::default(),
         }
     }
 
@@ -44,10 +47,21 @@ impl LiquidNavBarSpec {
         self.window_insets = insets;
         self
     }
+
+    /// Returns the spec of a bar over content that shows as `style` says.
+    /// [`LiquidScrollEdgeEffectStyle::Bar`] is the frost of `UINavigationBar`
+    /// with a hairline under it.
+    pub fn with_edge_style(mut self, style: LiquidScrollEdgeEffectStyle) -> Self {
+        self.edge_style = style;
+        self
+    }
 }
 
 const BAR_HEIGHT: f32 = 52.0;
 const LARGE_TITLE_HEIGHT: f32 = 52.0;
+// How far below the bar the fade ends, so the content at the bar's bottom
+// edge is already part faded.
+const FADE_BELOW_BAR: f32 = 16.0;
 
 /// A large-title navigation bar driven by the content's [`ScrollState`]
 /// (offset 0 = top). `leading`/`trailing` compose the bar buttons.
@@ -58,10 +72,10 @@ const LARGE_TITLE_HEIGHT: f32 = 52.0;
 /// large title composes UNDER the band, so mid-collapse it slides beneath
 /// the blur instead of floating readable next to the inline title.
 ///
-/// The band is the frost that iOS draws under a navigation bar,
-/// [`LiquidScrollEdgeEffectStyle::Bar`](super::LiquidScrollEdgeEffectStyle::Bar):
-/// it covers the content from the window's top edge to a hairline at the
-/// bar's bottom edge and fades in with the collapse.
+/// The band is the [`LiquidScrollEdgeEffect`](super::LiquidScrollEdgeEffect)
+/// of [`LiquidNavBarSpec::edge_style`]. It covers the content from the
+/// window's top edge to the bar's bottom edge and grows with the collapse. A
+/// [`LiquidScrollEdgeEffectStyle::Fade`] ends a little below the bar.
 ///
 /// Place the bar *after* the scrolling content inside a `Box` so its blur
 /// reads the content sliding underneath.
@@ -87,6 +101,7 @@ pub fn LiquidNavBar(
     let progress = (scroll_offset / spec.collapse_range.max(1.0)).clamp(0.0, 1.0);
     let title = spec.title;
     let insets = spec.window_insets;
+    let edge_style = spec.edge_style;
 
     Box(modifier, BoxSpec::default(), move || {
         LargeTitle(
@@ -97,11 +112,15 @@ pub fn LiquidNavBar(
         );
 
         if progress > 0.0 {
+            let below = match edge_style {
+                LiquidScrollEdgeEffectStyle::Fade => FADE_BELOW_BAR,
+                _ => 0.0,
+            };
             let band = Modifier::empty()
                 .fill_max_width()
-                .height(insets.top + BAR_HEIGHT);
+                .required_height(insets.top + BAR_HEIGHT + below);
             Box(
-                bar_frost(band, LiquidScrollEdge::Top, &colors, progress),
+                edge_style.cover(band, LiquidScrollEdge::Top, &colors, progress),
                 BoxSpec::default(),
                 || {},
             );

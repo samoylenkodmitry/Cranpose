@@ -944,9 +944,9 @@ impl RenderBundleEncoder {
     }
 }
 
-fn set_bind_group(
-    state: &mut State,
-    dynamic_offsets: &[u32],
+fn set_bind_group<'offsets>(
+    state: &mut State<'offsets>,
+    dynamic_offsets: &'offsets [u32],
     index: u32,
     num_dynamic_offsets: usize,
     bind_group: Option<Arc<BindGroup>>,
@@ -973,7 +973,7 @@ fn set_bind_group(
         bind_group.validate_dynamic_bindings(index, offsets)?;
 
         unsafe { state.trackers.merge_bind_group(&bind_group.used)? };
-        let bind_group = state.trackers.bind_groups.insert_single(bind_group);
+        let bind_group = state.trackers.bind_groups.insert_unless_last(bind_group);
 
         state
             .binder
@@ -1805,7 +1805,7 @@ impl IndexState {
 ///
 /// [`SetBindGroup`]: RenderCommand::SetBindGroup
 /// [`SetIndexBuffer`]: RenderCommand::SetIndexBuffer
-struct State {
+struct State<'offsets> {
     /// Resources used by this bundle. This will become [`RenderBundleState::used`].
     trackers: RenderBundleScope,
 
@@ -1833,11 +1833,11 @@ struct State {
     buffer_memory_init_actions: Vec<BufferInitTrackerAction>,
     texture_memory_init_actions: Vec<TextureInitTrackerAction>,
     next_dynamic_offset: usize,
-    binder: Binder,
+    binder: Binder<'offsets>,
     immediate_state: ImmediateState,
 }
 
-impl State {
+impl State<'_> {
     /// Set the bundle's current index buffer and its associated parameters.
     fn set_index_buffer(
         &mut self,

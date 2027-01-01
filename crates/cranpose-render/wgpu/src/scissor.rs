@@ -73,8 +73,33 @@ pub(crate) fn target_rect_between(
     ))
 }
 
+// How far, in pixels, the rounding of a vertex stage and the grid of a
+// rasterizer may move the edge of a quad.
+const EDGE_SLACK: f32 = 0.125;
+
+// The pixels of a target that a quad between `edges` (left, top, right, bottom)
+// can colour: the ones whose centres it holds. `None` for none.
+pub(crate) fn quad_pixels(
+    [left, top, right, bottom]: [f32; 4],
+    size: (u32, u32),
+) -> Option<TargetRect> {
+    let first = |edge: f32| whole::ceil(edge - 0.5 - EDGE_SLACK);
+    let end = |edge: f32| whole::ceil(edge - 0.5 + EDGE_SLACK);
+    target_rect_between([first(left), first(top), end(right), end(bottom)], size)
+}
+
+// The least rect that holds both.
+pub(crate) fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
+    let left = a.0.min(b.0);
+    let top = a.1.min(b.1);
+    let right = (a.0 + a.2).max(b.0 + b.2);
+    let bottom = (a.1 + a.3).max(b.1 + b.3);
+    (left, top, right - left, bottom - top)
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(crate) fn target_rects_overlap(a: TargetRect, b: TargetRect) -> bool {
-    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    (a.0 < b.0 + b.2) & (b.0 < a.0 + a.2) & (a.1 < b.1 + b.3) & (b.1 < a.1 + a.3)
 }
 
 pub(crate) fn scaled_scissor(

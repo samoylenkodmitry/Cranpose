@@ -1,5 +1,5 @@
-use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
-use core::{convert::Infallible, fmt, num::NonZeroU32, ops::Range, str};
+use alloc::{borrow::Cow, boxed::Box, sync::Arc};
+use core::{convert::Infallible, fmt, mem, num::NonZeroU32, ops::Range, str};
 use smallvec::SmallVec;
 
 use arrayvec::ArrayVec;
@@ -18,7 +18,9 @@ use crate::{
         draw::validate_mesh_draw_multiview,
         memory_init::{fixup_discarded_surfaces, SurfacesInDiscardState, TextureSurfaceDiscard},
         pass::{self, flush_bindings_helper, ImmediateState},
-        pass_base, pass_try,
+        pass_base,
+        pass_lists::PassList,
+        pass_try,
         query::{
             end_occlusion_query, end_pipeline_statistics_query, record_pass_timestamp_writes,
             validate_and_begin_occlusion_query, validate_and_begin_pipeline_statistics_query,
@@ -273,8 +275,7 @@ pub struct ResolvedRenderPassDescriptor<'a> {
 struct ArcRenderPassDescriptor<'a> {
     pub label: &'a Label<'a>,
     /// The color attachments of the render pass.
-    pub color_attachments:
-        ArrayVec<Option<RenderPassColorAttachment>, { hal::MAX_COLOR_ATTACHMENTS }>,
+    pub color_attachments: ColorAttachments,
     /// The depth and stencil attachment of the render pass, if any.
     pub depth_stencil_attachment:
         Option<ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
@@ -308,7 +309,7 @@ pub struct RenderPass {
 
     device: Arc<Device>,
 
-    color_attachments: ArrayVec<Option<RenderPassColorAttachment>, { hal::MAX_COLOR_ATTACHMENTS }>,
+    color_attachments: ColorAttachments,
     depth_stencil_attachment: Option<ResolvedRenderPassDepthStencilAttachment<Arc<TextureView>>>,
     timestamp_writes: Option<PassTimestampWrites>,
     occlusion_query_set: Option<Arc<QuerySet>>,
@@ -340,9 +341,17 @@ impl RenderPass {
 
         let device = parent.device().clone();
         let anv_clear_ticket = device.raw().claim_anv_pass_clear_ticket();
+        let PassList {
+            commands,
+            dynamic_offsets,
+        } = device.pass_lists.take();
 
         Self {
-            base: BasePass::new(label),
+            base: BasePass {
+                commands,
+                dynamic_offsets,
+                ..BasePass::new(label)
+            },
             device,
             parent: Some(parent),
             color_attachments,
@@ -362,7 +371,7 @@ impl RenderPass {
             base: BasePass::new_invalid(label, err),
             device: parent.device().clone(),
             parent: Some(parent),
-            color_attachments: ArrayVec::new(),
+            color_attachments: ColorAttachments::new(),
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -665,7 +674,7 @@ impl VertexState {
     }
 }
 
-struct State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
+struct State<'scope, 'snatch_guard, 'cmd_enc, 'offsets, 'info> {
     pipeline_flags: PipelineFlags,
     blend_constant: OptionalState,
     stencil_reference: u32,
@@ -675,13 +684,13 @@ struct State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
 
     info: &'info RenderPassInfo,
 
-    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc>,
+    pass: pass::PassState<'scope, 'snatch_guard, 'cmd_enc, 'offsets>,
 
     active_occlusion_query: Option<(Arc<QuerySet>, u32)>,
     active_pipeline_statistics_query: Option<(Arc<QuerySet>, u32)>,
 }
 
-impl<'scope, 'snatch_guard, 'cmd_enc, 'info> State<'scope, 'snatch_guard, 'cmd_enc, 'info> {
+impl State<'_, '_, '_, '_, '_> {
     fn is_ready(&self, family: DrawCommandFamily) -> Result<(), DrawError> {
         if let Some(pipeline) = self.pipeline.as_ref() {
             self.pass
@@ -1174,6 +1183,10 @@ impl TextureView {
 const MAX_TOTAL_ATTACHMENTS: usize = hal::MAX_COLOR_ATTACHMENTS + hal::MAX_COLOR_ATTACHMENTS + 1;
 type AttachmentDataVec<T> = ArrayVec<T, MAX_TOTAL_ATTACHMENTS>;
 
+/// The mip level and layer of each texture that a pass draws into: one or two
+/// for most passes (Cranpose fork).
+type SubresourceSet = SmallVec<[(crate::track::TrackerIndex, u32, u32); 4]>;
+
 #[derive(Default)]
 struct RenderPassInfo {
     context: RenderPassContext,
@@ -1261,7 +1274,7 @@ impl RenderPassInfo {
             // Discards are usually deferred as long as possible (i.e. until the
             // next use of the subresource). But discarded depth slices of 3D
             // textures will be reinitialized at the end of the command buffer
-            // (by [`BakedCommands::initialize_discarded_depth_slices`]),
+            // (by [`CommandBufferMutable::initialize_discarded_depth_slices`]),
             // because the primary init tracker does not track individual slices.
             texture_memory_actions.discard(TextureSurfaceDiscard {
                 texture: view.parent.clone(),
@@ -1529,7 +1542,7 @@ impl RenderPassInfo {
             });
         }
 
-        let mut attachment_set = crate::FastHashSet::default();
+        let mut attachment_set = SubresourceSet::new();
 
         let mut color_attachments_hal =
             ArrayVec::<Option<hal::ColorAttachment<_>>, { hal::MAX_COLOR_ATTACHMENTS }>::new();
@@ -1600,17 +1613,16 @@ impl RenderPassInfo {
             .map_err(RenderPassErrorInner::ColorAttachment)?;
 
             fn check_attachment_overlap(
-                attachment_set: &mut crate::FastHashSet<(crate::track::TrackerIndex, u32, u32)>,
+                attachment_set: &mut SubresourceSet,
                 view: &TextureView,
                 depth_slice: Option<u32>,
             ) -> Result<(), ColorAttachmentError> {
                 let mut insert = |slice| {
                     let mip_level = view.desc.range.base_mip_level;
-                    if attachment_set.insert((
-                        view.parent.tracking_data.tracker_index(),
-                        mip_level,
-                        slice,
-                    )) {
+                    let subresource =
+                        (view.parent.tracking_data.tracker_index(), mip_level, slice);
+                    if !attachment_set.contains(&subresource) {
+                        attachment_set.push(subresource);
                         Ok(())
                     } else {
                         Err(ColorAttachmentError::SubresourceOverlap {
@@ -1828,7 +1840,6 @@ impl RenderPassInfo {
             device.raw().activate_anv_pass_clear_ticket(None);
         }
         begin_result?;
-        drop(color_attachments_hal); // Drop, so we can consume `color_attachments` for the tracker.
 
         // Can't borrow the tracker more than once, so have to add to the tracker after the `begin_render_pass` hal call.
         if let Some(tw) = timestamp_writes.take() {
@@ -1941,10 +1952,10 @@ fn check_transient_attachment_ops<V>(load_op: LoadOp<V>, store_op: StoreOp) -> b
 }
 
 impl CommandEncoder {
-    fn begin_render_pass_inner(
+    pub fn begin_render_pass(
         self: &Arc<Self>,
         desc: ResolvedRenderPassDescriptor<'_>,
-    ) -> (RenderPass, Option<CommandEncoderError>) {
+    ) -> RenderPass {
         use EncoderStateError as SErr;
 
         fn fill_arc_desc(
@@ -2208,17 +2219,16 @@ impl CommandEncoder {
                 let mut arc_desc = ArcRenderPassDescriptor {
                     label: &label,
                     timestamp_writes: None,
-                    color_attachments: ArrayVec::new(),
+                    color_attachments: ColorAttachments::new(),
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 };
                 match fill_arc_desc(desc, &mut arc_desc, &self.device) {
-                    Ok(()) => (RenderPass::new(self.clone(), arc_desc), None),
-                    Err(err) => (
-                        RenderPass::new_invalid(self.clone(), &label, err.map_pass_err(scope)),
-                        None,
-                    ),
+                    Ok(()) => RenderPass::new(self.clone(), arc_desc),
+                    Err(err) => {
+                        RenderPass::new_invalid(self.clone(), &label, err.map_pass_err(scope))
+                    }
                 }
             }
             Err(err @ SErr::Locked) => {
@@ -2227,23 +2237,18 @@ impl CommandEncoder {
                 // error.
                 cmd_buf_data.invalidate(err.clone());
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope)),
-                    None,
-                )
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(err @ (SErr::Ended | SErr::Submitted)) => {
                 // Attempting to open a new pass after the encode has ended
                 // generates an immediate validation error.
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(
-                        self.clone(),
-                        &desc.label,
-                        err.clone().map_pass_err(scope),
-                    ),
-                    Some(err.into()),
-                )
+                self.device.handle_error(
+                    CommandEncoderError::from(err.clone()),
+                    desc.label.as_deref(),
+                    "CommandEncoder::begin_render_pass",
+                );
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(err @ SErr::Invalid) => {
                 // Passes can be opened even on an invalid encoder. Such passes
@@ -2252,27 +2257,12 @@ impl CommandEncoder {
                 // commands that will ultimately be discarded, we open an
                 // invalid pass to save that work.
                 drop(cmd_buf_data);
-                (
-                    RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope)),
-                    None,
-                )
+                RenderPass::new_invalid(self.clone(), &desc.label, err.map_pass_err(scope))
             }
             Err(SErr::Unlocked) => {
                 unreachable!("lock_encoder cannot fail due to the encoder being unlocked")
             }
         }
-    }
-
-    pub fn begin_render_pass(
-        self: &Arc<Self>,
-        desc: ResolvedRenderPassDescriptor<'_>,
-    ) -> RenderPass {
-        let (pass, err) = self.begin_render_pass_inner(desc);
-        if let Some(err) = err {
-            self.device
-                .handle_error(err, pass.label(), "CommandEncoder::begin_render_pass");
-        }
-        pass
     }
 }
 
@@ -2308,7 +2298,7 @@ impl RenderPass {
         cmd_buf_data.push_with(|| -> Result<_, RenderPassError> {
             Ok(ArcCommand::RunRenderPass {
                 pass: base?,
-                color_attachments: SmallVec::from(self.color_attachments.as_slice()),
+                color_attachments: mem::take(&mut self.color_attachments),
                 depth_stencil_attachment: self.depth_stencil_attachment.take(),
                 timestamp_writes: self.timestamp_writes.take(),
                 occlusion_query_set: self.occlusion_query_set.take(),
@@ -2424,7 +2414,7 @@ pub(super) fn encode_render_pass(
         // we need to make sure to close the previous one.
         parent_state
             .raw_encoder
-            .close_if_open()
+            .put_aside()
             .map_pass_err(pass_scope)?;
         parent_state
             .raw_encoder
@@ -2500,7 +2490,6 @@ pub(super) fn encode_render_pass(
                 scope: device.new_usage_scope(),
                 binder: Binder::new(),
 
-                temp_offsets: Vec::new(),
                 dynamic_offset_count: 0,
 
                 string_offset: 0,
@@ -2512,6 +2501,7 @@ pub(super) fn encode_render_pass(
             active_pipeline_statistics_query: None,
         };
 
+        let command_count = base.commands.len();
         for command in base.commands.drain(..) {
             match command {
                 ArcRenderCommand::SetBindGroup {
@@ -2817,6 +2807,14 @@ pub(super) fn encode_render_pass(
         let pass_raw_encoder = state.pass.base.raw_encoder;
         let pass_snatch_guard = state.pass.base.snatch_guard;
 
+        device.pass_lists.give_back(
+            PassList {
+                commands: mem::take(&mut base.commands),
+                dynamic_offsets: mem::take(&mut base.dynamic_offsets),
+            },
+            command_count,
+        );
+
         info.finish(
             device,
             pass_raw_encoder,
@@ -2826,9 +2824,6 @@ pub(super) fn encode_render_pass(
         )
         .map_pass_err(pass_scope)?;
 
-        if !share_encoder {
-            parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
-        }
         (trackers, pending_discard_init_fixups, pending_query_resets)
     };
 
@@ -2843,7 +2838,7 @@ pub(super) fn encode_render_pass(
 
     {
         let transit = encoder
-            .open_pass(hal_label(
+            .open_before(hal_label(
                 Some("(wgpu internal) Pre Pass"),
                 device.instance_flags,
             ))
@@ -2891,7 +2886,7 @@ pub(super) fn encode_render_pass(
         unsafe { transit.encode_deferred_multi_draws() };
     }
 
-    encoder.close_and_swap().map_pass_err(pass_scope)?;
+    encoder.close_before().map_pass_err(pass_scope)?;
 
     Ok(())
 }
@@ -3672,6 +3667,7 @@ fn multi_draw_indirect_count(
     Ok(())
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 fn execute_bundle(
     state: &mut State,
     indirect_draw_validation_batcher: &mut crate::indirect_validation::DrawBatcher,
@@ -4684,6 +4680,9 @@ impl RenderPass {
     ) -> Result<(), PassStateError> {
         let scope = PassErrorScope::ExecuteBundle;
         let base = pass_base!(self, scope);
+
+        #[cfg(webgl)]
+        execute_bundle::link();
 
         for bundle in render_bundles {
             pass_try!(base, scope, bundle.check_is_valid());

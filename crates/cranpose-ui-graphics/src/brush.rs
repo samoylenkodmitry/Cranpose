@@ -18,11 +18,11 @@ pub enum Brush {
         /// Positions of `colors` along the line from `start` to `end`, from 0.0 to 1.0; `None`
         /// spaces the colors evenly.
         stops: Option<Arc<[f32]>>,
-        /// Where the first color is reached, in logical pixels relative to the top-left corner of
-        /// the painted area. An infinite coordinate means the far edge of that area.
+        /// Where the first color is reached, in the coordinates of the scope that draws. An
+        /// infinite coordinate means the scope's far edge.
         start: Point,
-        /// Where the last color is reached, in logical pixels relative to the top-left corner of
-        /// the painted area. An infinite coordinate means the far edge of that area.
+        /// Where the last color is reached, in the coordinates of the scope that draws. An
+        /// infinite coordinate means the scope's far edge.
         end: Point,
         /// How the gradient continues beyond `start` and `end`.
         tile_mode: TileMode,
@@ -33,9 +33,11 @@ pub enum Brush {
         colors: Arc<[Color]>,
         /// Positions of `colors` from 0.0 to 1.0; `None` spaces the colors evenly.
         stops: Option<Arc<[f32]>>,
-        /// Gradient center in logical pixels, relative to the top-left corner of the painted area.
+        /// Gradient center, in the coordinates of the scope that draws. An infinite coordinate
+        /// means the scope's far edge.
         center: Point,
-        /// Distance in logical pixels from `center` at which the last color is reached.
+        /// Distance from `center` at which the last color is reached. An infinite one means half
+        /// the scope's shorter side.
         radius: f32,
         /// How the gradient continues beyond `radius`.
         tile_mode: TileMode,
@@ -47,9 +49,70 @@ pub enum Brush {
         colors: Arc<[Color]>,
         /// Positions of `colors` from 0.0 to 1.0; `None` spaces the colors evenly.
         stops: Option<Arc<[f32]>>,
-        /// Gradient center in logical pixels, relative to the top-left corner of the painted area.
+        /// Gradient center, in the coordinates of the scope that draws. An infinite coordinate
+        /// means the scope's far edge.
         center: Point,
     },
+}
+
+/// A brush as a draw of a scope takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeBrush<'a> {
+    /// The brush, whose points are in the coordinates of the scope.
+    pub brush: &'a Brush,
+    /// The rect whose edges the brush's infinite coordinates mean.
+    pub area: Rect,
+}
+
+impl ScopeBrush<'_> {
+    /// The brush with the scope's edges in place of its infinite coordinates.
+    pub fn resolved(self) -> Brush {
+        self.placed(|point| point, |radius| radius)
+    }
+
+    /// The [`resolved`](Self::resolved) brush with each point of its gradient
+    /// through `point` and the radius of a radial one through `radius`.
+    pub fn placed(self, point: impl Fn(Point) -> Point, radius: impl Fn(f32) -> f32) -> Brush {
+        self.brush.clone().map_geometry(
+            |at| point(resolved_point(at, self.area)),
+            |reach| radius(resolved_radius(reach, self.area)),
+        )
+    }
+}
+
+// Past this a gradient's coordinate means an edge, not a place.
+const INFINITE: f32 = 1.0e30;
+
+// `value` along one axis of an area from `start` on, `extent` long.
+#[inline]
+fn resolved(value: f32, start: f32, extent: f32) -> f32 {
+    if value.abs() < INFINITE {
+        value
+    } else if value > 0.0 {
+        start + extent
+    } else {
+        start
+    }
+}
+
+// A gradient's `point` where an infinite coordinate means an edge of `area`.
+#[inline]
+pub(crate) fn resolved_point(point: Point, area: Rect) -> Point {
+    Point::new(
+        resolved(point.x, area.x, area.width),
+        resolved(point.y, area.y, area.height),
+    )
+}
+
+// A radial gradient's `radius`, where an infinite one is half the shorter side
+// of `area`.
+#[inline]
+pub(crate) fn resolved_radius(radius: f32, area: Rect) -> f32 {
+    if radius < INFINITE {
+        radius
+    } else {
+        area.width.min(area.height) * 0.5
+    }
 }
 
 fn split_color_stops(color_stops: Vec<(f32, Color)>) -> (Vec<Color>, Vec<f32>) {
@@ -156,6 +219,78 @@ impl Brush {
         }
     }
 
+    /// The brush as a draw takes it whose infinite coordinates mean the edges
+    /// of `area`.
+    #[inline]
+    pub fn in_scope(&self, area: Rect) -> ScopeBrush<'_> {
+        ScopeBrush { brush: self, area }
+    }
+
+    /// The brush of a scope as large as `area`, laid over `area`: its points,
+    /// which count from the top-left corner of `area`, become points beside
+    /// it, and the infinite ones the edges of `area`.
+    #[inline]
+    pub fn over(self, area: Rect) -> Self {
+        if let Self::Solid(_) = self {
+            return self;
+        }
+        self.map_geometry(
+            |point| resolved_point(Point::new(point.x + area.x, point.y + area.y), area),
+            |radius| resolved_radius(radius, area),
+        )
+    }
+
+    /// The brush moved by `dx`, `dy`. An infinite coordinate stays infinite.
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        self.map_geometry(
+            |point| Point::new(point.x + dx, point.y + dy),
+            |radius| radius,
+        )
+    }
+
+    /// The brush with each point of its gradient through `point` and the
+    /// radius of a radial one through `radius`.
+    pub fn map_geometry(self, point: impl Fn(Point) -> Point, radius: impl Fn(f32) -> f32) -> Self {
+        match self {
+            Self::Solid(color) => Self::Solid(color),
+            Self::LinearGradient {
+                colors,
+                stops,
+                start,
+                end,
+                tile_mode,
+            } => Self::LinearGradient {
+                colors,
+                stops,
+                start: point(start),
+                end: point(end),
+                tile_mode,
+            },
+            Self::RadialGradient {
+                colors,
+                stops,
+                center,
+                radius: reach,
+                tile_mode,
+            } => Self::RadialGradient {
+                colors,
+                stops,
+                center: point(center),
+                radius: radius(reach),
+                tile_mode,
+            },
+            Self::SweepGradient {
+                colors,
+                stops,
+                center,
+            } => Self::SweepGradient {
+                colors,
+                stops,
+                center: point(center),
+            },
+        }
+    }
+
     /// Whether the brush paints anything: some colour of it is not
     /// transparent.
     pub fn paints(&self) -> bool {
@@ -239,8 +374,8 @@ impl Brush {
         )
     }
 
-    /// Creates a vertical gradient across the full height of the painted area, clamping at both
-    /// ends.
+    /// Creates a vertical gradient across the full height of the scope that draws, clamping at
+    /// both ends.
     pub fn vertical_gradient_default(colors: Vec<Color>) -> Self {
         Self::vertical_gradient_tiled(colors, 0.0, f32::INFINITY, TileMode::Clamp)
     }
@@ -283,8 +418,8 @@ impl Brush {
         )
     }
 
-    /// Creates a horizontal gradient across the full width of the painted area, clamping at both
-    /// ends.
+    /// Creates a horizontal gradient across the full width of the scope that draws, clamping at
+    /// both ends.
     pub fn horizontal_gradient_default(colors: Vec<Color>) -> Self {
         Self::horizontal_gradient_tiled(colors, 0.0, f32::INFINITY, TileMode::Clamp)
     }

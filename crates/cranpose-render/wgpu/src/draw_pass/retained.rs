@@ -14,7 +14,7 @@ use span_compiler::{
 };
 
 use super::{
-    ArenaClip, Batch, FirstRun, GlyphLane, Item, OpItems, PassPrep, PassScratch, PassSegment,
+    ArenaClip, Batch, FirstRun, GlyphLane, Item, PassItems, PassPrep, PassScratch, PassSegment,
     SegmentBinding, SegmentRun, ShapeLane,
     batch::{RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource},
     held_run::HeldRun,
@@ -66,6 +66,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             first_run_window: (op_range.start == 0)
                 .then(|| segment.first_run_window.clone())
                 .flatten(),
+            ops_scope: segment.ops_scope.slice(op_range),
             ..segment.clone()
         };
         let mut items = merge_items(
@@ -348,13 +349,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut compiler = SpanCompiler::start(renderer, self.depth, mark, scratch);
         renderer.text.in_retained_span = true;
         let mut resume_offset = span_ops.len();
+        let op_view = (viewport_rect, run.segment.scale, Texts::Drawn);
         for (offset, op) in span_ops.iter().enumerate() {
-            let mut items = OpItems::of(
-                run.segment.scene,
-                *op,
-                None,
-                (viewport_rect, run.segment.scale, Texts::Drawn),
-            );
+            let mut items = PassItems::single_op(run.segment.scene, op, None, op_view);
             let mut consumed = true;
             for item in &mut items {
                 match item {
@@ -450,7 +447,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
 
     #[cold]
     fn finish_compiled_span(
-        &self,
+        &mut self,
         renderer: &mut GpuRenderer,
         key: RetainedChunkKey,
         atlas_gen_after: u64,
@@ -460,7 +457,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut subchunks = Vec::with_capacity(compiler.staged_subchunks.len());
         for staged in compiler.staged_subchunks.drain(..) {
             let draws = self.arena_draws[staged.draws_range].to_vec();
-            subchunks.push(renderer.upload_staged_retained_subchunk(staged.arena, draws));
+            let sub = renderer.upload_staged_retained_subchunk(staged.arena, draws, self.recorder);
+            subchunks.push(sub);
         }
         let plain_slice = &scratch.glyph_instances.plain[compiler.mark.plain_glyphs..];
         let glyph_pixels =
@@ -475,8 +473,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 0.0
             };
         let glyph_buffer = (!compiler.glyph_draws.is_empty()).then(|| {
+            let (device, upload) = (&renderer.device, renderer.copy_free);
             let (buffer, bytes, stats) =
-                upload_retained_glyphs(&renderer.device, renderer.copy_free, plain_slice);
+                upload_retained_glyphs(device, upload, plain_slice, self.recorder);
             renderer.frame_stats.record_command_stats(stats);
             (buffer, bytes)
         });
@@ -573,17 +572,6 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let (turns, snap) = (run.turns, run.snap);
         let (ablation, depth) = (renderer.ablation.shape, self.depth);
         let depth_skip = self.depth_seq - self.chunk_base;
-        let mut key_for = |segment: &cranpose_ui_graphics::RecordSegment| {
-            ShapePipelineKey::of_run(
-                segment,
-                placement,
-                RunTier::Arena,
-                ablation,
-                turns,
-                (depth, segment_clip),
-                snap,
-            )
-        };
         let shape_pipelines = &mut renderer.pipelines.shape_pipelines;
         match draw {
             ShapeItem::Run(run_draw) => renderer.run_store.append_arena(
@@ -591,7 +579,20 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 run_draw,
                 window,
                 (space.scale, turn, run.shift, depth_skip),
-                (key_for, |key| shape_pipelines.path_layout(key)),
+                (
+                    |segment: &_| {
+                        ShapePipelineKey::of_run(
+                            segment,
+                            placement,
+                            RunTier::Arena,
+                            ablation,
+                            turns,
+                            (depth, segment_clip),
+                            snap,
+                        )
+                    },
+                    |key| shape_pipelines.path_layout(key),
+                ),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)
                 }),
@@ -599,8 +600,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             ShapeItem::Solid(solid) => renderer.run_store.append_arena_solid(
                 open,
                 solid,
-                (space.scale, turn, run.shift, depth_skip),
-                &mut key_for,
+                (space.scale, &turn, run.shift, depth_skip),
+                ShapePipelineKey::of_solid_fill(ablation, turns, (depth, segment_clip)),
                 (&mut self.pipelines, &mut || {
                     self.unpainted.oldest_draw(reach)
                 }),
@@ -626,9 +627,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             return true;
         }
         let placement = draw.placement();
-        let scissor = self
-            .clip_scissor
-            .arena(placement, run.segment.scale, &run.viewport);
+        let clip_scissor = &mut self.clip_scissor;
+        let scissor = || clip_scissor.arena(placement, run.segment.scale, &run.viewport);
         let clip = ArenaClip::unslotted(placement, scissor, run.binding.scissor);
         let (paint_clip, segment_clip) = (clip.paint, clip.tested);
         debug_assert!(
@@ -657,6 +657,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             let taken =
                 self.span_append_into_chunk(renderer, open, from..total, segment_clip, reach);
             if taken.records == 0 {
+                if !self.retry_or_reject(renderer, open, from) {
+                    // The pass already failed. Demotion must skip this op.
+                    compiler.rejected = true;
+                    return true;
+                }
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
                 if stops(compiler) && from == 0 {
                     return false;
@@ -681,11 +686,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         debug_assert!(run.slot.is_none(), "retained spans have no atlas slot");
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
-        let viewport = self.text_viewport(renderer, run);
         let mut parts = renderer.draw_parts();
         let drew_glyphs = parts.text.append_retained_text_glyph_draws(
             (text, geometry),
-            (viewport, self.depth),
+            (&run.viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
             &mut scratch.glyph_cmds,

@@ -156,14 +156,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     // What this frame shows of the picture that `ask` names. The GPU paints it
-    // after the frame, from a source that holds `pixels`. `None` in a capture:
-    // no later frame completes it, so it draws the effect whole.
+    // after the frame, from a source that holds `pixels`. `None` where the frame
+    // draws the effect whole: in a capture, which no later frame completes, and
+    // where a frame of a page in motion has room for the draw.
     pub(super) fn painted(&mut self, ask: Ask, pixels: &RetainedPixels) -> Option<EffectOutput> {
         let renderer = &mut *self.renderer;
         if renderer.layer_cache.paintings.capturing {
             return None;
         }
         let before = renderer.layer_cache.paintings.painted(ask.node);
+        if before.is_some_and(|before| before.key != ask.key) {
+            let paintings = &mut renderer.layer_cache.paintings;
+            let draws = &mut renderer.effect_renderer.shader_cache.heavy_draws;
+            let (source, size) = (ask.shader.source_hash(), ask.rect.pixel_size());
+            if let Some(time) = draws.whole_draw(source, size, paintings.drawn_whole) {
+                paintings.drawn_whole += time;
+                return None;
+            }
+        }
         // A source that itself waits for something brings a frame of its own.
         if pixels.is_final() {
             renderer.layer_cache.paintings.ask(ask);

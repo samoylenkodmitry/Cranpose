@@ -76,6 +76,14 @@ mod split_access_units;
     all(feature = "video-web", target_arch = "wasm32", target_os = "unknown")
 ))]
 mod sps;
+#[cfg(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+))]
+mod sps_colors;
 mod stats;
 #[cfg(not(any(
     target_os = "android",
@@ -88,6 +96,8 @@ mod stats;
 mod unavailable;
 #[cfg(target_os = "linux")]
 mod vaapi_capabilities;
+#[cfg(target_os = "linux")]
+mod vaapi_exit;
 #[cfg(target_os = "linux")]
 mod vaapi_loader;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -107,7 +117,9 @@ pub use capabilities::{
     DecoderCapabilities, DecoderCapabilitySource, set_platform_decoder_capabilities,
 };
 pub use codec::VideoCodec;
-pub use color::{ColorPrimaries, ColorRange, ColorTransfer, VideoColorInfo, VideoRotation};
+pub use color::{
+    ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, VideoColorInfo, VideoRotation,
+};
 pub use config::{AccessUnit, DecodeOrder, DecoderConfig, DecoderOutput};
 #[cfg(target_os = "windows")]
 pub use d3d11_frame::{
@@ -124,6 +136,14 @@ pub use linux_frame::{
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use pixel_buffer::video_frame_from_pixel_buffer_ptr;
 pub use split_access_units::split_access_units;
+#[cfg(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+))]
+pub(crate) use sps_colors::name_h264_colors;
 pub use stats::DecoderStats;
 #[cfg(all(feature = "video-web", target_arch = "wasm32", target_os = "unknown"))]
 pub use web_frame::WebVideoSource;

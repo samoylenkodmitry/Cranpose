@@ -100,6 +100,7 @@ mod scroll_semantics;
 pub mod scrollbar;
 pub mod selection_container;
 mod selection_gesture;
+pub mod selection_press;
 mod semantics_dispatch;
 mod semantics_layout_log;
 mod subcompose_layout;
@@ -220,7 +221,8 @@ pub use layout::{
     build_semantics_tree_from_layout_tree,
     core::{
         Alignment, Arrangement, HorizontalAlignment, LayoutData, LinearArrangement, Measurable,
-        MeasurableRef, Measurables, ParentData, Placeable, VerticalAlignment,
+        MeasurableRef, Measurables, MeasurePolicy, MeasureScope, ParentData, Placeable,
+        VerticalAlignment,
     },
     has_placed_content, measure_layout, measure_layout_with_options, placed_content_extent,
     top_modal_from_applier, tree_needs_layout, tree_needs_semantics,
@@ -356,6 +358,11 @@ pub use text_menu_session::{
 pub use text_modifier_node::{TextModifierElement, TextModifierNode};
 pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors};
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
+#[cfg(feature = "lottie")]
+pub use widgets::lottie::{
+    LottieAnimation, LottieAnimationAtProgress, LottieComposition, LottieError, LottieIterations,
+    LottiePlaybackConfig, rememberLottieComposition,
+};
 pub use widgets::{
     clickable_text::ClickableText,
     inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
@@ -369,6 +376,10 @@ pub use widgets::{
     linked_text::LinkedText,
     padding_values::PaddingValues,
     popup::{dismiss_top_popup, dismissable_popup_open},
+    scrollbar::{
+        DEFAULT_MIN_THUMB_EXTENT, DEFAULT_SCROLLBAR_THICKNESS, HorizontalScrollbar, Scrollbar,
+        ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, VerticalScrollbar, draw_scrollbar,
+    },
     slider::{Slider, SliderOrientation, SliderScope, SliderSpec},
     swipe_to_dismiss::{
         SwipeDismissDirection, SwipeDismissSide, SwipeDismissState, SwipeToDismiss,

@@ -8,6 +8,7 @@ extern crate rustc_span;
 extern crate rustc_type_ir;
 
 mod reentry;
+mod scrutinee;
 
 use reentry::{Effects, Walker};
 use rustc_data_structures::fx::FxHashSet;
@@ -24,10 +25,9 @@ use rustc_span::{Span, def_id::DefId, sym};
 dylint_linting::impl_late_lint! {
     /// ### What it does
     ///
-    /// Finds code the caller does not see that runs while a `RefCell` borrow
-    /// (`Ref`, `RefMut`) or a lock guard (`MutexGuard`, `RwLockReadGuard`,
-    /// `RwLockWriteGuard`, and `lock_api`'s) that a `let` holds is alive in
-    /// the same block. That code is one of these:
+    /// The lint finds callbacks that run under a `RefCell` borrow or a lock
+    /// guard. It checks local bindings and temporary guards in the expression
+    /// tested by `match`, `if let` or `while let`. It reports these operations:
     ///
     /// - a call to a closure, a function pointer or a `dyn Fn`
     /// - a call to a function of the crate whose body reaches a callback, a
@@ -47,8 +47,7 @@ dylint_linting::impl_late_lint! {
     ///
     /// ### Known problems
     ///
-    /// Only `let`-bound guards and calls in their block count: a temporary
-    /// guard inside one expression is not seen. The analysis stays inside
+    /// The lint skips temporaries outside scrutinees. The analysis stays inside
     /// one crate. A function of another crate counts as plain code, and only
     /// `dyn` methods of traits outside the standard library count as
     /// callbacks there. A drop inside a standard library function
@@ -99,6 +98,12 @@ impl<'tcx> LateLintPass<'tcx> for GuardAcrossCallback {
         self.reentrant = reentry::reentrant_fns(cx.tcx);
     }
 
+    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        if !cx.tcx.sess.is_test_crate() {
+            scrutinee::check(cx, expr, &self.reentrant);
+        }
+    }
+
     fn check_block(&mut self, cx: &LateContext<'tcx>, block: &'tcx Block<'tcx>) {
         // A test runs its re-entry, so the failure shows. Tests also hold
         // a global test lock for their whole body.
@@ -123,7 +128,7 @@ impl<'tcx> LateLintPass<'tcx> for GuardAcrossCallback {
                     StmtKind::Item(_) => {}
                 }
                 let found = calls.found;
-                report(cx, found, span);
+                report(cx, found, Guard::Binding(span));
             }
             if let StmtKind::Let(local) = stmt.kind {
                 if let Some(guard) = guard_binding(cx, local) {
@@ -142,12 +147,17 @@ impl<'tcx> LateLintPass<'tcx> for GuardAcrossCallback {
                 CallbackCalls::new(cx, &mut guards, &lent, &mut walker, &self.reentrant);
             calls.visit_expr(tail);
             let found = calls.found;
-            report(cx, found, span);
+            report(cx, found, Guard::Binding(span));
         }
     }
 }
 
-fn report(cx: &LateContext<'_>, found: Vec<Span>, guard: Span) {
+enum Guard {
+    Binding(Span),
+    Temporary(Span),
+}
+
+fn report(cx: &LateContext<'_>, found: Vec<Span>, guard: Guard) {
     for call in found {
         cx.emit_span_lint(
             GUARD_ACROSS_CALLBACK,
@@ -156,8 +166,21 @@ fn report(cx: &LateContext<'_>, found: Vec<Span>, guard: Span) {
                 diag.primary_message(
                     "a callback runs while a RefCell borrow or lock guard is alive",
                 );
-                diag.span_note(guard, "the guard, alive until the end of its block");
-                diag.help("end the borrow first: copy what the callback needs, or drop the guard");
+                match guard {
+                    Guard::Binding(span) => {
+                        diag.span_note(span, "the guard, alive until the end of its block");
+                        diag.help(
+                            "end the borrow first: copy what the callback needs, or drop the guard",
+                        );
+                    }
+                    Guard::Temporary(span) => {
+                        diag.span_note(
+                            span,
+                            "the temporary guard stays alive while this branch runs",
+                        );
+                        diag.help("store an owned result in a local before testing it");
+                    }
+                }
             }),
         );
     }

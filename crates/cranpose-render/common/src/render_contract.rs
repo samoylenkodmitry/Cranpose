@@ -15,8 +15,10 @@ use crate::{
     scene_store::{Item, SceneStore},
 };
 
+mod decoration_brush;
 mod draw_groups;
 mod draw_text_brush;
+mod far_path;
 mod text_fixtures;
 
 use text_fixtures::{
@@ -89,6 +91,9 @@ pub enum SharedRenderCase {
     AnnularSector,
     /// A filled path.
     FilledPath,
+    /// Paths with a coordinate far off the frame, or an infinite one: filled,
+    /// stroked, dashed and as a clip.
+    FarPath,
     /// Draws a `DrawScope` transform or clip places: scaled, turned, cut to
     /// a rect and to a path, moved, inset, text scaled, and a grouped
     /// overlay over the overlay before it.
@@ -98,10 +103,12 @@ pub enum SharedRenderCase {
     PaintedDrawGroups,
     /// `DrawScope` text filled with a gradient brush across its extent.
     GradientDrawText,
+    /// Lines under and through a text whose brush is a gradient.
+    GradientTextDecorations,
 }
 
 /// Every `SharedRenderCase`, for running the whole contract.
-pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 13] = [
+pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 15] = [
     SharedRenderCase::RoundedRect,
     SharedRenderCase::PrimitiveClip,
     SharedRenderCase::TranslatedSubtree,
@@ -112,9 +119,11 @@ pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 13] = [
     SharedRenderCase::StrokedRoundRect,
     SharedRenderCase::AnnularSector,
     SharedRenderCase::FilledPath,
+    SharedRenderCase::FarPath,
     SharedRenderCase::DrawScopeGroups,
     SharedRenderCase::PaintedDrawGroups,
     SharedRenderCase::GradientDrawText,
+    SharedRenderCase::GradientTextDecorations,
 ];
 
 impl SharedRenderCase {
@@ -131,9 +140,11 @@ impl SharedRenderCase {
             Self::StrokedRoundRect => "stroked_round_rect",
             Self::AnnularSector => "annular_sector",
             Self::FilledPath => "filled_path",
+            Self::FarPath => "far_path",
             Self::DrawScopeGroups => "draw_scope_groups",
             Self::PaintedDrawGroups => "painted_draw_groups",
             Self::GradientDrawText => "gradient_draw_text",
+            Self::GradientTextDecorations => "gradient_text_decorations",
         }
     }
 
@@ -171,9 +182,13 @@ impl SharedRenderCase {
             Self::StrokedRoundRect => vec![stroked_round_rect_fixture()],
             Self::AnnularSector => vec![annular_sector_fixture()],
             Self::FilledPath => vec![filled_path_fixture()],
+            Self::FarPath => vec![far_path::far_path_fixture()],
             Self::DrawScopeGroups => vec![draw_groups::draw_groups_fixture()],
             Self::PaintedDrawGroups => vec![draw_groups::painted_groups_fixture()],
             Self::GradientDrawText => vec![draw_text_brush::gradient_text_fixture()],
+            Self::GradientTextDecorations => {
+                vec![decoration_brush::gradient_decorations_fixture()]
+            }
         }
     }
 
@@ -232,6 +247,12 @@ impl SharedRenderCase {
                 };
                 assert_filled_path_frame(&frame.pixels, frame.width, frame.height);
             }
+            Self::FarPath => {
+                let [frame] = frames else {
+                    panic!("far_path expects exactly one rendered frame");
+                };
+                far_path::assert_far_path_frame(&frame.pixels, frame.width, frame.height);
+            }
             Self::DrawScopeGroups => {
                 let [frame] = frames else {
                     panic!("draw_scope_groups expects exactly one rendered frame");
@@ -249,6 +270,16 @@ impl SharedRenderCase {
                     panic!("gradient_draw_text expects exactly one rendered frame");
                 };
                 draw_text_brush::assert_gradient_text_frame(
+                    &frame.pixels,
+                    frame.width,
+                    frame.height,
+                );
+            }
+            Self::GradientTextDecorations => {
+                let [frame] = frames else {
+                    panic!("gradient_text_decorations expects exactly one rendered frame");
+                };
+                decoration_brush::assert_gradient_decorations_frame(
                     &frame.pixels,
                     frame.width,
                     frame.height,

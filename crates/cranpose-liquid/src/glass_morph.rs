@@ -148,6 +148,33 @@ impl GlassMorph {
     /// Shader budget for extra scene shapes.
     pub const MAX_SHAPES: usize = 8;
 
+    // Makes room around the node for the merged outline and its shadow.
+    pub(crate) fn set_output(
+        &self,
+        shader: &mut RuntimeShader,
+        activity: f32,
+        (shadow_reach, shadow_offset): (f32, f32),
+        projection: (f32, f32),
+    ) {
+        let morph_pad = self.field_reach();
+        let support = morph_output_support(self, activity, morph_pad, shadow_reach, shadow_offset);
+        let (cx, cy, _, _, _) = self.primary;
+        let support = Rect {
+            x: cx + (support.x - cx) * projection.0,
+            y: cy + (support.y - cy) * projection.1,
+            width: support.width * projection.0,
+            height: support.height * projection.1,
+        };
+        let (node_w, node_h) = self.node_size;
+        let overhang = (-support.x)
+            .max(-support.y)
+            .max(support.x + support.width - node_w)
+            .max(support.y + support.height - node_h)
+            .max(0.0);
+        shader.set_output_padding((morph_pad + shadow_reach + 4.0).max(overhang));
+        shader.set_output_support(Some(support));
+    }
+
     pub(crate) fn field_reach(&self) -> f32 {
         let (px, py, pw, ph, _) = self.primary;
         let (left, top) = (px - pw * 0.5, py - ph * 0.5);
@@ -230,7 +257,7 @@ pub(crate) fn glass_morphs_match(a: &GlassMorph, b: &GlassMorph) -> bool {
             .eq(b.shapes.iter().map(shape_bits))
 }
 
-pub(crate) fn morph_output_support(
+fn morph_output_support(
     morph: &GlassMorph,
     activity: f32,
     morph_pad: f32,

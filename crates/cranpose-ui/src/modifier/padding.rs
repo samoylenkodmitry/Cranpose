@@ -7,14 +7,21 @@ impl Modifier {
     /// Add uniform padding to all sides.
     ///
     /// Example: `Modifier::empty().padding(16.0)`
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn padding(self, p: f32) -> Self {
         if super::inspector_metadata_enabled() {
-            return self.push_plain_with_metadata(
-                &Plain::Padding(PaddingSpec::Uniform(p)),
-                padding_metadata(EdgeInsets::uniform(p)),
-            );
+            return self.padding_inspected(p);
         }
         self.push_raw_1(Packed::CODE_PADDING_UNIFORM, p.to_bits())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn padding_inspected(self, p: f32) -> Self {
+        self.push_plain_with_metadata(
+            &Plain::Padding(PaddingSpec::Uniform(p)),
+            padding_metadata(EdgeInsets::uniform(p)),
+        )
     }
 
     /// Add horizontal padding (left and right).

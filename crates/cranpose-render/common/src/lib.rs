@@ -53,12 +53,16 @@ pub mod scene_builder;
 /// Which mesh surface of a 3D scene a window point shows.
 pub mod scene_pick;
 pub mod scene_store;
+/// What a shape draws of its rectangle.
+pub mod shape_outline;
 pub mod shape_sdf;
 /// Where a window's scenes put their 3D layers: frames, spaces, doorways
 /// and what the eye sees.
 pub mod space;
 /// Colors, brushes and corner radii resolved against the properties of a graphics layer.
 pub mod style_shared;
+#[cfg(feature = "installed-fonts")]
+pub mod system_fallback;
 /// A laid-out text's glyphs placed for a renderer that draws from an atlas.
 pub mod text_atlas;
 /// The pixels a text's glyph masks are painted into.

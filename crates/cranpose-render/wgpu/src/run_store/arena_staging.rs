@@ -1,23 +1,26 @@
 use cranpose_ui_graphics::{
-    BrushRecord, GradientStopRecord, RecordTables, ShapeRecordBody, ShapeRecordCurve, SliceSide,
-    band_class_segments, slices_of,
+    BrushRecord, FRAGMENT_KIND_FILL, GradientStopRecord, Point, RecordTables, ShapeRecordBody,
+    ShapeRecordCurve, SliceSide, band_class_segments, slices_of,
 };
 
 use super::{
-    ArenaUpload, BRUSH_CHUNK, DrawnSegment, FoldedPlacement, PLACEMENT_CHUNK, PathLayout,
+    ArcTrig, ArenaUpload, BRUSH_CHUNK, DrawnSegment, FoldedPlacement, PLACEMENT_CHUNK, PathLayout,
     PlacementData, RunBufferMode, RunDrawCall, STOP_CHUNK,
+    draw_call::Paints,
     occlusion_cut::OcclusionCut,
     painted_stops,
     path_row::PathRow,
     record_frame::{frame_strokes, frames_strokes, joined_vertices},
     record_order::{RecordOrder, laid, push},
-    snapped_offset, table_index,
+    table_index,
 };
 use crate::{
     ablation::Ablation,
+    geometry::{SegmentTransform, snap_delta_for_anchor},
     idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
     run_geometry::ShapeFill,
-    scene::Placement,
+    scene::{Placement, SnapAnchor, SolidFillDraw},
+    shape_pipelines::{DemandedPaint, PipelineDemand},
 };
 
 // How many draws back a segment looks for one that it may join.
@@ -27,6 +30,52 @@ const LOOKBACK_DRAWS: usize = 16;
 pub(super) enum FillTracking {
     Off,
     On,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SolidOcclusion<'a> {
+    Small,
+    Check(&'a SolidFillDraw),
+}
+
+// Logical key for an unpainted folded placement cached in `ArenaStaging`,
+// avoiding `tested_device_clip` and `PlacementData` lookback scans when
+// consecutive draws share the same clip/rounding state.
+#[derive(Clone, Copy)]
+struct CachedFoldedPlacement {
+    scale_bits: u32,
+    skip: u32,
+    flags: u8,
+    clip: [u32; 4],
+    rounding_rect: [u32; 4],
+    rounding_radius: u32,
+    index: u32,
+}
+
+impl CachedFoldedPlacement {
+    #[inline]
+    fn of(placement: &Placement, scale_bits: u32, skip: u32, index: u32) -> Self {
+        let (rounding_rect, rounding_radius) = placement.rounding_bits();
+        Self {
+            scale_bits,
+            skip,
+            flags: placement.raw_flags(),
+            clip: placement.clip_bits(),
+            rounding_rect,
+            rounding_radius,
+            index,
+        }
+    }
+
+    #[inline]
+    fn matches(&self, placement: &Placement, scale_bits: u32, skip: u32) -> bool {
+        self.scale_bits == scale_bits
+            && self.skip == skip
+            && self.flags == placement.raw_flags()
+            && self.clip == placement.clip_bits()
+            && (!placement.has_rounding()
+                || (self.rounding_rect, self.rounding_radius) == placement.rounding_bits())
+    }
 }
 
 #[derive(Default)]
@@ -50,7 +99,13 @@ pub(crate) struct ArenaStaging {
     pub(super) brushes: Vec<BrushRecord>,
     pub(super) stops: Vec<GradientStopRecord>,
     pub(super) placements: Vec<PlacementData>,
-    pub(super) plain_placement: Option<(u32, u32, u32)>,
+    // Slot 0: plain unclipped (`flags == 0`), slot 1: snapped unclipped
+    // (`flags == PLACEMENT_FLAG_HAS_SNAP_ANCHOR`).
+    plain_placement: [Option<(u32, u32, u32)>; 2],
+    // Two-slot MRU cache for unpainted clipped/rounded folded placements.
+    folded_cache: [Option<CachedFoldedPlacement>; 2],
+    // Last `(origin_bits, scale_bits, delta)` computed by `snap_delta_for_anchor`.
+    last_snap: Option<([u32; 2], u32, Point)>,
     pub(super) brush_map: Vec<u32>,
     painted: Vec<GradientStopRecord>,
     pub(super) draws: Vec<RunDrawCall>,
@@ -110,7 +165,8 @@ impl ArenaStaging {
         self.brushes.clear();
         self.stops.clear();
         self.placements.clear();
-        self.plain_placement = None;
+        self.plain_placement = [None; 2];
+        self.folded_cache = [None; 2];
         self.draws.clear();
         self.order.clear();
         self.sides.clear();
@@ -129,6 +185,8 @@ impl ArenaStaging {
         self.brushes.clear();
         self.stops.clear();
         self.placements.clear();
+        self.plain_placement = [None; 2];
+        self.folded_cache = [None; 2];
         self.brush_map.clear();
         self.painted.clear();
         self.draws.clear();
@@ -218,7 +276,7 @@ impl ArenaStaging {
         &mut self,
         segment: &DrawnSegment,
         oldest: &mut dyn FnMut() -> usize,
-    ) -> Option<usize> {
+    ) -> Option<(usize, Paints)> {
         if self.ungrouped {
             return None;
         }
@@ -242,19 +300,19 @@ impl ArenaStaging {
             return None;
         }
         self.order.join(found, segment.records.clone());
-        self.draws[found].take(segment);
-        Some(found)
+        Some((found, self.draws[found].take(segment)))
     }
 
-    // The index of the draw that takes the records of `segment`.
+    // The index of the draw that takes the records of `segment`, and whether
+    // it paints with a pipeline that it did not need before.
     #[inline]
     fn draw_of(
         &mut self,
         segment: &DrawnSegment,
         fill_tracking: FillTracking,
         oldest: &mut dyn FnMut() -> usize,
-    ) -> usize {
-        let joined = if self
+    ) -> (usize, Paints) {
+        let older = if self
             .draws
             .last()
             .is_some_and(|last| last.follows_kind_of(segment))
@@ -264,41 +322,42 @@ impl ArenaStaging {
             None
         };
         let last = self.draws.len().wrapping_sub(1);
-        let draw = match joined {
-            Some(draw) => draw,
-            None if self
-                .draws
-                .last_mut()
-                .is_some_and(|last| last.absorb(segment)) =>
-            {
-                last
-            }
-            None => {
-                let draw = RunDrawCall::new(segment, self.draws.last());
-                self.draws.push(draw);
-                return self.draws.len() - 1;
-            }
+        let taken = older.or_else(|| {
+            let paints = self.draws.last_mut()?.absorb(segment)?;
+            Some((last, paints))
+        });
+        let Some((draw, paints)) = taken else {
+            let draw = RunDrawCall::new(segment, self.draws.last());
+            self.draws.push(draw);
+            return (self.draws.len() - 1, Paints::Anew);
         };
         if fill_tracking == FillTracking::On {
             let band_class = self.draws[draw].band_class;
             self.record_joined_vertices(band_class, segment);
         }
-        draw
+        (draw, paints)
     }
 
     // Adds the records just laid under `placement` to a draw, draws their
     // strokes as frames, then cuts what their fills hide of those laid before
     // them. `oldest` gives the oldest draw since the chunk's last cut that
-    // they may join. Returns the draw's index.
+    // they may join, and `pipelines` takes what the draw needs beyond what it
+    // needed before. Returns the draw's index.
     #[inline]
     pub(super) fn push_draw(
         &mut self,
         segment: &DrawnSegment,
         placement: u32,
         fill_tracking: FillTracking,
-        oldest: &mut dyn FnMut() -> usize,
+        (pipelines, oldest): (&mut PipelineDemand, &mut dyn FnMut() -> usize),
     ) -> usize {
-        let draw = self.draw_of(segment, fill_tracking, oldest);
+        let (draw, paints) = self.draw_of(segment, fill_tracking, oldest);
+        if paints == Paints::Anew {
+            pipelines.add(DemandedPaint {
+                key: segment.key,
+                occluders: segment.occluders,
+            });
+        }
         let placement_data = &self.placements[placement as usize];
         if frames_strokes(segment, placement_data) && !self.cut.left_out {
             frame_strokes(
@@ -323,6 +382,77 @@ impl ArenaStaging {
         draw
     }
 
+    #[inline]
+    pub(super) fn push_solid_draw(
+        &mut self,
+        key: crate::render::ShapePipelineKey,
+        records_start: u32,
+        placement: u32,
+        fill_tracking: FillTracking,
+        occlusion: SolidOcclusion<'_>,
+        demand: (&mut PipelineDemand, &mut dyn FnMut() -> usize),
+    ) -> usize {
+        if matches!(occlusion, SolidOcclusion::Small)
+            && let Some(last) = self.draws.last_mut()
+            && last.can_absorb_small_solid(key, records_start)
+        {
+            debug_assert!(
+                last.sides.is_empty(),
+                "solid fill pipeline draw has no path sides"
+            );
+            last.records.end = records_start + 1;
+            let band_class = last.band_class;
+            let draw = self.draws.len() - 1;
+            if fill_tracking == FillTracking::On && band_class != 0 {
+                let drawn = DrawnSegment {
+                    key,
+                    band_class: 0,
+                    records: records_start..records_start + 1,
+                    sides: 0..0,
+                    occluders: false,
+                    kinds: 1 << FRAGMENT_KIND_FILL,
+                    arc_trig: ArcTrig::Written,
+                };
+                self.record_joined_vertices(band_class, &drawn);
+            }
+            return draw;
+        }
+        self.push_solid_draw_slow(
+            key,
+            records_start,
+            placement,
+            fill_tracking,
+            occlusion,
+            demand,
+        )
+    }
+
+    #[inline(never)]
+    fn push_solid_draw_slow(
+        &mut self,
+        key: crate::render::ShapePipelineKey,
+        records_start: u32,
+        placement: u32,
+        fill_tracking: FillTracking,
+        occlusion: SolidOcclusion<'_>,
+        demand: (&mut PipelineDemand, &mut dyn FnMut() -> usize),
+    ) -> usize {
+        let occluders = match occlusion {
+            SolidOcclusion::Small => false,
+            SolidOcclusion::Check(solid) => solid.occludes(),
+        };
+        let drawn = DrawnSegment {
+            key,
+            band_class: 0,
+            records: records_start..records_start + 1,
+            sides: 0..0,
+            occluders,
+            kinds: 1 << FRAGMENT_KIND_FILL,
+            arc_trig: ArcTrig::Written,
+        };
+        self.push_draw(&drawn, placement, fill_tracking, demand)
+    }
+
     #[cold]
     #[inline(never)]
     fn record_joined_vertices(&mut self, band_class: u8, segment: &DrawnSegment) {
@@ -330,31 +460,85 @@ impl ArenaStaging {
     }
 
     #[inline]
+    fn cached_snapped_offset(&mut self, placement: &Placement, root_scale: f32) -> Point {
+        if !placement.has_snap_anchor() {
+            return placement.offset;
+        }
+        let origin = placement.snap_origin();
+        let ox = origin.x.to_bits();
+        let oy = origin.y.to_bits();
+        if ((ox | oy) & 0x7fff_ffff) == 0 {
+            return placement.offset;
+        }
+        let scale_bits = root_scale.to_bits();
+        let delta = if let Some(([cx, cy], cs, delta)) = self.last_snap
+            && cx == ox
+            && cy == oy
+            && cs == scale_bits
+        {
+            delta
+        } else {
+            let delta = snap_delta_for_anchor(SnapAnchor::rigid(origin), root_scale);
+            self.last_snap = Some(([ox, oy], scale_bits, delta));
+            delta
+        };
+        Point::new(placement.offset.x + delta.x, placement.offset.y + delta.y)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn prepare_folded_placement(
         &mut self,
         placement: &Placement,
         root_scale: f32,
         skip: u32,
-    ) -> (u32, cranpose_ui_graphics::Point) {
-        if placement.is_plain_unclipped() {
-            let idx = self.plain_zero_placement(root_scale, skip);
-            return (idx, placement.offset);
+    ) -> (u32, Point) {
+        let idx = if placement.is_unclipped_unpainted() {
+            self.plain_zero_placement(root_scale, skip, placement.has_snap_anchor())
+        } else if placement.has_no_effects() {
+            self.cached_folded_placement(placement, root_scale, skip)
+        } else {
+            self.folded_placement(placement, root_scale, skip)
+        };
+        (idx, self.cached_snapped_offset(placement, root_scale))
+    }
+
+    #[inline]
+    fn cached_folded_placement(
+        &mut self,
+        placement: &Placement,
+        root_scale: f32,
+        skip: u32,
+    ) -> u32 {
+        let scale_bits = root_scale.to_bits();
+        if let Some(cached) = self.folded_cache[0]
+            && cached.matches(placement, scale_bits, skip)
+        {
+            return cached.index;
+        }
+        if let Some(cached) = self.folded_cache[1]
+            && cached.matches(placement, scale_bits, skip)
+        {
+            self.folded_cache.swap(0, 1);
+            return cached.index;
         }
         let idx = self.folded_placement(placement, root_scale, skip);
-        (idx, snapped_offset(placement, root_scale))
+        self.folded_cache[1] = self.folded_cache[0];
+        self.folded_cache[0] = Some(CachedFoldedPlacement::of(placement, scale_bits, skip, idx));
+        idx
     }
 
     #[inline]
     pub(super) fn prepare_solid_placement(
         &mut self,
         placement: &Placement,
-        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
-    ) -> (u32, Option<cranpose_ui_graphics::Point>) {
+        (root_scale, turn, shift, skip): (f32, &SegmentTransform, [f32; 2], u32),
+    ) -> (u32, Option<Point>) {
         if turn.is_identity() && ((shift[0].to_bits() | shift[1].to_bits()) & 0x7fff_ffff) == 0 {
             let (idx, offset) = self.prepare_folded_placement(placement, root_scale, skip);
             return (idx, Some(offset));
         }
-        let data = PlacementData::of(placement, root_scale, turn, shift);
+        let data = PlacementData::of(placement, root_scale, *turn, shift);
         (self.push_placement(data.with_depth_skip(skip)), None)
     }
 
@@ -369,8 +553,8 @@ impl ArenaStaging {
     pub(super) fn prepare_placement(
         &mut self,
         run: &crate::scene::RunDraw,
-        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
-    ) -> (u32, Option<cranpose_ui_graphics::Point>) {
+        (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
+    ) -> (u32, Option<Point>) {
         if super::retained::can_fold_plain_run(run, turn, shift) {
             let (idx, offset) = self.prepare_folded_placement(&run.placement, root_scale, skip);
             return (idx, Some(offset));
@@ -410,7 +594,7 @@ impl ArenaStaging {
         &mut self,
         tables: &RecordTables,
         range: std::ops::Range<usize>,
-        (offset, root_scale, band_class): (cranpose_ui_graphics::Point, f32, u8),
+        (offset, root_scale, band_class): (Point, f32, u8),
         (storage, fill_tracking, placement_index): (bool, FillTracking, u32),
     ) {
         let (ox, oy) = (offset.x, offset.y);
@@ -516,7 +700,7 @@ impl ArenaStaging {
     fn push_path(&mut self, body: ShapeRecordBody, curve: &ShapeRecordCurve, sides: &[SliceSide]) {
         let row = table_index(self.brushes.len());
         self.brushes
-            .push(PathRow::of(&body, curve, self.record_count()).into());
+            .push(PathRow::of(&body, self.record_count()).into());
         let start = table_index(self.sides.len());
         self.sides
             .extend(sides.iter().map(|side| side.of_path(row)));
@@ -631,18 +815,23 @@ impl ArenaStaging {
         Some(index)
     }
 
-    pub(super) fn plain_zero_placement(&mut self, root_scale: f32, skip: u32) -> u32 {
+    fn plain_zero_placement(&mut self, root_scale: f32, skip: u32, snapped: bool) -> u32 {
+        let slot = usize::from(snapped);
         let scale_bits = root_scale.to_bits();
-        if let Some((s, k, idx)) = self.plain_placement
+        if let Some((s, k, idx)) = self.plain_placement[slot]
             && s == scale_bits
             && k == skip
         {
             return idx;
         }
         let idx = table_index(self.placements.len());
-        self.placements
-            .push(PlacementData::plain_zero(root_scale, skip));
-        self.plain_placement = Some((scale_bits, skip, idx));
+        let data = if snapped {
+            PlacementData::plain_snapped_zero(root_scale, skip)
+        } else {
+            PlacementData::plain_zero(root_scale, skip)
+        };
+        self.placements.push(data);
+        self.plain_placement[slot] = Some((scale_bits, skip, idx));
         idx
     }
 

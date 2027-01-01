@@ -3,12 +3,10 @@
     reason = "JNI calls between Android View.OnDragListener and Rust"
 )]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cranpose_app_shell::AppShell;
+use cranpose_platform_android::AndroidPlatform;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_services::{
     DragAndDropBackend, DragAndDropCapabilities, DragAndDropError, DragAndDropServiceEvent,
@@ -37,7 +35,9 @@ const KIND_HTML: i32 = 1 << 2;
 const KIND_URI: i32 = 1 << 3;
 const KIND_IMAGE: i32 = 1 << 4;
 
-static DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+// The window of the app's last frame, for the places that Android tells on its
+// own thread.
+static WINDOW: Mutex<Option<AndroidPlatform>> = Mutex::new(None);
 
 struct AndroidDragAndDrop {
     app: android_activity::AndroidApp,
@@ -114,17 +114,14 @@ fn call_android_start_drag(
 }
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
-    let density = super::event_loop::get_display_density(&app).max(f32::EPSILON);
-    DENSITY_BITS.store(density.to_bits(), Ordering::Release);
     set_platform_drag_and_drop(Arc::new(AndroidDragAndDrop { app }));
 }
 
 pub(crate) fn drain_into_shell(
-    app: &android_activity::AndroidApp,
+    window: &AndroidPlatform,
     shell: &mut Option<AppShell<WgpuRenderer>>,
 ) {
-    let density = super::event_loop::get_display_density(app).max(f32::EPSILON);
-    DENSITY_BITS.store(density.to_bits(), Ordering::Release);
+    *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(window.clone());
     if let Some(shell) = shell.as_mut() {
         crate::external_drag_queue::drain_into_shell(shell);
     }
@@ -180,9 +177,12 @@ fn decode_kinds(mask: i32) -> Vec<DragDataKind> {
     kinds
 }
 
-fn logical_position(x_px: f32, y_px: f32) -> DragPosition {
-    let density = f32::from_bits(DENSITY_BITS.load(Ordering::Acquire)).max(f32::EPSILON);
-    DragPosition::new(x_px / density, y_px / density)
+fn logical_position(x_px: f32, y_px: f32) -> Option<DragPosition> {
+    let window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = window
+        .as_ref()?
+        .pointer_position(f64::from(x_px), f64::from(y_px));
+    Some(DragPosition::new(at.x, at.y))
 }
 
 #[doc(hidden)]
@@ -202,7 +202,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
         ),
         HOVER_MOVED => DragAndDropServiceEvent::Moved(
             DragHover::new(decode_kinds(kind_mask))
-                .with_position(Some(logical_position(x_px, y_px)))
+                .with_position(logical_position(x_px, y_px))
                 .with_operation(DragOperation::Copy),
         ),
         HOVER_EXITED => DragAndDropServiceEvent::Exited,
@@ -242,7 +242,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     }
 
     let dropped = DroppedData {
-        position: Some(logical_position(x_px, y_px)),
+        position: logical_position(x_px, y_px),
         items,
         text: (!text.is_empty()).then_some(text),
         html: (!html.is_empty()).then_some(html),

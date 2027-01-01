@@ -7,12 +7,13 @@ use cranpose_core::MutableState;
 use cranpose_foundation::text::{
     InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState,
 };
+use cranpose_text::CaretReader;
 use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 
 use crate::{
     clipboard_session::clipboard_can_paste,
     text::{AnnotatedString, TextStyle, measure_text},
-    text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
+    text_field_focus::{FieldTextStamp, ImeCaretGeometry, ImeLineGeometry},
     text_field_input::{KeyInput, handle_key_event_impl, is_context_menu_key},
     text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
@@ -363,6 +364,14 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         true
     }
 
+    fn text_stamp(&self) -> Option<FieldTextStamp> {
+        Some(FieldTextStamp {
+            field: self.target_node(),
+            text_revision: self.state.text_revision(),
+            selection: self.state.selection(),
+        })
+    }
+
     fn can_undo(&self) -> bool {
         self.state.can_undo()
     }
@@ -600,10 +609,10 @@ fn build_caret_geometry(
         let mut caret_xs = Vec::with_capacity(estimated);
         let mut caret_lines = Vec::with_capacity(estimated);
         let mut caret_line = 0usize;
-        let mut cursor = layout.line_caret_cursor(0);
         let mut start_line = 0usize;
         let mut end_line = 0usize;
         let mut char_idx = 0usize;
+        let mut carets = CaretReader::new(layout);
 
         let mut visit = |source_offset: usize| {
             let shown_offset = presentation.to_shown(source_offset);
@@ -616,9 +625,8 @@ fn build_caret_geometry(
                     break;
                 }
                 caret_line += 1;
-                cursor = layout.line_caret_cursor(caret_line);
             }
-            caret_xs.push(base_x + cursor.position(shown_offset));
+            caret_xs.push(base_x + carets.horizontal_position_on_line(caret_line, shown_offset));
             caret_lines.push(caret_line);
 
             while start_line < line_count && shown_offset >= line_ranges[start_line].0 {

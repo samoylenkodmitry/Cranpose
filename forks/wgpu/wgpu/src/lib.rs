@@ -39,6 +39,9 @@
 #![doc = crate::macros::doc_image!("render_coordinates.webp")]
 #![doc = crate::macros::doc_image!("texture_coordinates.webp")]
 #![no_std]
+// The check that `CoreQueue` is `Send` and `Sync` goes through more than 128
+// nested types, from the queue to the resources that an encoder in flight holds.
+#![recursion_limit = "256"]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc(html_logo_url = "https://raw.githubusercontent.com/gfx-rs/wgpu/trunk/logo.png")]
 #![warn(

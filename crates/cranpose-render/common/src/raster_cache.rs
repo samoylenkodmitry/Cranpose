@@ -1,5 +1,5 @@
 use cranpose_core::NodeId;
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive};
 
 /// The device scale a layer raster is drawn at, compared exactly: a raster
 /// drawn at one scale places its edges and glyphs where no other scale does,
@@ -11,7 +11,7 @@ impl RasterScale {
     /// The raster scale of `scale`; a scale no raster can be drawn at (zero,
     /// negative or not finite) is the unit scale.
     pub fn from_scale(scale: f32) -> Self {
-        let normalized = if scale.is_finite() && scale > 0.0 {
+        let normalized = if is_finite_positive(scale) {
             scale
         } else {
             1.0

@@ -313,9 +313,7 @@ enum MenuInstallStage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct EditMenuSyncKey {
     pub(super) active_root: cranpose_app_shell::RootId,
-    pub(super) has_focused_field: bool,
-    pub(super) edit_count: u64,
-    pub(super) selection: Option<cranpose_ui::selection_container::ActiveSelectionState>,
+    pub(super) selection: cranpose_app_shell::TextSelectionStamp,
 }
 
 // The application menu the launch leaves for after the primary window's

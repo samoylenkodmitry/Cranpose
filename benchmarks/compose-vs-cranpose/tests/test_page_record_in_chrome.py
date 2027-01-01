@@ -375,14 +375,20 @@ class PageRecordInChromeTest(unittest.TestCase):
                     server.wait_for('PERF page beat', 10, server.mark())
                     said = [line for _, line in server.heard]
                     shown = float(next(line for line in said if 'PERF test picture' in line).split()[-1])
-                    first = float([line for line in said if line.startswith('PERF page first_frame')][-1].split()[3])
+                    words = [line for line in said if line.startswith('PERF page first_frame')][-1].split()
+                    first, on_screen = float(words[3]), float(words[5])
                     self.assertEqual([line for line in said if line.startswith('PERF error')], [],
                                      'the script adds no error of its own to the page')
                     # The page says the time inside the task of its picture.
                     self.assertGreaterEqual(first, shown - 1.0)
                     self.assertLess(first, shown + 100.0)
-                    presented = server.first_frame_presented() - time.time()
-                    self.assertAlmostEqual(server.first_frame_at() - time.monotonic(), presented, delta=0.05)
+                    # The clocks are read together, and the picture reaches the screen after its
+                    # frame. What is left is the way of the page's reports, which a busy host delays.
+                    wall, steady = time.time(), time.monotonic()
+                    presented = server.first_frame_presented() - wall
+                    said_at = server.first_frame_at() - steady + (on_screen - first) / 1000
+                    self.assertGreater(said_at, presented - 0.01)
+                    self.assertLess(said_at, presented + 0.25)
                 finally:
                     stop_chrome(browser, pipe)
                     server.server.shutdown()

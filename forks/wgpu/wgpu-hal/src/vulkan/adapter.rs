@@ -4,7 +4,7 @@ use core::{ffi::CStr, marker::PhantomData};
 use ash::{ext, google, khr, vk};
 use wgpu_sync::Mutex;
 
-use crate::{vulkan::semaphore_list::SemaphoreList, AllocationSizes};
+use crate::vulkan::semaphore_list::SemaphoreList;
 
 use super::semaphore_list::SemaphoreListMode;
 
@@ -3301,28 +3301,19 @@ impl super::Adapter {
             catch_up_barrier: Mutex::new(None),
         };
 
-        let allocation_sizes = AllocationSizes::from_memory_hints(memory_hints);
         // A dedicated allocation names its resource, which Vulkan 1.1 made
         // core; without it every resource shares the allocator's blocks.
-        let dedicated_allocation_bytes =
-            if self.phd_capabilities.device_api_version >= vk::API_VERSION_1_1 {
-                allocation_sizes
-                    .min_host_memblock_size
-                    .min(allocation_sizes.min_device_memblock_size)
-                    / super::DEDICATED_ALLOCATION_BLOCK_SHARE
-            } else {
-                u64::MAX
-            };
-
-        let buffer_device_address = enabled_extensions.contains(&khr::buffer_device_address::NAME);
-
-        let mem_allocator = super::MemoryAllocators::new(
-            self.instance.raw.clone(),
+        let block_sizes = super::memory::BlockSizes::new(
+            memory_hints,
+            self.phd_capabilities.device_api_version >= vk::API_VERSION_1_1,
+        );
+        let mem_allocator = super::MemoryAllocator::new(
             shared.raw.clone(),
-            self.raw,
-            buffer_device_address,
-            allocation_sizes,
-        )?;
+            &mem_properties,
+            &self.phd_capabilities.properties.limits,
+            enabled_extensions.contains(&khr::buffer_device_address::NAME),
+            block_sizes,
+        );
 
         let desc_allocator = super::descriptor::DescriptorAllocator::new(
             if let Some(di) = self.phd_capabilities.descriptor_indexing {
@@ -3337,7 +3328,6 @@ impl super::Adapter {
             mem_allocator,
             desc_allocator: Mutex::new(desc_allocator),
             valid_ash_memory_types,
-            dedicated_allocation_bytes,
             naga_options,
             #[cfg(feature = "renderdoc")]
             render_doc: Default::default(),

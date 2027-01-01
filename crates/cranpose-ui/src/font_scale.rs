@@ -30,6 +30,8 @@
 //! holds no knots and `sp_to_dp` is the multiplication again — which is what
 //! those platforms actually do.
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 /// How many knots a curve keeps.
 ///
 /// The platform's own table has ten, and collapsing the points that sit on a
@@ -150,6 +152,7 @@ impl FontScaleCurve {
 
     /// A cheap identity for cache keys: two curves that convert identically
     /// share it, and one that does not is overwhelmingly unlikely to.
+    #[inline]
     pub fn fingerprint(self) -> u32 {
         self.fingerprint ^ self.scale.to_bits()
     }
@@ -160,11 +163,12 @@ impl FontScaleCurve {
     /// separately, an exact hit on a knot returns that knot, a size outside the
     /// table scales by the ratio of the nearest end, and everything between two
     /// knots is interpolated.
+    #[inline]
     pub fn sp_to_dp(self, sp: f32) -> f32 {
         if !sp.is_finite() {
             return sp;
         }
-        if self.knots.is_empty() {
+        if std::ptr::eq(self.knots, &NO_KNOTS) || self.knots.is_empty() {
             return sp * self.scale;
         }
         self.sp_to_dp_on_knots(sp)
@@ -206,7 +210,7 @@ fn compress(samples: &[(f32, f32)]) -> Option<Vec<(f32, f32)>> {
     }
     let mut previous_sp = 0.0f32;
     for (sp, dp) in samples {
-        if !sp.is_finite() || !dp.is_finite() || *sp <= previous_sp || *dp <= 0.0 {
+        if !sp.is_finite() || *sp <= previous_sp || !is_finite_positive(*dp) {
             return None;
         }
         previous_sp = *sp;

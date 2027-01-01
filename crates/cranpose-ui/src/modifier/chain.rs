@@ -45,7 +45,10 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
-use super::rare_chain_state::RareChainState;
+use super::rare_chain_state::{
+    RareRead, RareValue, RareWrite, drop_rare_slot, read_rare, sync_modifier_locals_fn,
+    take_pending_invalidations, write_rare,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum MountInvalidations {
@@ -86,15 +89,6 @@ const _: () = assert!(
     size_of::<ModifierChainHandle>() <= 56,
     "ModifierChainHandle stays at most 56 B"
 );
-
-#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
-fn drop_rare_slot(id: NonZeroU32) {
-    let _: Option<()> = crate::thread_state::try_with(|state| {
-        if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
-            rare_states.free(id);
-        }
-    });
-}
 
 impl Drop for ModifierChainHandle {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -226,37 +220,21 @@ impl ModifierChainHandle {
     }
 
     #[inline]
-    fn with_rare<R>(&self, default: R, read: impl FnOnce(&RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
-            return default;
-        };
-        crate::thread_state::with(|state| {
-            let states = state.rare_chain_states.borrow();
-            states.entry(id).map_or(default, read)
-        })
+    pub(crate) fn has_rare_state(&self) -> bool {
+        self.rare.is_some()
     }
 
     #[inline]
-    fn with_rare_mut<R>(&mut self, default: R, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
-            return default;
-        };
-        crate::thread_state::with(|state| {
-            let mut states = state.rare_chain_states.borrow_mut();
-            states.entry_mut(id).map_or(default, edit)
-        })
+    fn rare_bool(&self, query: RareRead) -> bool {
+        self.rare
+            .is_some_and(|id| matches!(read_rare(id, query), RareValue::Bool(true)))
     }
 
-    fn with_rare_or_insert<R>(&mut self, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        crate::thread_state::with(|state| {
-            let mut states = state.rare_chain_states.borrow_mut();
-            let id = *self.rare.get_or_insert_with(|| states.alloc());
-            edit(
-                states
-                    .entry_mut(id)
-                    .expect("allocated rare chain slot exists"),
-            )
-        })
+    #[inline]
+    fn clear_parent_data(&mut self) {
+        if self.rare.is_some() {
+            write_rare(&mut self.rare, RareWrite::ClearParentData);
+        }
     }
 
     #[inline]
@@ -336,9 +314,10 @@ impl ModifierChainHandle {
     // A context for an operation on the chain of node `node_id`, holding
     // what the chain's nodes asked for since the last one.
     pub(crate) fn context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
-        let pending = self.with_rare_mut(ModifierInvalidations::default(), |rare| {
-            std::mem::take(&mut rare.pending_invalidations)
-        });
+        let pending = match self.rare {
+            Some(id) => take_pending_invalidations(id),
+            None => ModifierInvalidations::default(),
+        };
         BasicModifierNodeContext::for_node(node_id, pending)
     }
 
@@ -353,7 +332,10 @@ impl ModifierChainHandle {
     fn keep_for_next(&mut self, mut context: BasicModifierNodeContext) {
         let invalidations = context.take_invalidations();
         if !invalidations.is_empty() {
-            self.with_rare_or_insert(|rare| rare.pending_invalidations = invalidations);
+            write_rare(
+                &mut self.rare,
+                RareWrite::PendingInvalidations(invalidations),
+            );
         }
     }
 
@@ -520,19 +502,25 @@ impl ModifierChainHandle {
 
     /// Enables or disables per-handle modifier debug logging.
     pub fn set_debug_logging(&mut self, enabled: bool) {
-        if enabled {
-            self.with_rare_or_insert(|rare| rare.debug_log = Some(log_chain));
-        } else {
-            self.with_rare_mut((), |rare| rare.debug_log = None);
+        if enabled || self.rare.is_some() {
+            write_rare(
+                &mut self.rare,
+                RareWrite::DebugLog(enabled.then_some(log_chain)),
+            );
         }
     }
 
     pub(crate) fn logs(&self) -> bool {
-        self.with_rare(false, |rare| rare.debug_log.is_some())
+        self.rare_bool(RareRead::HasDebugLog)
     }
 
     fn log_update(&self, modifier: &Modifier) {
-        let by_setter = self.with_rare(None, |rare| rare.debug_log);
+        let by_setter = self
+            .rare
+            .and_then(|id| match read_rare(id, RareRead::DebugLog) {
+                RareValue::DebugLog(log) => log,
+                _ => None,
+            });
         let log = by_setter.or_else(|| modifier_debug_enabled().then_some(log_chain as ChainLog));
         if let Some(log) = log {
             log(self, modifier);
@@ -542,7 +530,109 @@ impl ModifierChainHandle {
     // Moves the chain from node `previous` to the node `context` is for,
     // attaching its nodes again for the new id.
     pub(crate) fn has_pending_invalidations(&self) -> bool {
-        self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
+        self.rare_bool(RareRead::HasPendingInvalidations)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn ensure_fresh_revision(&mut self) -> u32 {
+        self.revision.get_or_insert(NonZeroU32::MIN).get()
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn can_init_fresh_chain(&self) -> bool {
+        !cfg!(feature = "inspection")
+            && self.chain.is_empty()
+            && !self.chain.is_attached()
+            && self.rare.is_none()
+            && self.revision.is_none()
+            && !modifier_debug_enabled()
+    }
+
+    pub(crate) fn init_fresh_packed(&mut self, packed: Packed) -> bool {
+        if !self.can_init_fresh_chain() {
+            return false;
+        }
+        let words = packed.to_chain_words();
+        if !self.chain.init_fresh_packed(&PACKED_CHAIN_CODEC, words) {
+            return false;
+        }
+        self.revision = Some(NonZeroU32::MIN);
+        if self
+            .chain
+            .capabilities()
+            .contains(NodeCapabilities::PARENT_DATA)
+        {
+            self.resolve();
+        }
+        true
+    }
+
+    pub(crate) fn init_fresh_text_node(
+        &mut self,
+        text: crate::widgets::StaticText,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+        density_id: u16,
+    ) -> Option<crate::text_modifier_node::TextSlabHandle> {
+        debug_assert!(
+            self.can_init_fresh_chain(),
+            "init_fresh_text_node requires caller to verify can_init_fresh_chain"
+        );
+        let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            let (slab, handle) = crate::text_modifier_node::alloc_slab_text_node_with_handle(
+                text, style, options, density_id,
+            );
+            if !self
+                .chain
+                .init_prepared_single_slab_node::<TextModifierElement>(caps, slab)
+            {
+                return None;
+            }
+            self.revision = Some(NonZeroU32::MIN);
+            Some(handle)
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        {
+            let text = text.into_annotated_initial();
+            let density = crate::density::density_by_id(density_id);
+            if self
+                .chain
+                .init_single_node_with::<TextModifierElement>(caps, |weak| {
+                    crate::text_modifier_node::TextModifierNode::with_self_handle(
+                        text, style, options, density, weak,
+                    )
+                })
+            {
+                self.revision = Some(NonZeroU32::MIN);
+            }
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) fn attach_made_without_nodes(&mut self) {
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
+        self.chain.mark_attached_without_nodes();
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
+        if self.rare.is_some()
+            || !self
+                .chain
+                .attach_unattached_single_leaf::<crate::text_modifier_node::TextModifierNode>()
+        {
+            return false;
+        }
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
+        true
     }
 
     pub(crate) fn move_to_node_on_mount(
@@ -553,7 +643,9 @@ impl ModifierChainHandle {
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
-            self.bump_revision();
+            if self.revision.is_none() {
+                self.revision = Some(NonZeroU32::MIN);
+            }
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
@@ -725,21 +817,31 @@ impl ModifierChainHandle {
     // The outermost node of each kind wins, as Compose folds
     // `modifyParentData` from the innermost node out.
     pub(crate) fn parent_data(&self) -> SharedParentData {
-        self.with_rare(SharedParentData::default(), |rare| rare.parent_data.clone())
+        match self.rare {
+            Some(id) => match read_rare(id, RareRead::ParentData) {
+                RareValue::ParentData(data) => data,
+                _ => SharedParentData::default(),
+            },
+            None => SharedParentData::default(),
+        }
     }
 
     fn set_parent_data(&mut self, data: cranpose_ui_layout::ParentData) {
         if data == cranpose_ui_layout::ParentData::default() {
-            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
+            self.clear_parent_data();
             return;
         }
-        self.with_rare_or_insert(|rare| rare.parent_data.set(data));
+        write_rare(&mut self.rare, RareWrite::ParentData(data));
     }
 
     /// The chain's modifier locals, or `None` while it has never provided or
     /// read one.
     pub fn modifier_locals_handle(&self) -> Option<ModifierLocalsHandle> {
-        self.with_rare(None, |rare| rare.modifier_locals.clone())
+        self.rare
+            .and_then(|id| match read_rare(id, RareRead::ModifierLocals) {
+                RareValue::ModifierLocals(locals) => locals,
+                _ => None,
+            })
     }
 
     // Brings the chain's modifier locals up to date, making their manager
@@ -748,17 +850,14 @@ impl ModifierChainHandle {
         &mut self,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
     ) -> ModifierInvalidations {
-        let has_locals = self.with_rare(false, |rare| rare.modifier_locals.is_some());
+        let Some(sync_locals) = sync_modifier_locals_fn() else {
+            return ModifierInvalidations::new();
+        };
+        let has_locals = self.rare_bool(RareRead::HasModifierLocals);
         if !has_locals && !self.chain.has_capability(NodeCapabilities::MODIFIER_LOCALS) {
             return ModifierInvalidations::new();
         }
-        let locals = self.with_rare_or_insert(|rare| {
-            Rc::clone(
-                rare.modifier_locals
-                    .get_or_insert_with(ModifierLocalsHandle::default),
-            )
-        });
-        locals.borrow_mut().sync(&self.chain, resolver)
+        sync_locals(&mut self.rare, &self.chain, resolver)
     }
 
     /// The chain's nodes in order, with the inspector record of the element
@@ -826,7 +925,7 @@ impl ModifierChainHandle {
     fn resolve(&mut self) {
         // Most chains hold none: theirs is the default data, kept as none.
         if !self.chain.has_capability(NodeCapabilities::PARENT_DATA) {
-            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
+            self.clear_parent_data();
             return;
         }
         let data = resolution::resolve_parent_data(&self.chain);

@@ -32,6 +32,10 @@ pub(crate) trait ScrollTarget {
         true
     }
 
+    fn can_overscroll(&self) -> bool {
+        self.can_scroll()
+    }
+
     fn can_consume(&self, gesture_delta: f32) -> bool {
         let _ = gesture_delta;
         self.can_scroll()
@@ -121,7 +125,11 @@ impl ScrollTarget for NestedTarget {
     }
 
     fn can_scroll(&self) -> bool {
-        self.target.can_scroll()
+        true
+    }
+
+    fn can_overscroll(&self) -> bool {
+        self.target.can_overscroll()
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {

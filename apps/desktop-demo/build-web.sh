@@ -73,6 +73,11 @@ WASM_PACK_LOG_LEVEL="${WASM_PACK_LOG_LEVEL:-error}"
 enable_local_tmpdir
 enable_local_cargo_job_limit
 
+# wasm-pack keeps the snippets of an earlier build, whose folders have another
+# name after a new version or profile. The page would ship both.
+[ "$BUILD_VARIANT" = "cpu" ] || rm -rf "$SCRIPT_DIR/pkg/snippets"
+[ "$BUILD_VARIANT" = "gpu" ] || rm -rf "$SCRIPT_DIR/pkg/cpu/snippets"
+
 if [ "$BUILD_MODE" = "fast" ]; then
     enable_local_sccache
     if [ -n "${TMPDIR:-}" ]; then

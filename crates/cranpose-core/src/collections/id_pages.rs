@@ -185,29 +185,44 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
             .expect("page checked present above")
     }
 
+    #[inline]
+    fn write_held_entry(
+        page: &mut Page<T, PAGE>,
+        occupied: &mut usize,
+        entry_index: usize,
+        value: T,
+    ) {
+        let entry = &mut page.entries[entry_index];
+        let was_vacant = entry.is_vacant();
+        *entry = value;
+        if was_vacant {
+            page.occupied += 1;
+            *occupied += 1;
+        }
+    }
+
     /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
-    #[cold]
-    #[inline(never)]
+    #[inline]
     pub fn insert_held(&mut self, id: usize, value: T) {
         debug_assert!(
             !value.is_vacant(),
             "insert_held requires a non-vacant value"
         );
         let (directory_index, page_index, entry_index) = split::<PAGE, DIRECTORY>(id);
-        let page = Self::ensure_page_mut(
+        if let Some(Some(directory)) = self.directories.get_mut(directory_index)
+            && let Some(page) = directory.pages[page_index].as_deref_mut()
+        {
+            Self::write_held_entry(page, &mut self.occupied, entry_index, value);
+            return;
+        }
+        let page = Self::allocate_page(
             &mut self.directories,
             &mut self.pages,
             &mut self.spare,
             directory_index,
             page_index,
         );
-        let entry = &mut page.entries[entry_index];
-        let was_vacant = entry.is_vacant();
-        *entry = value;
-        if was_vacant {
-            page.occupied += 1;
-            self.occupied += 1;
-        }
+        Self::write_held_entry(page, &mut self.occupied, entry_index, value);
     }
 
     /// Changes `id`'s entry, allocating its page if it has none and freeing

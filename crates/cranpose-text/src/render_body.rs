@@ -116,6 +116,7 @@ impl RenderBody {
 }
 
 // The hash of a plain `text`: that of `text` with no styles.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub(crate) fn plain_render_hash(text: &str) -> u64 {
     let mut hasher = FxHasher::default();
     text.hash(&mut hasher);

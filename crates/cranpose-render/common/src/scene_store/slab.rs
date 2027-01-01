@@ -10,6 +10,8 @@ use cranpose_core::collections::growth_slack::GrowthSlack;
 const SLAB_CHUNK_SHIFT: usize = 10;
 const SLAB_CHUNK_LEN: usize = 1 << SLAB_CHUNK_SHIFT;
 const SLAB_CHUNK_MASK: usize = SLAB_CHUNK_LEN - 1;
+// The room the first chunk starts with, and grows from.
+const FIRST_CHUNK_ROOM: usize = 16;
 
 #[inline]
 const fn chunk_pos(index: usize) -> (usize, usize) {
@@ -127,12 +129,12 @@ impl<T> SlabSlots<T> for ChunkedSlots<T> {
             .last()
             .is_none_or(|chunk| chunk.len() == SLAB_CHUNK_LEN)
         {
-            let chunk = if self.chunks.is_empty() {
-                Vec::new()
+            let room = if self.chunks.is_empty() {
+                FIRST_CHUNK_ROOM
             } else {
-                Vec::with_capacity(SLAB_CHUNK_LEN)
+                SLAB_CHUNK_LEN
             };
-            self.chunks.push(chunk);
+            self.chunks.push(Vec::with_capacity(room));
         }
         self.chunks
             .last_mut()

@@ -189,7 +189,9 @@ impl NodeSourceInterner {
         reason = "the shift leaves log2(slots) bits, fewer than usize holds"
     )]
     fn home(key: Key, slots: usize) -> usize {
-        (key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros())) as usize
+        ((key.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (u64::BITS - slots.trailing_zeros()))
+            as usize)
+            & (slots - 1)
     }
 
     #[inline]
@@ -234,7 +236,6 @@ impl NodeSourceInterner {
         }
     }
 
-    #[inline]
     pub(super) fn lookup(&self, key: Key) -> Option<u16> {
         match self.probe(key) {
             Probe::Found(id) => Some(id),
@@ -245,6 +246,16 @@ impl NodeSourceInterner {
 
     #[inline]
     pub(super) fn intern(&mut self, key: Key) -> u16 {
+        let home = Self::home(key, NEAR_SLOTS);
+        if self.near_keys[home] == key {
+            return self.near_ids[home];
+        }
+        self.intern_slow(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn intern_slow(&mut self, key: Key) -> u16 {
         match self.probe(key) {
             Probe::Found(id) => id,
             Probe::Vacant(slot) => self.insert(key, slot),

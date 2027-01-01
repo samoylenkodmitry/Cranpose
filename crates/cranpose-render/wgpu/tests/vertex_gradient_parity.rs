@@ -36,7 +36,7 @@ fn full(side: f32) -> Rect {
 fn ramp(index: usize, rect: Rect) -> Brush {
     let (from, to) = RAMPS[index % RAMPS.len()];
     let colors = vec![from, to];
-    match index % 6 {
+    let brush = match index % 6 {
         0 => Brush::vertical_gradient(colors, 0.0, rect.height),
         1 => Brush::horizontal_gradient(colors, 0.0, rect.width),
         2 => Brush::linear_gradient(colors),
@@ -48,7 +48,8 @@ fn ramp(index: usize, rect: Rect) -> Brush {
             TileMode::Clamp,
         ),
         _ => Brush::vertical_gradient_tiled(colors, -3.0, rect.height + 5.0, TileMode::Mirror),
-    }
+    };
+    brush.over(rect)
 }
 
 fn scene(side: f32, columns: usize, rows: usize) -> Vec<DrawPrimitive> {

@@ -35,7 +35,7 @@ mod semantics_details;
 mod semantics_labels;
 mod semantics_tree;
 mod semantics_update;
-mod subcompose_measure;
+pub(crate) mod subcompose_measure;
 mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
@@ -52,7 +52,6 @@ use cranpose_foundation::{
 use cranpose_ui_layout::Constraints;
 use direct_parts::LayoutNodeVisit;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
-use intrinsic_pass::policy_intrinsic;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
@@ -74,7 +73,7 @@ pub use self::{
     layout_node_data::{LayoutNodeData, LayoutNodeKind},
     layout_tree_build::build_layout_tree_from_applier,
     node_semantics::node_semantics_from_applier,
-    reveal::can_skip_scroll_reveal_from_applier,
+    reveal::{bounds_in_container_from_applier, can_skip_scroll_reveal_from_applier},
     semantics_details::SemanticsDetails,
     semantics_update::{build_semantics_tree_from_applier, update_semantics_tree_from_applier},
 };
@@ -795,6 +794,16 @@ impl LayoutBuilderState {
         }
     }
 
+    #[inline]
+    pub(in crate::layout) fn context(&self) -> &AppContext {
+        &self.context
+    }
+
+    #[inline]
+    pub(in crate::layout) fn has_child_error(&self) -> bool {
+        self.child_error.is_set()
+    }
+
     fn with_applier_result<R>(
         &self,
         f: impl FnOnce(&mut MemoryApplier) -> Result<R, NodeError>,
@@ -808,7 +817,7 @@ impl LayoutBuilderState {
         f(&mut applier)
     }
 
-    fn measure_subcompose_node(
+    pub(super) fn measure_subcompose_node(
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
@@ -922,7 +931,7 @@ impl LayoutBuilderState {
         if let Some(measured) = self.measure_layout_node(node_id, constraints, query)? {
             return Ok(measured);
         }
-        self.measure_subcompose_node(node_id, constraints)
+        subcompose_measure::measure_if_registered(self, node_id, constraints)
     }
 
     #[inline(never)]

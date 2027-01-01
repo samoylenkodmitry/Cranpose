@@ -1,7 +1,7 @@
 // Syncs a parent's child records to the children in the applier when the
 // parent's child list changed or holds a non-layout child.
 
-use cranpose_core::{MemoryApplier, Node};
+use cranpose_core::{MemoryApplier, Node, NodeId};
 
 use super::{DeferredParentDataDrop, LayoutChildBinding};
 use crate::{
@@ -16,23 +16,28 @@ use crate::{
 pub(in crate::layout) fn sync_layout_children_into(
     applier: &MemoryApplier,
     parent: &LayoutNode,
+    parent_id: NodeId,
     parts: &LayoutParts,
     runtime_state: &mut LayoutRuntimeState,
     dropped_data: &mut DeferredParentDataDrop,
 ) {
-    let Some(list) = runtime_state.children_for_pass(parent.children_len(), dropped_data) else {
+    let count = parent.children_len();
+    if count == 0 {
+        runtime_state.children.truncate(parent_id, 0, dropped_data);
         parts.cache().clear_has_children();
         if !Node::is_virtual(parent) {
             parts.cache().clear_children_dirty();
         }
         return;
-    };
+    }
+    let list = &mut runtime_state.children;
+    list.reserve_for(count);
     let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
     let mut subcompose_nodes = None;
     let mut bound = 0usize;
     let mut all_bound = true;
     for child_id in parent.children() {
-        if !list.is_still_bound((bound, child_id)) {
+        if !list.is_still_bound(parent_id, (bound, child_id)) {
             let binding = if let Some(node) = layout_nodes.get(child_id) {
                 layout_node_binding(node)
             } else if let Some(node) = subcompose_nodes
@@ -44,11 +49,11 @@ pub(in crate::layout) fn sync_layout_children_into(
                 all_bound = false;
                 continue;
             };
-            list.bind((bound, child_id), binding, dropped_data);
+            list.bind(parent_id, (bound, child_id), binding, dropped_data);
         }
         bound += 1;
     }
-    list.truncate(bound, dropped_data);
+    list.truncate(parent_id, bound, dropped_data);
     if bound > 0 {
         parts.cache().mark_has_children();
     } else {

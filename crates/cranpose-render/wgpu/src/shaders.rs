@@ -41,6 +41,11 @@ built_in! {
     EXTERNAL_FRAME_ENCODE = EXTERNAL_FRAME_ENCODE_WGSL;
 }
 
+pub(crate) const TEXEL_BLIT: ShaderCode = ShaderCode::static_wgsl(
+    || Cow::Borrowed(wgsl::TEXEL_BLIT_WGSL),
+    cranpose_ui_graphics::runtime_shader_source_hash(wgsl::TEXEL_BLIT_WGSL),
+);
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 built_in! {
     PRE_CLEAR = PRE_CLEAR_WGSL;

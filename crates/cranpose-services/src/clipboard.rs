@@ -3,11 +3,11 @@
 //!
 //! Desktop, Android, and iOS hosts read the system clipboard synchronously
 //! through [`read_clipboard`] and write rich payloads through
-//! [`write_clipboard`]. Asynchronous or browser hosts publish incoming paste
-//! payloads through [`publish_clipboard_paste`] and support
-//! [`request_clipboard_paste`], which applications collect via
-//! [`rememberClipboardPastes`] or [`observe_clipboard_pastes`] without
-//! platform conditionals.
+//! [`write_clipboard`]. The browser answers [`request_clipboard_paste`] later.
+//!
+//! On every host a paste by keyboard or by the text menu reaches
+//! [`rememberClipboardPastes`] and [`observe_clipboard_pastes`] when it brings
+//! files, or when no focused text field takes its text.
 
 use std::{
     path::PathBuf,
@@ -193,7 +193,8 @@ pub struct ClipboardCapabilities {
     pub can_read_html: bool,
     /// Whether [`write_clipboard`] supports writing rich payloads.
     pub can_write_rich: bool,
-    /// Whether the host delivers asynchronous paste events to [`rememberClipboardPastes`].
+    /// Whether the paste shortcut and the Paste action of the text menu reach
+    /// [`rememberClipboardPastes`].
     pub emits_paste_events: bool,
 }
 
@@ -207,7 +208,7 @@ impl ClipboardCapabilities {
             can_read_images: true,
             can_read_html: true,
             can_write_rich: true,
-            emits_paste_events: false,
+            emits_paste_events: true,
         }
     }
 }

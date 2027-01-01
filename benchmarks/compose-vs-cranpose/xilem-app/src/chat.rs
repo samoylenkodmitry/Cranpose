@@ -294,7 +294,11 @@ fn spinner() -> &'static ImageBrush {
     SPINNER.get_or_init(|| {
         let side = (CHAT_SPINNER_SIZE * 4.0) as u32;
         let mut pixels = tiny_skia::Pixmap::new(side, side).expect("a spinner of some size");
-        match usvg::Tree::from_str(CHAT_SVG, &usvg::Options::default()) {
+        match usvg::Tree::from_str(
+            CHAT_SVG,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        ) {
             Ok(tree) => resvg::render(
                 &tree,
                 tiny_skia::Transform::from_scale(

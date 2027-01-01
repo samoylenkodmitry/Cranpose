@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
-use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
+use winit::{dpi::PhysicalSize, event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 use super::{
     defer_window_redraw, occlusion_leaves_a_frame_owed, primary_present::PrimaryPresent,
@@ -10,10 +10,41 @@ use super::{
 };
 use crate::app_launcher::AppSettings;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ResizeReason {
+    SurfaceResized,
+    ScaleFactorChanged,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResizeAction {
+    Collapse,
+    Ignore,
+    UpdateViewport,
+    ReconfigureSurface,
+}
+
+fn surface_resize_action(
+    configured_extent: Option<(u32, u32)>,
+    next: (u32, u32),
+    reason: ResizeReason,
+) -> ResizeAction {
+    if next.0 == 0 || next.1 == 0 {
+        return ResizeAction::Collapse;
+    }
+    let unchanged = configured_extent == Some(next);
+    match (reason, unchanged) {
+        (ResizeReason::SurfaceResized, true) => ResizeAction::Ignore,
+        (ResizeReason::ScaleFactorChanged, true) => ResizeAction::UpdateViewport,
+        (_, false) => ResizeAction::ReconfigureSurface,
+    }
+}
+
 // The primary window's surface, its configuration and the viewport a
 // headless run asks for in place of the window's.
 pub(super) struct PrimarySurface<'a> {
     pub(super) window: &'a Arc<dyn Window>,
+    pub(super) scale_factor: f64,
     pub(super) surface: &'a mut PrimaryPresent,
     pub(super) config: &'a mut wgpu::SurfaceConfiguration,
     pub(super) viewport_override: Option<(f32, f32)>,
@@ -23,13 +54,49 @@ impl PrimarySurface<'_> {
     // Configures the surface at `width` by `height` and gives `app` the
     // viewport that size shows.
     pub(super) fn configure(&mut self, app: &mut AppShell<WgpuRenderer>, width: u32, height: u32) {
-        let viewport = viewport_for_surface_size(
-            self.viewport_override,
-            width,
-            height,
-            self.window.scale_factor(),
-        );
+        if width == 0 || height == 0 {
+            self.surface.mark_collapsed();
+            return;
+        }
+        let viewport =
+            viewport_for_surface_size(self.viewport_override, width, height, self.scale_factor);
         configure_app_surface_size(app, self.surface, self.config, width, height, viewport);
+    }
+
+    // Updates `app`'s logical viewport for `width` by `height` without
+    // recreating the swapchain when the physical surface extent did not change.
+    pub(super) fn update_viewport(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        width: u32,
+        height: u32,
+    ) {
+        let viewport =
+            viewport_for_surface_size(self.viewport_override, width, height, self.scale_factor);
+        update_app_viewport(app, width, height, viewport);
+    }
+
+    pub(super) fn apply_resize(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        size: PhysicalSize<u32>,
+        reason: ResizeReason,
+        primary_surface_dirty: &mut bool,
+        primary_redraw_pending: &mut bool,
+    ) {
+        let (width, height) = (size.width, size.height);
+        match surface_resize_action(self.surface.configured_extent(), (width, height), reason) {
+            ResizeAction::Collapse => {
+                self.surface.mark_collapsed();
+                return;
+            }
+            ResizeAction::Ignore => return,
+            ResizeAction::UpdateViewport => self.update_viewport(app, width, height),
+            ResizeAction::ReconfigureSurface => self.configure(app, width, height),
+        }
+        *primary_surface_dirty = true;
+        *primary_redraw_pending = false;
+        request_redraw_once(self.window, primary_redraw_pending);
     }
 
     // Whether the window draws no frame on this redraw: `gate` holds it
@@ -116,23 +183,6 @@ fn viewport_for_surface_size(
     requested_viewport.unwrap_or_else(|| surface_logical_viewport_size(width, height, scale_factor))
 }
 
-pub(super) fn apply_primary_surface_resize(
-    app: &mut AppShell<WgpuRenderer>,
-    primary: &mut PrimarySurface<'_>,
-    width: u32,
-    height: u32,
-    primary_surface_dirty: &mut bool,
-    primary_redraw_pending: &mut bool,
-) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    primary.configure(app, width, height);
-    *primary_surface_dirty = true;
-    *primary_redraw_pending = false;
-    request_redraw_once(primary.window, primary_redraw_pending);
-}
-
 pub(super) fn present_primary_frame_owed_while_hidden(
     event: &WindowEvent,
     primary: &PrimarySurface<'_>,
@@ -142,9 +192,6 @@ pub(super) fn present_primary_frame_owed_while_hidden(
     if let WindowEvent::Occluded(occluded) = event
         && occlusion_leaves_a_frame_owed(*occluded)
     {
-        if let Some(surface) = primary.surface.inline() {
-            surface.forget_presented_images();
-        }
         *surface_dirty = true;
         *redraw_pending = false;
         request_redraw_once(primary.window, redraw_pending);
@@ -164,3 +211,7 @@ pub(super) fn primary_viewport_for_surface_size(
         scale_factor,
     )
 }
+
+#[cfg(test)]
+#[path = "tests/primary_surface_tests.rs"]
+mod tests;

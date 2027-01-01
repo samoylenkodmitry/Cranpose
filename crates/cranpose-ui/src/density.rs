@@ -19,6 +19,7 @@
 //! the pixel side, which is the only side where rounding means anything.
 
 use cranpose_core::{CompositionLocalProvider, StaticCompositionLocal, staticCompositionLocalOf};
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::{ceil_to_grid, round_to_grid};
 
 use crate::font_scale::FontScaleCurve;
@@ -60,7 +61,7 @@ impl Density {
     /// a plain multiplier, which is what it is wherever the platform reports no
     /// conversion of its own.
     pub fn new(density: f32, font_scale: f32) -> Self {
-        let font_scale = if font_scale.is_finite() && font_scale > 0.0 {
+        let font_scale = if is_finite_positive(font_scale) {
             font_scale
         } else {
             1.0
@@ -72,7 +73,7 @@ impl Density {
     /// than a multiplier. See [`crate::font_scale`].
     pub fn with_curve(density: f32, font_scale: FontScaleCurve) -> Self {
         Self {
-            density: if density.is_finite() && density > 0.0 {
+            density: if is_finite_positive(density) {
                 density
             } else {
                 1.0
@@ -152,7 +153,7 @@ impl Density {
 
 impl Default for Density {
     fn default() -> Self {
-        Self::new(1.0, 1.0)
+        Self::DEFAULT
     }
 }
 
@@ -202,7 +203,7 @@ pub(crate) fn intern_density(density: Density) -> u16 {
 }
 
 #[inline]
-pub(crate) fn common_density_id(density: &Density) -> Option<u16> {
+fn common_density_id(density: &Density) -> Option<u16> {
     if !density.font_scale.is_default() {
         return None;
     }

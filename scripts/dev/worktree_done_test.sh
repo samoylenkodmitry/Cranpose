@@ -28,6 +28,9 @@ trap cleanup EXIT
 # The tests run git, which inherits a hook's GIT_DIR/GIT_INDEX_FILE when this
 # runs from a pre-commit hook and would then act on the real repository.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+# Nor does the host's own git configuration reach it: with `core.fsmonitor` on,
+# git on a busy machine can miss a file that changed a moment before.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 origin="$root/origin.git"
 git init -q --bare "$origin"
@@ -36,6 +39,9 @@ git init -q -b main "$main"
 git -C "$main" config user.email t@t
 git -C "$main" config user.name t
 git -C "$main" config commit.gpgsign false
+# A commit starts maintenance in the background, which would count as a process
+# that uses the worktree.
+git -C "$main" config maintenance.auto false
 echo seed > "$main/seed.txt"
 git -C "$main" add -A
 git -C "$main" commit -qm seed
@@ -165,6 +171,11 @@ mkdir -p "$wt/target-extra/debug"
 printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$wt/target-extra/CACHEDIR.TAG"
 check "a dry salvage succeeds" "$(status_of "$DONE" --dry-run --salvage "$salvage" "$wt")" "0"
 check "a dry salvage removes and stashes nothing" "$(present "$wt")/$(stashes left-dirty)" "present/0"
+git -C "$main" config maintenance.auto true
+GIT_TRACE="$root/trace" "$DONE" --dry-run --salvage "$salvage" "$wt" >/dev/null
+git -C "$main" config maintenance.auto false
+check "its fetch starts no maintenance in the worktree" \
+    "$(grep -c ' fetch ' "$root/trace" | sed 's/[1-9][0-9]*/some/')/$(grep -c 'maintenance run' "$root/trace")" "some/0"
 check "uncommitted work is salvaged" "$(status_of "$DONE" --salvage "$salvage" "$wt")" "0"
 check "the salvaged worktree is gone" "$(present "$wt")" "gone"
 check "its changes are in one stash entry" "$(stashes left-dirty)" "1"

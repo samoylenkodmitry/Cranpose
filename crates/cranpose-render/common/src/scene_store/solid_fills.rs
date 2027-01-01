@@ -193,10 +193,10 @@ impl SolidFill {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl super::SceneStore {
+    #[inline(never)]
     pub(crate) fn add_background_shapes(
         &mut self,
-        rect: Rect,
-        radii: Option<CornerRadii>,
+        (rect, radii): (Rect, Option<CornerRadii>),
         color: Color,
     ) -> (super::Item, Option<Rect>) {
         if let Some(fill) = SolidFill::try_pack(rect, radii, color) {
@@ -228,7 +228,7 @@ impl super::SceneStore {
             }
             self.prepare_own_redraw(record_id);
             self.solid_fills.remove(item.index());
-            return self.add_background_shapes(rect, radii, color).0;
+            return self.add_background_shapes((rect, radii), color).0;
         }
         let print = background_print((rect, radii), color);
         if self.shape_runs[item.index()].print == print {

@@ -4,7 +4,7 @@ use cranpose_ui::ImageBitmap;
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{EventLoop, run_on_demand::EventLoopExtRunOnDemand},
+    event_loop::EventLoop,
     platform::x11::EventLoopBuilderExtX11,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::WindowAttributes,
@@ -89,9 +89,10 @@ impl ApplicationHandler for HoverBack {
         probe.flush().expect("flush");
 
         let mut cursors = DesktopCursors::new(CustomCursorSize::AsDrawn);
-        cursors.apply(event_loop, window, &solid(RED));
-        cursors.apply(event_loop, window, &solid(BLUE));
-        cursors.apply(event_loop, window, &solid(RED));
+        let scale = window.scale_factor();
+        cursors.apply(event_loop, window, scale, &solid(RED));
+        cursors.apply(event_loop, window, scale, &solid(BLUE));
+        cursors.apply(event_loop, window, scale, &solid(RED));
         self.shown = Some(shown_cursor(&probe, RED));
         event_loop.exit();
     }
@@ -107,7 +108,11 @@ fn a_custom_cursor_shows_again_after_the_window_showed_another() {
         .build()
         .expect("X11 event loop");
     let mut app = HoverBack::default();
-    event_loop.run_app_on_demand(&mut app).expect("event loop");
+    event_loop
+        .run_on_demand_ext()
+        .expect("run on demand")
+        .run_app_on_demand(&mut app)
+        .expect("event loop");
 
     assert_eq!(
         app.shown,

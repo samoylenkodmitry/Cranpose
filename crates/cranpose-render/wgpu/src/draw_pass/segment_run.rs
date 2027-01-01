@@ -26,27 +26,32 @@ pub(super) struct ArenaClip {
 }
 
 impl ArenaClip {
-    // How the clip of `placement`, whose scissor is `scissor`, applies to a
+    // How the clip of `placement`, whose scissor `scissor` gives, applies to a
     // run in no slot: the scissor paints the run. A rounding that no clip
     // above cuts takes none: the shape stage tests its whole rect, keeping
     // no pixel the scissor would cut, and the runs of many rounded layers
     // paint together.
     pub(super) fn unslotted(
         placement: &crate::scene::Placement,
-        scissor: Option<TargetRect>,
+        scissor: impl FnOnce() -> Option<TargetRect>,
         chunk: Option<TargetRect>,
     ) -> Self {
         let paint = Self::unslotted_paint(placement, scissor);
         Self::from_unslotted(placement, paint, ClipHold::Cut, chunk)
     }
 
+    #[inline]
     pub(super) fn unslotted_paint(
         placement: &crate::scene::Placement,
-        scissor: Option<TargetRect>,
+        scissor: impl FnOnce() -> Option<TargetRect>,
     ) -> Option<TargetRect> {
-        scissor.filter(|_| !placement.clip_rounded() || placement.rounding_cut())
+        if placement.clip_rounded() && !placement.rounding_cut() {
+            return None;
+        }
+        scissor()
     }
 
+    #[inline]
     pub(super) fn from_unslotted(
         placement: &crate::scene::Placement,
         paint: Option<TargetRect>,

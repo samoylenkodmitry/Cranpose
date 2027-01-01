@@ -4,9 +4,9 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::{
     ArcGeometry, BlendMode, Brush, Color, CornerRadii, DrawPrimitive, GroupMarker, LineGeometry,
-    Point, Rect, ShapeRecordBody, ShapeRecordCurve, SliceSide, Stroke, StrokeCap, StrokeJoin, TAU,
-    TileMode, arc_band,
-    float::{at_least, within},
+    Point, Rect, ScopeBrush, ShapeRecordBody, ShapeRecordCurve, SliceSide, Stroke, StrokeCap,
+    StrokeJoin, TAU, TileMode, arc_band,
+    float::{at_least, is_finite_positive, within},
     vertex_gradient,
 };
 
@@ -598,8 +598,9 @@ pub struct BrushRecord {
     pub stop_start: u32,
     /// Number of stops the brush has.
     pub stop_count: u32,
-    /// Linear: start x, start y, end x, end y. Radial: centre x, centre y,
-    /// radius, 0. Sweep: centre x, centre y, 0, 0.
+    /// The gradient's points, in the coordinates of the records. Linear:
+    /// start x, start y, end x, end y. Radial: centre x, centre y, radius, 0.
+    /// Sweep: centre x, centre y, 0, 0.
     pub params: [f32; 4],
     /// The app's explicit stop positions in
     /// [`RecordTables::explicit_stops`], when it gave any; `explicit_len`
@@ -966,13 +967,13 @@ impl ShapeRecorder {
                 rect,
                 brush,
                 stroke,
-            } => self.push_rect(rect, &brush, stroke, blend_mode),
+            } => self.push_rect(rect, brush.in_scope(rect), stroke, blend_mode),
             DrawPrimitive::RoundRect {
                 rect,
                 brush,
                 radii,
                 stroke,
-            } => self.push_round_rect(rect, &brush, radii, stroke, blend_mode),
+            } => self.push_round_rect(rect, brush.in_scope(rect), radii, stroke, blend_mode),
             DrawPrimitive::Arc {
                 rect,
                 brush,
@@ -985,7 +986,7 @@ impl ShapeRecorder {
             } => self.push_arc(
                 rect,
                 &ArcRecordArgs {
-                    brush: &brush,
+                    brush: brush.in_scope(rect),
                     center,
                     radius,
                     start_angle,
@@ -996,24 +997,23 @@ impl ShapeRecorder {
                 },
             ),
             DrawPrimitive::Line {
+                rect,
                 brush,
                 start,
                 end,
                 stroke,
-                ..
             } => self.push_line(
                 &LineGeometry::new(start, end, stroke),
-                &brush,
+                brush.in_scope(rect),
                 stroke,
                 blend_mode,
             ),
-            DrawPrimitive::Trapezoid {
-                rect,
-                brush,
-                trapezoid,
-            } => {
-                self.push_path(rect, &SliceSide::pair_of(&trapezoid), &brush, blend_mode);
-                trapezoid.bounds()
+            DrawPrimitive::Trapezoid { brush, trapezoid } => {
+                let sides = SliceSide::pair_of(&trapezoid);
+                let from = self.tables_mut().shapes.push_sides(&sides);
+                let bounds = trapezoid.bounds();
+                self.push_path(from, brush.in_scope(bounds), blend_mode);
+                bounds
             }
             other => return Recorded::Other(other),
         })
@@ -1046,7 +1046,7 @@ impl ShapeRecorder {
     pub fn push_line(
         &mut self,
         line: &LineGeometry,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         stroke: Stroke,
         blend: BlendMode,
     ) -> Rect {
@@ -1063,7 +1063,7 @@ impl ShapeRecorder {
         // all `push_shape` grows the ends' box by.
         let bounds = line.bounds_around(ends, &frame);
         self.include_bounds(bounds);
-        let shading = self.brush_shading(&body, &curve);
+        let shading = self.brush_shading(&body);
         self.push_shaded(body, curve, [0.0; 4], (blend, shading), None);
         bounds
     }
@@ -1074,7 +1074,7 @@ impl ShapeRecorder {
     pub fn push_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         stroke: Option<Stroke>,
         blend: BlendMode,
     ) -> Rect {
@@ -1104,7 +1104,7 @@ impl ShapeRecorder {
     pub fn push_round_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         radii: CornerRadii,
         stroke: Option<Stroke>,
         blend: BlendMode,
@@ -1146,12 +1146,7 @@ impl ShapeRecorder {
                 arc_geometry,
             },
             ShapeRecordCurve {
-                radii: [
-                    radii.top_left,
-                    radii.top_right,
-                    radii.bottom_right,
-                    radii.bottom_left,
-                ],
+                radii: radii.clockwise(),
                 arc_normalized,
             },
             source,
@@ -1245,7 +1240,7 @@ impl ShapeRecorder {
     ) -> Rect {
         let coverage = record_coverage(&body);
         self.include_bounds(coverage);
-        let shading = self.brush_shading(&body, &curve);
+        let shading = self.brush_shading(&body);
         self.push_shaded(body, curve, source, (blend, shading), band_bucket);
         coverage
     }
@@ -1411,7 +1406,7 @@ impl ShapeRecorder {
     /// the gradient is affine over its quad; a slice of a path fill where it
     /// runs between two stops and clamps, which the slice's fragments clamp
     /// exactly as the gradient sampler does.
-    fn brush_shading(&self, body: &ShapeRecordBody, curve: &ShapeRecordCurve) -> BrushShading {
+    fn brush_shading(&self, body: &ShapeRecordBody) -> BrushShading {
         if body.brush == 0 {
             return BrushShading::Solid;
         }
@@ -1420,7 +1415,7 @@ impl ShapeRecorder {
             return BrushShading::Fragment;
         };
         let vertex = if is_trapezoid(body.flags) {
-            vertex_gradient::clamps_between_two_stops(brush, tables.stops(), curve.radii)
+            vertex_gradient::clamps_between_two_stops(brush, tables.stops())
         } else {
             body.flags & RECT_FILL_MASK == 0
                 && vertex_gradient::spans_quad(brush, tables.stops(), body.rect)
@@ -1436,10 +1431,10 @@ impl ShapeRecorder {
     /// itself for a solid brush, the first stop for a gradient, which is
     /// interned into the brush and stop tables.
     #[inline]
-    fn intern_brush(&mut self, brush: &Brush) -> (u32, [f32; 4]) {
-        match brush {
+    fn intern_brush(&mut self, brush: ScopeBrush<'_>) -> (u32, [f32; 4]) {
+        match brush.brush {
             Brush::Solid(color) => (0, [color.0, color.1, color.2, color.3]),
-            gradient => self.intern_gradient(GradientSource::Brush(gradient)),
+            _ => self.intern_gradient(GradientSource::Brush(brush)),
         }
     }
 
@@ -1450,7 +1445,7 @@ impl ShapeRecorder {
             GradientSource::Gradient(gradient) => *gradient,
             GradientSource::Brush(brush) => match Gradient::of(brush) {
                 Some(gradient) => gradient,
-                None => return (0, color_row(brush.colors())),
+                None => return (0, color_row(brush.brush.colors())),
             },
         };
         (self.push_gradient(gradient), color_row(gradient.colors))
@@ -1461,7 +1456,7 @@ impl ShapeRecorder {
 /// [`CommandRecorder::push_arc`].
 pub struct ArcRecordArgs<'a> {
     /// Paint for the arc.
-    pub brush: &'a Brush,
+    pub brush: ScopeBrush<'a>,
     /// Center of the circle the arc lies on, in scope coordinates.
     pub center: Point,
     /// Radius of the stroked centerline, or the outer radius of a filled sector, in scope
@@ -1495,8 +1490,7 @@ fn stroked_circle_ring(
     }
     let half = rect.width * 0.5;
     let radius = radii.top_left;
-    if !radius.is_finite()
-        || radius <= 0.0
+    if !is_finite_positive(radius)
         || (radius - half).abs() > CIRCLE_TOLERANCE
         || radii.top_right.to_bits() != radius.to_bits()
         || radii.bottom_right.to_bits() != radius.to_bits()

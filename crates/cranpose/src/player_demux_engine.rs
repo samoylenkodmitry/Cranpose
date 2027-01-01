@@ -183,8 +183,15 @@ impl<D: PacketDemuxer> NativePlaybackEngine for DemuxedEngine<D> {
         ctx: &mut StepContext<'_>,
     ) -> Result<bool, PlayerError> {
         self.drain_outputs(media, ctx.pending_video, ctx.audio);
-        let need_video =
-            media.video_decoder.is_some() && ctx.pending_video.len() < FRAME_QUEUE_DEPTH;
+        // With no audio buffer to fill, the next picture sets the pace. The decoder
+        // shares its finite surface pool with the screen. A full queue may never fit.
+        let video_only = media.audio_decoder.is_none();
+        let need_video = media.video_decoder.is_some()
+            && if video_only {
+                ctx.pending_video.is_empty()
+            } else {
+                ctx.pending_video.len() < FRAME_QUEUE_DEPTH
+            };
         let need_audio =
             media.audio_decoder.is_some() && ctx.audio.buffered_duration() < AUDIO_TARGET_BUFFER;
         if need_video || need_audio {
@@ -196,8 +203,8 @@ impl<D: PacketDemuxer> NativePlaybackEngine for DemuxedEngine<D> {
                     seek_target: ctx.seek_target,
                 };
                 match media.demux.feed_next_unit(&mut unit) {
-                    Some(true) => {}
-                    Some(false) => break,
+                    Some(true) if !video_only => {}
+                    Some(_) => break,
                     None => return Ok(true),
                 }
             }

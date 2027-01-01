@@ -1,17 +1,19 @@
+use std::ops::Range;
+
 use cranpose_ui_graphics::BlendMode;
 
 use super::{
-    CompositeBatchItem, CompositePassOptions, CompositeSampleMode, CompositeVariant,
-    EffectRenderer, PreparedCompositeDraw, PreparedProjectiveComposite, ProjectiveBlitUniforms,
-    ProjectiveBlitVertex, ProjectiveCompositeItem, ProjectiveVariant,
-    shader_specialization_enabled,
+    BlitKind, BlitVariant, CompositeBatchItem, CompositePassOptions, CompositeSampleMode,
+    CompositeVariant, EffectRenderer, PreparedCompositeDraw, PreparedProjectiveComposite,
+    ProjectiveBlitUniforms, ProjectiveBlitVertex, ProjectiveCompositeItem, ProjectiveVariant,
+    TexelLayer,
     uniform_values::composite_sampling_mode_value,
     upload_specs::{blit_uniform_spec, projective_blit_uniform_spec, projective_blit_vertex_spec},
 };
 use crate::{
     draw_pass::TrackedPass,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
-    frame_graph::{FrameCommandRecorder, UploadAllocatorId},
+    frame_graph::{BufferUpload, FrameCommandRecorder, UniformUpload, UploadAllocatorId},
     lazy_resource::Pending,
     pipeline_compiler::CompileLane,
     render::PassDepth,
@@ -29,19 +31,26 @@ impl CompositeMask {
     }
 }
 
-// Whether a blit samples nearest texels through no mask, which its own
-// specialized pipeline draws. On WebGL2, the general blit already returns
-// before the mask when unmasked, so one program serves both masked and
-// unmasked blits instead of linking a second program on the first masked card.
-pub(super) fn unmasked_nearest(
-    backend: wgpu::Backend,
-    sample_mode: CompositeSampleMode,
-    mask: CompositeMask,
-) -> bool {
-    backend != wgpu::Backend::Gl
-        && matches!(sample_mode, CompositeSampleMode::Nearest)
-        && matches!(mask, CompositeMask::None)
-        && shader_specialization_enabled()
+// Where a composite draw has its values: in uniforms of its own, or at a place
+// among the instances of the pass, which one draw reads for all of a texture.
+pub(super) enum CompositeValues {
+    Uniform(UniformUpload),
+    Texels(u32),
+}
+
+impl PreparedCompositeDraw {
+    // The instance of a texel copy.
+    pub(crate) fn texels(&self) -> Option<u32> {
+        match self.values {
+            CompositeValues::Uniform(_) => None,
+            CompositeValues::Texels(at) => Some(at),
+        }
+    }
+
+    // Whether the pipeline that draws one instance draws that of `other` too.
+    pub(crate) fn draws_with(&self, other: &Self) -> bool {
+        self.blend_mode == other.blend_mode && self.variant == other.variant
+    }
 }
 
 #[expect(
@@ -51,11 +60,31 @@ pub(super) fn unmasked_nearest(
 impl EffectRenderer {
     pub(crate) fn prepare_composite_draw<C: FrameCommandRecorder>(
         &mut self,
-        recorder: &mut C,
+        (recorder, layers): (&mut C, &mut Vec<TexelLayer>),
         device: &wgpu::Device,
         load_op: wgpu::LoadOp<wgpu::Color>,
         item: &CompositeBatchItem<'_>,
+        pixels: &super::blit_dest::BlitPixels,
     ) -> PreparedCompositeDraw {
+        let (variant, layer) = self.blit_of(device, item, pixels.reach);
+        self.prefetch_blit(CompileLane::WarmUp, device, item.blend_mode, variant);
+        let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
+            device,
+            &self.effect_texture_bind_group_layout,
+            &self.effect_linear_sampler,
+        );
+        let prepared = |values, scissor| PreparedCompositeDraw {
+            values,
+            scissor,
+            reach: pixels.reach,
+            blend_mode: item.blend_mode,
+            variant,
+        };
+        if let Some(layer) = layer {
+            layers.push(layer);
+            let at = u32::try_from(layers.len() - 1).expect("a pass has fewer layers");
+            return prepared(CompositeValues::Texels(at), None);
+        }
         let options = CompositePassOptions {
             alpha: item.alpha,
             load_op,
@@ -66,19 +95,8 @@ impl EffectRenderer {
             source_viewport: item.source_viewport,
             sample_mode: item.sample_mode,
         };
-        let variant = CompositeVariant::new(
-            options.unmasked_nearest(self.adapter_backend),
-            item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
-        );
-        self.prefetch_blit(CompileLane::WarmUp, device, item.blend_mode, variant);
         let mut uniforms = Self::composite_pass_uniforms(options);
         uniforms.depth[0] = item.depth.unwrap_or(0.0);
-        let sampler = &self.effect_linear_sampler;
-        let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
-            device,
-            &self.effect_texture_bind_group_layout,
-            sampler,
-        );
         let uniform = recorder.upload_uniform(
             UploadAllocatorId::Blit,
             blit_uniform_spec(),
@@ -86,12 +104,7 @@ impl EffectRenderer {
             &self.blit_uniform_bind_group_layout,
             bytemuck::bytes_of(&uniforms),
         );
-        PreparedCompositeDraw {
-            uniform,
-            scissor: item.scissor,
-            blend_mode: item.blend_mode,
-            variant,
-        }
+        prepared(CompositeValues::Uniform(uniform), pixels.scissor)
     }
 
     /// Builds, once the frame ends, the blit a later frame's composite of
@@ -108,14 +121,14 @@ impl EffectRenderer {
             CompileLane::Later,
             device,
             blend_mode,
-            CompositeVariant::new(
-                unmasked_nearest(
+            BlitVariant {
+                kind: BlitKind::of(
                     self.adapter_backend,
                     sample_mode,
                     CompositeMask::rounded(masked),
                 ),
-                PassDepth::Off,
-            ),
+                depth: PassDepth::Off,
+            },
         );
     }
 
@@ -129,7 +142,7 @@ impl EffectRenderer {
         (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
-        let variant = CompositeVariant {
+        let variant = BlitVariant {
             depth,
             ..draw.variant
         };
@@ -143,7 +156,7 @@ impl EffectRenderer {
         lane: CompileLane,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: BlitVariant,
     ) -> Option<Pending<wgpu::RenderPipeline>> {
         let (blit, _, _) = self.blit_pipeline_target(blend_mode, variant);
         blit.prefetch(lane, &self.compiler, self.adapter_backend, || {
@@ -211,8 +224,8 @@ impl EffectRenderer {
         &self,
         pass: &mut TrackedPass<'_, '_>,
         (device, viewport): (&wgpu::Device, (u32, u32)),
-        draw: &PreparedCompositeDraw,
-        texture: &wgpu::BindGroup,
+        (draw, instances): (&PreparedCompositeDraw, Range<u32>),
+        (texture, layers): (&wgpu::BindGroup, Option<&BufferUpload>),
     ) {
         let Some(pipeline) = self.blit_pipeline(device, draw.blend_mode, draw.variant) else {
             return;
@@ -220,10 +233,18 @@ impl EffectRenderer {
         pass.set_viewport(viewport);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, texture, &[]);
-        pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
+        match (&draw.values, layers) {
+            (CompositeValues::Uniform(uniform), _) => {
+                pass.set_bind_group(1, &uniform.bind_group, &[uniform.offset]);
+            }
+            (CompositeValues::Texels(_), Some(layers)) => {
+                pass.set_vertex_buffer(0, layers.slice());
+            }
+            (CompositeValues::Texels(_), None) => return,
+        }
         let (x, y, w, h) = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
         pass.set_scissor_rect(x, y, w, h);
-        pass.draw(0..4, 0..1);
+        pass.draw(0..4, instances);
     }
 
     pub(crate) fn prepare_projective_composite_draw<C: FrameCommandRecorder>(

@@ -253,6 +253,12 @@ impl super::RendererPipelines {
             .is_some_and(|landing| landing.has_released_barrier())
     }
 
+    pub(crate) fn settle_first_screen(&self) {
+        self.recorder.settle_first_screen();
+        #[cfg(target_arch = "wasm32")]
+        self.compiler.begin_recording();
+    }
+
     // Marks that this frame showed stand-ins or placeholders; the landing
     // barrier is armed once at frame end in `arm_awaited_landing`.
     pub(crate) fn await_landing_over_stand_ins(&self) {

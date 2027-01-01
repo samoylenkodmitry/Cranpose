@@ -8,12 +8,11 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
-    CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
-    LocalStateEntry, MutableState, Node, NodeError, NodeId, PassCommands, ProvidedValue,
-    RecomposeOptions, RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId,
-    SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
-    SubcomposeState, composer_context,
+    Applier, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue, CompositionLocal,
+    ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot, LocalStateEntry,
+    MutableState, Node, NodeError, NodeId, PassCommands, ProvidedValue, RecomposeOptions,
+    RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotTable, SlotsHost,
+    SnapshotStateList, SnapshotStateMap, StaticCompositionLocal, SubcomposeState, composer_context,
     composition_locals::{entry_value, provided_entry},
     runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
@@ -21,10 +20,11 @@ use crate::{
 
 mod below_group;
 mod composable_group;
+mod composed_scopes;
 pub(crate) mod detach;
 mod movable;
 mod movable_owners;
-mod parent_frame;
+mod parent_stack;
 mod pass;
 mod runtime_state;
 mod scope_frame;
@@ -32,16 +32,19 @@ mod subcompose_slot;
 mod subcompose_stack;
 mod value_slots;
 pub use composable_group::{ComposableGroup, ParameterChange};
+pub use composed_scopes::ComposedScopes;
 use movable::GroupEntry;
 pub(crate) use movable::{MovableLookup, PendingMovable, enable_movable_hooks, movable_retain_key};
 use movable_owners::{DroppedMovable, MovableOwners};
-use parent_frame::{InitialParentFrame, push_root_frame};
-pub(crate) use parent_frame::{ParentAttachMode, ParentFrame};
+use parent_stack::InitialParentFrame;
+pub(crate) use parent_stack::{ParentAttachMode, ParentStack};
 use pass::SlotHostPassGuard;
 pub(crate) use runtime_state::ComposerRuntimeState;
 pub(crate) use scope_frame::ScopeFrame;
 use subcompose_slot::{SubcomposeSite, subcompose_measure_slot, subcompose_slot_at};
-use subcompose_stack::{SubcomposeFrame, SubcomposeStack};
+use subcompose_stack::{
+    SubcomposeFrame, SubcomposeStack, SubcomposeStackGuard, take_subcompose_frame,
+};
 pub use value_slots::ValueSlotHandle;
 
 fn slots_storage_key(host: &SlotsHost) -> usize {
@@ -108,7 +111,7 @@ fn reparent_restored_scopes(
 #[derive(Default)]
 pub(crate) struct ComposerStacks {
     slot_hosts: Vec<Rc<SlotsHost>>,
-    parent_stack: Vec<ParentFrame>,
+    parent_stack: ParentStack,
     scope_stack: Vec<ScopeFrame>,
 }
 
@@ -149,7 +152,7 @@ fn recycle_composer_stacks(mut stacks: ComposerStacks) {
         return;
     }
     slot_hosts.clear();
-    parent_stack.clear();
+    parent_stack.spare();
     scope_stack.clear();
     crate::thread_state::try_runtimes(|state| {
         let mut spare = state.spare_composer_stacks.borrow_mut();
@@ -167,8 +170,10 @@ pub(crate) struct ComposerCore {
     pub(crate) slots: Rc<SlotsHost>,
     slot_hosts: value_slots::SlotHostStack,
     pub(crate) applier: Rc<dyn ApplierHost>,
+    pub(crate) memory_applier: Option<Rc<crate::ConcreteApplierHost<crate::MemoryApplier>>>,
     pub(crate) runtime: RuntimeHandle,
-    pub(crate) parent_stack: RefCell<Vec<ParentFrame>>,
+    pub(crate) parent_stack: RefCell<ParentStack>,
+    pub(crate) made_parent: Cell<Option<NodeId>>,
     pub(crate) subcompose_stack: RefCell<SubcomposeStack>,
     pub(crate) root: Cell<Option<NodeId>>,
     pub(crate) commands: RefCell<PassCommands>,
@@ -236,29 +241,6 @@ impl CapturedCompositionContext {
     }
 }
 
-fn take_subcompose_frame(core: &ComposerCore, operation: &str) -> SubcomposeFrame {
-    match core.subcompose_stack.borrow_mut().pop() {
-        Some(frame) => frame,
-        None => {
-            log::error!("subcompose stack underflow while finishing {operation}");
-            SubcomposeFrame::default()
-        }
-    }
-}
-
-struct SubcomposeStackGuard {
-    core: Rc<ComposerCore>,
-    leaked: bool,
-}
-
-impl Drop for SubcomposeStackGuard {
-    fn drop(&mut self) {
-        if !self.leaked {
-            self.core.subcompose_stack.borrow_mut().pop();
-        }
-    }
-}
-
 impl Drop for ComposerCore {
     /// A pass that queued nothing never takes its queue: hand its storage
     /// back for the next pass.
@@ -286,15 +268,19 @@ impl ComposerCore {
             mut parent_stack,
             scope_stack,
         } = spare_composer_stacks();
-        push_root_frame(&mut parent_stack, root, initial_parent_frame);
+        parent_stack.restart(root, initial_parent_frame);
+        let memory_applier = Rc::clone(&applier).memory_applier_host();
+        let slot_hosts = value_slots::SlotHostStack::new(slot_hosts, &slots);
         Self {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
             slots,
-            slot_hosts: value_slots::SlotHostStack::new(slot_hosts),
+            slot_hosts,
             applier,
+            memory_applier,
             runtime,
             parent_stack: RefCell::new(parent_stack),
+            made_parent: Cell::new(None),
             subcompose_stack: RefCell::default(),
             root: Cell::new(root),
             commands: RefCell::default(),
@@ -341,8 +327,10 @@ impl ComposerCore {
             slots,
             slot_hosts,
             applier,
+            memory_applier,
             runtime,
             parent_stack,
+            made_parent,
             subcompose_stack,
             root,
             commands,
@@ -369,12 +357,16 @@ impl ComposerCore {
             *shared_state = parts.shared_state;
         }
         *slots = parts.slots;
-        *applier = parts.applier;
+        if !Rc::ptr_eq(applier, &parts.applier) {
+            *memory_applier = Rc::clone(&parts.applier).memory_applier_host();
+            *applier = parts.applier;
+        }
         *runtime = parts.runtime;
         slot_hosts.clear_mut();
-        let parent_stack = parent_stack.get_mut();
-        parent_stack.clear();
-        push_root_frame(parent_stack, parts.root, parts.initial_parent_frame);
+        parent_stack
+            .get_mut()
+            .restart(parts.root, parts.initial_parent_frame);
+        made_parent.set(None);
         subcompose_stack.get_mut().clear();
         root.set(parts.root);
         let commands = commands.get_mut();
@@ -404,6 +396,7 @@ impl ComposerCore {
     fn park(&mut self) {
         self.slot_hosts.clear_mut();
         self.parent_stack.get_mut().clear();
+        self.made_parent.set(None);
         self.scope_stack.get_mut().clear();
         self.subcompose_stack.get_mut().clear();
         *self.subcomposition_owner_scope.get_mut() = None;
@@ -471,7 +464,7 @@ pub struct ScopedBranchGroupGuard {
     open: std::mem::ManuallyDrop<Option<ScopedBranchGroup>>,
 }
 
-/// The group a [`ScopedBranchGroupGuard`] holds open.
+// The group a [`ScopedBranchGroupGuard`] holds open.
 struct ScopedBranchGroup {
     folds: Rc<crate::slot::BranchFolds>,
     token: crate::slot::FoldToken,
@@ -482,9 +475,9 @@ struct ScopedBranchGroup {
 #[doc(hidden)]
 #[inline]
 pub fn __branch_group_scope_deferred(key: Key) -> ScopedBranchGroupGuard {
-    let open = composer_context::with_current_core(|core| ScopedBranchGroup {
-        token: core.branch_folds.push(key),
-        folds: Rc::clone(&core.branch_folds),
+    let open = composer_context::installed_branch_folds().map(|folds| {
+        let token = folds.push(key);
+        ScopedBranchGroup { folds, token }
     });
     ScopedBranchGroupGuard {
         open: std::mem::ManuallyDrop::new(open),
@@ -638,18 +631,6 @@ impl Composer {
         self.core.slot_hosts.active_cloned(&self.core.slots)
     }
 
-    pub(crate) fn parent_stack(&self) -> RefMut<'_, Vec<ParentFrame>> {
-        self.core.parent_stack.borrow_mut()
-    }
-
-    pub(crate) fn current_parent_hint(&self) -> Option<NodeId> {
-        let stack = self.core.parent_stack.borrow();
-        let stack_hint = stack
-            .last()
-            .and_then(|frame| (!frame.synthetic_root).then_some(frame.id));
-        stack_hint.or_else(|| self.core.recompose_parent_hint.get())
-    }
-
     pub(crate) fn subcompose_stack(&self) -> RefMut<'_, SubcomposeStack> {
         self.core.subcompose_stack.borrow_mut()
     }
@@ -659,8 +640,18 @@ impl Composer {
     }
 
     pub(crate) fn queue_command(&self, command: Command) {
+        self.queue_with(|commands| commands.push(command));
+    }
+
+    // Queues that `parent_id` holds the children `expected` from now on, or
+    // keeps those it held, at `None`.
+    pub(crate) fn queue_child_sync(&self, parent_id: NodeId, expected: Option<&[NodeId]>) {
+        self.queue_with(|commands| commands.push_child_sync(parent_id, expected));
+    }
+
+    fn queue_with(&self, push: impl FnOnce(&mut CommandQueue)) {
         let mut commands = self.commands_mut();
-        commands.push(command);
+        push(&mut commands);
         if commands.len() >= COMMAND_FLUSH_THRESHOLD {
             self.core.flush_due.set(true);
         }
@@ -683,10 +674,6 @@ impl Composer {
 
     pub(crate) fn side_effects_mut(&self) -> RefMut<'_, Vec<Box<dyn FnOnce()>>> {
         self.core.side_effects.borrow_mut()
-    }
-
-    pub(crate) fn borrow_applier(&self) -> ApplierGuard<'_, dyn Applier> {
-        self.core.applier.borrow_dyn()
     }
 
     /// Records nodes whose retained subtrees a reused subcompose slot just
@@ -1119,7 +1106,7 @@ impl Composer {
         slots: &Rc<SlotsHost>,
         root: Option<NodeId>,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         let context = self.capture_composition_context();
         self.subcompose_slot_with_context(slots, root, &context, f)
     }
@@ -1133,7 +1120,7 @@ impl Composer {
         root: Option<NodeId>,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         subcompose_slot_at(
             self.subcompose_site(),
             || Rc::clone(&self.core.shared_state),
@@ -1155,7 +1142,7 @@ impl Composer {
         root: NodeId,
         context: &CapturedCompositionContext,
         f: impl FnOnce(&Self) -> R,
-    ) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+    ) -> Result<(R, ComposedScopes), NodeError> {
         subcompose_measure_slot(applier, runtime, slots.as_rc(), root, context, f)
     }
 

@@ -45,12 +45,19 @@ const MEDIA_CAPTURES: CaptureUse = CaptureUse {
     permissions_up_to: &[("android.permission.READ_EXTERNAL_STORAGE", 32)],
 };
 
+const SPEECH_RECOGNITION: CaptureUse = CaptureUse {
+    name: "speech-recognition",
+    permissions: &["android.permission.RECORD_AUDIO"],
+    permissions_up_to: &[],
+};
+
 pub(crate) const fn of(service: Service) -> &'static CaptureUse {
     match service {
         Service::Camera => &CAMERA,
         Service::PhotoLibrary => &PHOTO_LIBRARY,
         Service::PhotoLibraryAdd => &PHOTO_LIBRARY_ADD,
         Service::ScreenCapture => &SCREEN_CAPTURE,
+        Service::SpeechRecognition => &SPEECH_RECOGNITION,
         _ => &MEDIA_CAPTURES,
     }
 }

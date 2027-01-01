@@ -3,11 +3,20 @@ use std::fmt::Debug;
 use cranpose_render_common::Renderer;
 use cranpose_ui::{
     clipboard_session,
-    selection_container::{self, ActiveSelectionState},
-    text_field_focus,
+    selection_container::{self, ActiveSelectionState, TextSelection},
+    text_field_focus::{self, FieldTextStamp},
 };
 
 use crate::SurfaceMut;
+
+/// The text and selection of a surface's focused field and the selection of
+/// its read-only container in use. Two equal stamps mean that nothing of it
+/// changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelectionStamp {
+    field: Option<FieldTextStamp>,
+    container: Option<TextSelection>,
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
 impl<R> SurfaceMut<'_, R>
@@ -39,6 +48,19 @@ where
     pub fn active_selection_state(&mut self) -> Option<ActiveSelectionState> {
         let _app_context = self.shell_app_ref().app_context.enter_scope();
         selection_container::active_selection_state()
+    }
+
+    /// Names what is selected in this surface without reading the text, so a
+    /// caller can ask after each event whether anything changed.
+    pub fn text_selection_stamp(&mut self) -> TextSelectionStamp {
+        let _app_context = self.shell_app_ref().app_context.enter_scope();
+        TextSelectionStamp {
+            field: self
+                .receives_focused_input()
+                .then(text_field_focus::focused_text_stamp)
+                .flatten(),
+            container: selection_container::active_text_selection(),
+        }
     }
 
     /// Copies the selected text from the active read-only selection container.

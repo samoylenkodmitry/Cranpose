@@ -37,18 +37,32 @@ mod linux {
         }
     }
 
+    fn vulkan_instance() -> wgpu::Instance {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::VULKAN;
+        wgpu::Instance::new(descriptor)
+    }
+
+    fn adapter_types(instance: &wgpu::Instance) -> Vec<String> {
+        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+            .iter()
+            .map(|adapter| format!("{:?}", adapter.get_info().device_type))
+            .collect()
+    }
+
     // Opens a Vulkan instance, lists its adapters and prints what it found.
     #[test]
     #[ignore = "runs in a child process of each case below"]
     fn report_drivers() {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
-        let types: Vec<String> = adapters
-            .iter()
-            .map(|adapter| format!("{:?}", adapter.get_info().device_type))
-            .collect();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the parent test passes the child a private driver directory"
+        )]
+        if let Some(home) = std::env::var_os("CRANPOSE_TEST_CONCURRENT_VULKAN") {
+            open_together(&Path::new(&home).join("vulkan"));
+        }
+        let instance = vulkan_instance();
+        let types = adapter_types(&instance);
         let maps = fs::read_to_string("/proc/self/maps").expect("the process's maps");
         let mut libraries: Vec<&str> = maps
             .lines()
@@ -194,6 +208,62 @@ mod linux {
         );
     }
 
+    #[test]
+    fn concurrent_instances_keep_their_drivers_until_explicit_fallback() {
+        let Some(manifest) = lavapipe_manifest().filter(|_| loads_directly()) else {
+            eprintln!("skipping: no direct drivers beside lavapipe");
+            return;
+        };
+        let data = lavapipe_only("concurrent-drivers", &manifest);
+        let hardware = Scratch::new("hardware-drivers");
+        let report = child(&[
+            ("XDG_DATA_DIRS", &data.0),
+            ("XDG_DATA_HOME", &hardware.0),
+            ("XDG_CONFIG_DIRS", &hardware.0),
+            ("XDG_CONFIG_HOME", &hardware.0),
+            ("CRANPOSE_TEST_CONCURRENT_VULKAN", &hardware.0),
+        ]);
+        assert_eq!(report.adapter_types, ["Cpu"], "the loader finds lavapipe");
+        assert!(report.lavapipe_loaded(), "the loader mapped lavapipe");
+    }
+
+    fn open_together(link: &Path) {
+        use std::{os::unix::fs::symlink, sync::Barrier, thread};
+
+        // Only this child sees the hardware manifests disappear between opens.
+        symlink("/usr/share/vulkan", link).expect("the system driver directory");
+        let start = Barrier::new(2);
+        let open = || {
+            start.wait();
+            vulkan_instance()
+        };
+        let (first, second) = thread::scope(|scope| {
+            let other = scope.spawn(open);
+            (open(), other.join().expect("the concurrent instance"))
+        });
+        let expected = adapter_types(&first);
+        assert_eq!(adapter_types(&second), expected, "concurrent opens agree");
+        drop((first, second));
+        fs::remove_file(link).expect("unlink the private driver directory");
+        assert_eq!(
+            adapter_types(&vulkan_instance()),
+            expected,
+            "the third instance keeps the original drivers"
+        );
+        assert!(
+            wgpu::hal::vulkan::load_drivers_through_loader(),
+            "the process loaded its hardware drivers directly"
+        );
+    }
+
+    fn lavapipe_only(name: &str, manifest: &Path) -> Scratch {
+        let data = Scratch::new(name);
+        let drivers = data.0.join("vulkan/icd.d");
+        fs::create_dir_all(&drivers).expect("a driver directory");
+        fs::copy(manifest, drivers.join("lvp_icd.json")).expect("lavapipe's manifest");
+        data
+    }
+
     // With lavapipe the only driver, the instance leaves the drivers to the
     // loader and still finds lavapipe's adapter.
     #[test]
@@ -202,10 +272,7 @@ mod linux {
             eprintln!("skipping: lavapipe is not installed");
             return;
         };
-        let data = Scratch::new("lavapipe-only");
-        let drivers = data.0.join("vulkan/icd.d");
-        fs::create_dir_all(&drivers).expect("a driver directory");
-        fs::copy(&manifest, drivers.join("lvp_icd.json")).expect("lavapipe's manifest");
+        let data = lavapipe_only("lavapipe-only", &manifest);
         let empty = Scratch::new("no-drivers");
         let report = child(&[
             ("XDG_DATA_DIRS", &data.0),

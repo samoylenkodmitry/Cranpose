@@ -91,12 +91,18 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
     }));
     super::clipboard::register(app.clone());
     super::drag_and_drop::register(app.clone());
+    super::app_icon::register(app.clone());
+    super::external_browsers::register(app.clone());
+    super::home_shortcut::register(app.clone());
+    super::media_route::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
     super::notifier::install_activity(app.clone());
     set_platform_network_monitor(Arc::new(AndroidNetworkMonitor { app: app.clone() }));
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
+    #[cfg(feature = "video")]
+    super::player_display::register(app.clone());
     capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
     super::media::register(app.clone());
@@ -350,6 +356,7 @@ fn read_launch_arguments(app: &android_activity::AndroidApp) -> LaunchArgs {
 pub(crate) fn apply_pending_platform_signals(
     app: &android_activity::AndroidApp,
     shell: &mut Option<cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>>,
+    platform: &cranpose_platform_android::AndroidPlatform,
 ) {
     let mut launch_args = None;
     if PENDING_LAUNCH_ARGS.take_into(&mut launch_args)
@@ -376,7 +383,7 @@ pub(crate) fn apply_pending_platform_signals(
         }
     }
 
-    super::drag_and_drop::drain_into_shell(app, shell);
+    super::drag_and_drop::drain_into_shell(platform, shell);
 }
 
 const HAPTIC_QUEUE_CAPACITY: usize = 8;
@@ -714,7 +721,21 @@ impl NetworkMonitor for AndroidNetworkMonitor {
 }
 
 pub(crate) struct AndroidClipboard {
-    pub(crate) app: android_activity::AndroidApp,
+    app: android_activity::AndroidApp,
+}
+
+impl AndroidClipboard {
+    // Copies and pastes of the app of `context` go through the activity's
+    // clipboard from now on.
+    pub(super) fn install(
+        app: android_activity::AndroidApp,
+        context: &Rc<cranpose_ui::AppContext>,
+    ) {
+        context.enter(|| {
+            cranpose_ui::clipboard_session::set_platform_clipboard(Rc::new(Self { app }));
+        });
+        crate::paste_observers::connect(context);
+    }
 }
 
 impl cranpose_ui::clipboard_session::PlatformClipboard for AndroidClipboard {
@@ -741,18 +762,19 @@ impl cranpose_ui::clipboard_session::PlatformClipboard for AndroidClipboard {
 
     fn read_text(&self) -> Option<String> {
         with_android_activity_env(&self.app, |env, activity| {
-            let value = env
-                .call_method(
+            let value = super::accessibility::while_app_waits(|| {
+                env.call_method(
                     &activity,
                     jni_str!("cranposeClipboardGet"),
                     jni_sig!("()Ljava/lang/String;"),
                     &[],
                 )
-                .and_then(jni::JValueOwned::l)
-                .map_err(|error| {
-                    clear_pending_android_jni_exception(env);
-                    error.to_string()
-                })?;
+            })
+            .and_then(jni::JValueOwned::l)
+            .map_err(|error| {
+                clear_pending_android_jni_exception(env);
+                error.to_string()
+            })?;
             let value = env
                 .cast_local::<JString>(value)
                 .map_err(|error| error.to_string())?;

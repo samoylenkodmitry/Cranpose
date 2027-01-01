@@ -106,6 +106,24 @@ fn mesh_shaded_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     return shade(shaded_surface(input, color, 1.0)) * (mesh.params.x * coverage);
 }
 
+// `mesh_shaded_fs` of a surface that hides all that lies behind it: its
+// content, its shader and its alpha leave nothing of that. A GPU skips a pixel
+// that a nearer surface covers only where no draw discards or blends.
+@fragment
+fn mesh_shaded_opaque_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
+    return shade(shaded_surface(input, content_color(input.uv), 1.0));
+}
+
+// `mesh_shaded_shadowed_fs` of such a surface.
+@fragment
+fn mesh_shaded_shadowed_opaque_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
+    var visibility = 1.0;
+    if (shaded.light.w >= 0.0) {
+        visibility = shadow_visibility_hard(input.light_position);
+    }
+    return shade(shaded_surface(input, content_color(input.uv), visibility));
+}
+
 @fragment
 fn mesh_shaded_shadowed_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
