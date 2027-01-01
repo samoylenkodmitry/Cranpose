@@ -4355,7 +4355,7 @@ impl ApplicationHandler for App {
         }
         let Some(event) = text_sync::deliver_primary_surface_event(
             app,
-            text_sync::PrimarySurfaceEventContext {
+            &mut text_sync::PrimarySurfaceEventContext {
                 window,
                 platform,
                 probe: &self.native_window_platform_probe,

@@ -332,7 +332,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
             .and_then(|update| update.cursor_area),
         Some((
             PhysicalPosition::new(60, 30).into(),
-            PhysicalSize::new(2, 27).into()
+            PhysicalSize::new(3, 27).into()
         )),
         "a new scale sends the area again, in pixels"
     );

@@ -147,7 +147,7 @@ pub(super) struct PrimarySurfaceEventContext<'a> {
 
 pub(super) fn deliver_primary_surface_event(
     app: &mut AppShell<WgpuRenderer>,
-    ctx: PrimarySurfaceEventContext<'_>,
+    ctx: &mut PrimarySurfaceEventContext<'_>,
     event: WindowEvent,
 ) -> Option<WindowEvent> {
     note_ime_window_event(ctx.ime, &event);
