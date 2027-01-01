@@ -156,12 +156,22 @@ pub(super) fn write_rare(slot: &mut Option<NonZeroU32>, write: RareWrite) {
         }) else {
             return;
         };
-        let Some(rare) = states.entry_mut(id) else {
+        let Some((Some(rare), earlier)) = states
+            .entries
+            .get_mut(..id.get() as usize)
+            .and_then(<[_]>::split_last_mut)
+        else {
             return;
         };
         match write {
             RareWrite::PendingInvalidations(inv) => rare.pending_invalidations = inv,
-            RareWrite::ParentData(data) => rare.parent_data.set(data),
+            RareWrite::ParentData(data) => {
+                let previous = earlier
+                    .last()
+                    .and_then(Option::as_ref)
+                    .map(|entry| &entry.parent_data);
+                rare.parent_data.set(data, previous);
+            }
             RareWrite::ClearParentData => rare.parent_data = SharedParentData::default(),
             RareWrite::DebugLog(log) => rare.debug_log = log,
         }
