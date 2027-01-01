@@ -105,6 +105,11 @@ SCENARIO_TITLES = {
 }
 
 
+# A run's `protocol` names the rule of `in_turn` with this number: an app's place
+# moves its first start, so nights of two rules do not compare.
+APP_ORDER_VERSION = 1
+
+
 def in_turn(apps, day=None):
     """`apps` by name, main and the release one after the other on the same
     warm machine, the release first on every other `day` (today in UTC): a
