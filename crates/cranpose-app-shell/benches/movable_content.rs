@@ -113,9 +113,8 @@ enum BenchCase {
     BlockChurn2k,
     InterleavedKeys,
     SingleInsertKeptTail,
-    FrontPart,
-    FrontEightParts,
-    ReversedChildren,
+    FrontParts { parents: usize, parts: usize },
+    ReversedChildren { parents: usize },
     ReplacedPage(Page),
     MovingRows,
     EqualClosures,
@@ -125,7 +124,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 26] = [
+    const NAMED: [(Self, &'static str); 28] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -140,9 +139,29 @@ impl BenchCase {
         (Self::BlockChurn2k, "block_churn_2k"),
         (Self::InterleavedKeys, "interleaved_keys"),
         (Self::SingleInsertKeptTail, "single_insert_kept_tail"),
-        (Self::FrontPart, "front_part"),
-        (Self::FrontEightParts, "front_eight_parts"),
-        (Self::ReversedChildren, "reversed_children"),
+        (
+            Self::FrontParts {
+                parents: 1,
+                parts: 1,
+            },
+            "front_part",
+        ),
+        (
+            Self::FrontParts {
+                parents: 1,
+                parts: 8,
+            },
+            "front_eight_parts",
+        ),
+        (
+            Self::FrontParts {
+                parents: 64,
+                parts: 8,
+            },
+            "front_panels",
+        ),
+        (Self::ReversedChildren { parents: 1 }, "reversed_children"),
+        (Self::ReversedChildren { parents: 128 }, "reversed_rows"),
         (Self::ReplacedPage(Page::Parents(256)), "recycled_parents"),
         (
             Self::ReplacedPage(Page::Parents(2048)),
@@ -779,9 +798,8 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::BlockChurn2k
         | BenchCase::InterleavedKeys
         | BenchCase::SingleInsertKeptTail
-        | BenchCase::FrontPart
-        | BenchCase::FrontEightParts
-        | BenchCase::ReversedChildren
+        | BenchCase::FrontParts { .. }
+        | BenchCase::ReversedChildren { .. }
         | BenchCase::ReplacedPage(_)
         | BenchCase::MovingRows
         | BenchCase::MovableChildren
@@ -831,9 +849,8 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::BlockChurn2k => BlockChurn2kRoot(Rc::clone(step)),
         BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(step)),
         BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(step)),
-        BenchCase::FrontPart => FrontPartsRoot(Rc::clone(step), 1),
-        BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(step), 8),
-        BenchCase::ReversedChildren => ReversedChildrenRoot(Rc::clone(step)),
+        BenchCase::FrontParts { parents, parts } => FrontPartsRoot(Rc::clone(step), parents, parts),
+        BenchCase::ReversedChildren { parents } => ReversedChildrenRoot(Rc::clone(step), parents),
         BenchCase::ReplacedPage(contents) => ReplacedPageRoot(Rc::clone(step), contents),
         BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),

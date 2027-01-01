@@ -189,6 +189,14 @@ fn replacing_a_page_keeps_a_child_in_the_middle_of_the_new_order() {
     let next = page(&[19, 18, 17, 16, 15, 14, 13, 12, 11, 10]);
     let mixed = page(&[20, 21, 22, 23, 24, 19, 25, 26, 27, 28]);
     assert_eq!(mixed[5], next[0]);
+    let reversed = page(&[28, 27, 26, 25, 19, 24, 23, 22, 21, 20]);
+    assert!(reversed.iter().eq(mixed.iter().rev()));
+    let shortened = page(&[20, 21, 26, 27, 28]);
+    assert_eq!(
+        shortened,
+        [mixed[0], mixed[1], mixed[7], mixed[8], mixed[9]]
+    );
+    assert!(page(&[]).is_empty());
 }
 
 #[test]
