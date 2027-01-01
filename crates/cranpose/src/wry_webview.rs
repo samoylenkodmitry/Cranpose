@@ -71,6 +71,7 @@ pub(crate) fn sync<R: cranpose_render_common::Renderer>(
     views.sync(
         host,
         shell.layout_tree(),
+        cranpose_ui::Point::ZERO,
         |id, url, init_script, bounds, events| {
             #[cfg(target_os = "linux")]
             gtk::init().map_err(|error| error.to_string())?;

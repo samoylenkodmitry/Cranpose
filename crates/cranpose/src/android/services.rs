@@ -356,6 +356,7 @@ fn read_launch_arguments(app: &android_activity::AndroidApp) -> LaunchArgs {
 pub(crate) fn apply_pending_platform_signals(
     app: &android_activity::AndroidApp,
     shell: &mut Option<cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>>,
+    platform: &cranpose_platform_android::AndroidPlatform,
 ) {
     let mut launch_args = None;
     if PENDING_LAUNCH_ARGS.take_into(&mut launch_args)
@@ -382,7 +383,7 @@ pub(crate) fn apply_pending_platform_signals(
         }
     }
 
-    super::drag_and_drop::drain_into_shell(app, shell);
+    super::drag_and_drop::drain_into_shell(platform, shell);
 }
 
 const HAPTIC_QUEUE_CAPACITY: usize = 8;

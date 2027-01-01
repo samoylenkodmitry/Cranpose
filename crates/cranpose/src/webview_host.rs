@@ -1,6 +1,6 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use cranpose_ui::{LayoutTree, Rect};
+use cranpose_ui::{LayoutTree, Point, Rect};
 
 use crate::native_view::NativeViewHost;
 
@@ -59,10 +59,13 @@ impl<V: BrowserView> WebViews<V> {
         self.children.is_empty()
     }
 
+    // `corner` is the point of the app at the corner of the window, from which
+    // a view counts its place.
     pub(crate) fn sync(
         &mut self,
         host: &NativeViewHost,
         tree: Option<&LayoutTree>,
+        corner: Point,
         mut create: impl FnMut(u64, &str, Option<&str>, Rect, &Events) -> Result<V, String>,
     ) {
         if host.is_empty() && self.is_empty() {
@@ -77,6 +80,7 @@ impl<V: BrowserView> WebViews<V> {
                 return;
             }
             mounted_ids.push(id);
+            let bounds = bounds.translate(-corner.x, -corner.y);
             if let Some(child) = self.children.iter_mut().find(|child| child.id == id) {
                 update_child(child, url, bounds, &self.events);
                 return;
