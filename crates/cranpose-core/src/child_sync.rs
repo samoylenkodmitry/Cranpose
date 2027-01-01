@@ -277,14 +277,26 @@ fn separate_ranges(a: &[NodeId], b: &[NodeId]) -> bool {
 }
 
 // Discard pairs that stay at an edge or cross to the opposite edge.
-fn without_equal_ends<'a>(a: &'a [NodeId], b: &'a [NodeId]) -> (&'a [NodeId], &'a [NodeId]) {
-    let alike = |(a, b): &(&NodeId, &NodeId)| a == b;
-    let start = a.iter().zip(b).take_while(alike).count();
-    let (a, b) = (&a[start..], &b[start..]);
-    let end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
-    let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
-    let crossed = a.iter().rev().zip(b).take_while(alike).count();
-    (&a[..a.len() - crossed], &b[crossed..])
+fn without_equal_ends<'a>(
+    mut old: &'a [NodeId],
+    mut new: &'a [NodeId],
+) -> (&'a [NodeId], &'a [NodeId]) {
+    while let ([a, left @ ..], [b, right @ ..]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    while let ([left @ .., a], [right @ .., b]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    while let ([left @ .., a], [b, right @ ..]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    (old, new)
 }
 
 /// Makes `parent_id`'s children `expected_children`, or, for `None`, finishes
