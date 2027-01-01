@@ -29,12 +29,7 @@ impl MediaDemand {
     /// can run on a reader or cache thread and should only signal the producer.
     pub fn on_change(&mut self, notify: impl Fn() + Send + Sync + 'static) {
         if let Some(readers) = self.0.upgrade() {
-            let old = readers
-                .changed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .replace(Arc::new(notify));
-            drop(old);
+            drop(readers.changed.replace(Some(Arc::new(notify))));
         }
     }
 
@@ -99,11 +94,7 @@ impl MediaDemand {
 impl Drop for MediaDemand {
     fn drop(&mut self) {
         if let Some(readers) = self.0.upgrade() {
-            let old = readers
-                .changed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            let old = readers.changed.replace(None);
             readers.media.lock().demanded = false;
             drop(old);
         }
