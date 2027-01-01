@@ -6,7 +6,7 @@ use std::{
 use cranpose_app_shell::AppShell;
 use cranpose_services::{
     DragAndDropServiceEvent, DragDataKind, DragHover, DragOperation, DragPosition, DroppedData,
-    IncomingContent, publish_drag_and_drop_event, publish_incoming_content,
+    IncomingContent, publish_drag_and_drop_event,
 };
 use cranpose_ui::{DragAndDropPayload, Point};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -158,7 +158,6 @@ async fn deliver_drop(
     let mut items = Vec::with_capacity(pending.files.len());
     for file in pending.files {
         if let Some(content) = read_dropped_file(file).await {
-            publish_incoming_content(content.clone());
             items.push(content);
         }
     }

@@ -329,7 +329,7 @@ pub use image_picker::{
 pub use inbox::InboxObserver;
 pub use incoming_share::{
     IncomingContent, IncomingSource, clear_incoming_content, observe_incoming_content,
-    publish_incoming_content, rememberIncomingContent,
+    publish_incoming_content, rememberIncomingContent, rememberIncomingShares,
 };
 pub use launch_args::{
     LaunchArgValue, LaunchArgs, LaunchArgsRef, ProvideLaunchArgs, clear_platform_launch_args,
