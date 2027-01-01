@@ -12,6 +12,7 @@
 use cranpose_foundation::text::{
     TextRange, floor_grapheme_boundary, next_grapheme_boundary, previous_grapheme_boundary,
 };
+use cranpose_ui_graphics::Point;
 
 /// Maximum time between taps that still counts as a multi-tap, in milliseconds.
 /// The taps are timed by their pointer events'
@@ -230,11 +231,13 @@ pub fn grab_bias_full_view() -> f32 {
 /// captured offset exactly, the second shifts the handle above the finger,
 /// and the third preserves that final offset exactly. Progress is based on
 /// the furthest displacement from the grab, so event cadence and small
-/// reversals cannot change the result.
+/// reversals cannot change the result. Sideways the captured offset stays for
+/// the whole drag, so a handle does not move until the finger does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HandleGrabOffset {
-    initial_bias: f32,
-    bias: f32,
+    bias_x: f32,
+    initial_bias_y: f32,
+    bias_y: f32,
     start_y: f32,
     furthest_y: f32,
     drift_progress: f32,
@@ -242,46 +245,45 @@ pub struct HandleGrabOffset {
 }
 
 impl HandleGrabOffset {
-    /// Starts a drag from a handle whose tip is at `handle_tip_y` while the pointer is at
-    /// `finger_y`, both in the same vertical coordinates in logical pixels. The handle drifts into
-    /// view as the pointer moves down.
-    pub fn begin(handle_tip_y: f32, finger_y: f32) -> Self {
-        Self::begin_for(handle_tip_y, finger_y, true)
+    /// Starts a drag from a handle whose tip is at `handle_tip` while the pointer is at `finger`,
+    /// both in the same coordinates in logical pixels. The handle drifts into view as the pointer
+    /// moves down.
+    pub fn begin(handle_tip: Point, finger: Point) -> Self {
+        Self::begin_for(handle_tip, finger, true)
     }
 
     /// Like [`Self::begin`], but with `drifts` set to false the handle keeps the starting offset
     /// for the whole drag.
-    pub fn begin_for(handle_tip_y: f32, finger_y: f32, drifts: bool) -> Self {
-        let initial_bias = handle_tip_y - finger_y;
+    pub fn begin_for(handle_tip: Point, finger: Point, drifts: bool) -> Self {
+        let initial_bias_y = handle_tip.y - finger.y;
         Self {
-            initial_bias,
-            bias: initial_bias,
-            start_y: finger_y,
-            furthest_y: finger_y,
+            bias_x: handle_tip.x - finger.x,
+            initial_bias_y,
+            bias_y: initial_bias_y,
+            start_y: finger.y,
+            furthest_y: finger.y,
             drift_progress: 0.0,
             drifts,
         }
     }
 
-    /// Takes the pointer's current `finger_y` and returns the updated offset from the pointer to
-    /// the handle tip.
-    pub fn track(&mut self, finger_y: f32) -> f32 {
+    /// Takes the pointer's current place and returns the one of the handle tip.
+    pub fn track(&mut self, finger: Point) -> Point {
         if !self.drifts {
-            self.bias = self.initial_bias;
-            return self.bias;
+            return self.tip(finger);
         }
-        self.furthest_y = self.furthest_y.max(finger_y);
+        self.furthest_y = self.furthest_y.max(finger.y);
         let travel = (self.furthest_y - self.start_y - GRAB_DIRECT_FOLLOW_DISTANCE).max(0.0);
         let t = (travel / GRAB_VISIBILITY_DRIFT_DISTANCE).clamp(0.0, 1.0);
         self.drift_progress = t * t * (3.0 - 2.0 * t);
-        let full_view = self.initial_bias.min(grab_bias_full_view());
-        self.bias = self.initial_bias + (full_view - self.initial_bias) * self.drift_progress;
-        self.bias
+        let full_view = self.initial_bias_y.min(grab_bias_full_view());
+        self.bias_y = self.initial_bias_y + (full_view - self.initial_bias_y) * self.drift_progress;
+        self.tip(finger)
     }
 
-    /// Returns the current offset from the pointer to the handle tip, in logical pixels.
-    pub fn bias(&self) -> f32 {
-        self.bias
+    /// Returns where the handle tip is while the pointer is at `finger`.
+    pub fn tip(&self, finger: Point) -> Point {
+        Point::new(finger.x + self.bias_x, finger.y + self.bias_y)
     }
 
     /// Returns how far the offset has moved from its starting value to the fully visible one, from

@@ -208,16 +208,16 @@ fn ContainerSelectionHandle(
     let drag_pos = ctx.drag_pos;
     let on_drag = move |pos: Point| {
         let drifts = kind != HandleKind::SelectionStart;
-        let tip_y = drag_registrar
+        let live_tip = drag_registrar
             .live_handle_edge(kind)
-            .map_or_else(|| edge_for_drag.window_tip().y, |live| live.window_tip().y);
+            .map_or_else(|| edge_for_drag.window_tip(), |live| live.window_tip());
         let mut grab = grab_bias
             .get()
-            .unwrap_or_else(|| HandleGrabOffset::begin_for(tip_y, pos.y, drifts));
-        let bias = grab.track(pos.y);
+            .unwrap_or_else(|| HandleGrabOffset::begin_for(live_tip, pos, drifts));
+        let tip = grab.track(pos);
         grab_bias.set(Some(grab));
-        drag_pos.set(Some((kind, pos)));
-        drag_registrar.drag_handle(kind, Point::new(pos.x, pos.y + bias));
+        drag_pos.set(Some((kind, tip)));
+        drag_registrar.drag_handle(kind, tip);
     };
     let end_bias = Rc::clone(ctx.drag_bias);
     let on_drag_end = move || {
@@ -266,12 +266,12 @@ fn SelectionContainerHandles(
     ContainerSelectionHandle(HandleKind::SelectionStart, &start, &ctx);
     ContainerSelectionHandle(HandleKind::SelectionEnd, &end, &ctx);
 
-    let loupe = drag_pos.get().and_then(|(kind, finger)| {
+    let loupe = drag_pos.get().and_then(|(kind, tip)| {
         let active = match kind {
             HandleKind::SelectionStart => &start,
             HandleKind::SelectionEnd | HandleKind::Cursor => &end,
         };
-        loupe_target_for_drag(finger, active.window_tip().y, active.line_height)
+        loupe_target_for_drag(tip, active.window_tip().y, active.line_height)
     });
     SelectionLoupe(loupe);
 }
