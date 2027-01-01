@@ -50,8 +50,7 @@ impl GlyphStyleKey {
     }
 }
 
-// The number of a style in a [`GlyphTable`], which gives each one it adds a new
-// number.
+// A style's number doubles as the starting slot for its glyphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlyphStyle(u32);
 
@@ -159,12 +158,10 @@ pub(super) struct GlyphTable {
 }
 
 impl GlyphTable {
-    // Latin letters and digits stand within a hundred glyph ids in most fonts,
-    // so the letters of the next style take the slots after them.
     #[inline]
     fn slot_of(style: GlyphStyle, glyph: GlyphId) -> usize {
         const { assert!(SLOTS.is_power_of_two(), "SLOTS must be a power of two") };
-        (style.0.wrapping_mul(97).wrapping_add(glyph.0)) as usize & (SLOTS - 1)
+        style.0.wrapping_add(glyph.0) as usize & (SLOTS - 1)
     }
 
     // The number of the style `key`, the same until [`Self::clear`] while
@@ -206,7 +203,9 @@ impl GlyphTable {
         if self.styles.len() == STYLES {
             self.styles.remove(0);
         }
-        self.last_style = self.last_style.wrapping_add(1);
+        // Latin letters and digits span about a hundred glyph ids. An odd
+        // stride separates adjacent styles and visits every starting slot.
+        self.last_style = self.last_style.wrapping_add(97);
         let style = GlyphStyle(self.last_style);
         self.styles.push((key, style));
         style
@@ -244,13 +243,12 @@ impl GlyphTable {
             return glyphs.next();
         };
         let mut missing = None;
-        let style_base = style.0.wrapping_mul(97);
         let mut min_x = i32::MAX;
         let mut max_x = i32::MIN;
         let mut min_ink_y = i32::MAX;
         let mut max_ink_y = i32::MIN;
         for (glyph, x_px) in glyphs {
-            let index = style_base.wrapping_add(glyph.0) as usize & (SLOTS - 1);
+            let index = Self::slot_of(style, glyph);
             let slot = &slots[index];
             if slot.style != style || slot.glyph != glyph {
                 missing = Some((glyph, x_px));
