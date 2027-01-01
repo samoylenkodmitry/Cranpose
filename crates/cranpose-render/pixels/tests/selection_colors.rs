@@ -2,13 +2,15 @@
 // default ones without: in a `SelectionContainer`, and in a text field, whose
 // handles take the colors too while its cursor color stays the caret's.
 
+use std::{cell::Cell, rc::Rc};
+
 use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_core::{CompositionLocalProvider, location_key, remember};
 use cranpose_macros::composable;
 use cranpose_render_pixels::PixelsRenderer;
 use cranpose_ui::{
-    BasicTextFieldOptions, BasicTextFieldWithOptions, Color, Modifier, Text, TextFieldState,
-    TextSelectionColors, TextStyle, local_text_selection_colors, text::TextUnit,
+    BasicTextFieldOptions, BasicTextFieldWithOptions, Color, Modifier, Text, TextFieldBuffer,
+    TextFieldState, TextSelectionColors, TextStyle, local_text_selection_colors, text::TextUnit,
     widgets::SelectionContainer,
 };
 
@@ -145,4 +147,57 @@ fn a_field_selected_by_touch_shows_its_handles_in_the_provided_color() {
         handles > 20,
         "the handles below the word show in the provided red: {handles} px"
     );
+}
+
+#[test]
+fn a_field_highlights_every_line_it_shows_wherever_it_pans() {
+    let shown: Rc<Cell<Option<TextFieldState>>> = Rc::default();
+    let content = Rc::clone(&shown);
+    let mut shell = AppShell::new_with_size_and_density(
+        PixelsRenderer::new(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let content = Rc::clone(&content);
+            CompositionLocalProvider([local_text_selection_colors().provides(RED)], move || {
+                let state = remember(|| TextFieldState::new([WORD; 60].join("\n")));
+                let state = state.with(|state| *state);
+                content.set(Some(state));
+                BasicTextFieldWithOptions(
+                    state,
+                    Modifier::empty().size_points(WIDTH as f32, HEIGHT as f32),
+                    BasicTextFieldOptions {
+                        text_style: style(),
+                        ..BasicTextFieldOptions::default()
+                    },
+                );
+            });
+        },
+        (WIDTH, HEIGHT),
+        (WIDTH as f32, HEIGHT as f32),
+        1.0,
+    );
+    shell.update();
+    shell.set_cursor(PRESS.0, PRESS.1);
+    shell.pointer_pressed();
+    shell.pointer_released();
+    let state = shown.get().expect("a composed field");
+    shell
+        .app_context()
+        .enter(|| state.edit(TextFieldBuffer::select_all));
+    shell.update();
+    for step in 0..40 {
+        let mut image = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        shell
+            .primary()
+            .with_renderer(|renderer| renderer.draw_scaled(&mut image, WIDTH, HEIGHT, 1.0));
+        for row in image.as_chunks::<{ WIDTH as usize * 4 }>().0 {
+            let pixel = &row[PROBE.0 * 4..][..3];
+            assert!(
+                pixel[0] > 200 && pixel[1] < 60,
+                "a row without highlight after {step} steps: {pixel:?}"
+            );
+        }
+        assert!(shell.pointer_scrolled(0.0, -17.0), "step {step}");
+        shell.update();
+    }
 }

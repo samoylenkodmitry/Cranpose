@@ -7,7 +7,7 @@ use cranpose_ui_layout::Axis;
 
 use crate::{
     modifier::ScrollTarget,
-    text::{AnnotatedString, TextAlign, TextStyle, measure_text},
+    text::{TextAlign, TextStyle},
     text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
     text_selection::LineAffinity,
@@ -218,24 +218,23 @@ pub(crate) fn text_pan(
         }
         let presentation = refs.presentation.get(state);
         let caret = presentation.to_shown(pan.moved_end(state.selection()));
+        let lines = FieldLines::of(&presentation.shown, &style, refs.wrap_width.get());
         Some(if single_line {
-            let width = measure_text(&presentation.shown, &style).width;
+            let width = lines.width();
             let start = aligned_start(style.paragraph_style.text_align, width, field.width);
             if start > 0.0 {
                 return Some(pan.rest_at(-start));
             }
-            let before = AnnotatedString::from(&presentation.text()[..caret]);
             pan.follow(
                 Axis::Horizontal,
                 Followed {
-                    caret: measure_text(&before, &style).width,
+                    caret: lines.caret(caret, LineAffinity::Upstream).x,
                     caret_length: CURSOR_WIDTH,
                     text: width + CURSOR_WIDTH,
                     field: field.width,
                 },
             )
         } else {
-            let lines = FieldLines::of(&presentation.shown, &style, refs.wrap_width.get());
             let line = lines.span(lines.line_at(caret, LineAffinity::Upstream));
             pan.follow(
                 Axis::Vertical,
