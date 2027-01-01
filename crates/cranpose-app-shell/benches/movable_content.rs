@@ -61,8 +61,7 @@ const UNORDERED_SLOTS: usize = 3;
 const UNORDERED_GROUPS_PER_SLOT: usize = 32;
 const UNORDERED_HALF: usize = 9;
 const UNORDERED_COUNT: usize = UNORDERED_HALF * 2;
-// The remembered values after the group that enters once, which the insert
-// run of that group parks aside and puts back.
+// The remembered values that the insert run of the entering group parks.
 const PARKED_TAIL: usize = 20_000;
 // Enough remembered values for the entering group to park the tail.
 const ENTERING_VALUES: usize = 24;
@@ -86,8 +85,7 @@ const SOURCE_ROWS: usize = 64;
 // frames so the dense low index passes its spill threshold while the root lives.
 const SPILL_PAGES: usize = 6;
 const SPILL_PAGE_NODES: usize = 600;
-// Old keyed leaves under one parent before each of which a new keyed leaf is
-// prepended in the interleaved-keys case.
+// Old keyed leaves. The interleaved-keys case puts a new one before each.
 const INTERLEAVED_LEAVES: usize = 1024;
 // Individually visited unchanged leaves following one inserted/removed empty
 // group in the single-insert-kept-tail case.
@@ -124,7 +122,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 28] = [
+    const NAMED: [(Self, &'static str); 30] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -168,6 +166,8 @@ impl BenchCase {
             "recycled_parents_2k",
         ),
         (Self::ReplacedPage(Page::Children), "fresh_nodes"),
+        (Self::ReplacedPage(Page::MeasureReaders), "measure_readers"),
+        (Self::ReplacedPage(Page::OneReaderLeaves), "reader_leaves"),
         (Self::ReplacedPage(Page::Styles), "type_samples"),
         (Self::MovingRows, "moving_rows"),
         (Self::EqualClosures, "equal_closures"),
