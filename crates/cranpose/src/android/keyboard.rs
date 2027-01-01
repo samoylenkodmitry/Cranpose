@@ -86,10 +86,8 @@ impl AndroidImeSession {
         self.active.get() && !self.bridge_failed.get()
     }
 
+    // Hands `state` to the keyboard of a session that is active.
     pub(crate) fn sync_editor_state(&self, state: Option<&ImeEditorState>) {
-        if !self.is_active() {
-            return;
-        }
         let Some(state) = state else {
             return;
         };
@@ -120,8 +118,8 @@ impl AndroidImeSession {
 
     /// Moves the editor view over the focused field when its physical
     /// `bounds` changed.
-    pub(crate) fn sync_field_bounds(&self, bounds: Option<[i32; 4]>) {
-        let Some(bounds) = bounds.filter(|_| self.is_active()) else {
+    fn sync_field_bounds(&self, bounds: Option<[i32; 4]>) {
+        let Some(bounds) = bounds else {
             return;
         };
         if self.last_placed.get() == Some(bounds) {
@@ -140,6 +138,9 @@ impl AndroidImeSession {
         android_platform: &AndroidPlatform,
     ) {
         self.platform.set(*android_platform);
+        if !self.is_active() {
+            return;
+        }
         let editor_state = shell.ime_editor_state();
         self.sync_editor_state(editor_state.as_ref());
         let field_bounds = shell.ime_field_bounds();
@@ -169,8 +170,7 @@ impl AndroidImeSession {
             field_bounds,
             android_platform.scale_factor(),
             android_platform.input_surface_offset_px(),
-        )
-        .filter(|_| self.is_active()) else {
+        ) else {
             return;
         };
         if self.last_cursor_anchor.get() == Some(snapshot) {
