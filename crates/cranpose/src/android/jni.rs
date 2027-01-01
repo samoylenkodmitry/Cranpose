@@ -323,6 +323,40 @@ pub(crate) fn decode_jni_string(env: &mut EnvUnowned<'_>, value: JString<'_>) ->
     }
 }
 
+// The private notification receiver invokes this symbol by its Java name.
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNotificationResponse_nativeRespond<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: JString<'local>,
+    action: JString<'local>,
+    reply: JString<'local>,
+) {
+    use cranpose_services::{NotificationResponse, publish_notification_response};
+    let Some(notification_id) = decode_jni_string(&mut env, id) else {
+        return;
+    };
+    let Some(action_id) = decode_jni_string(&mut env, action) else {
+        return;
+    };
+    let text = if reply.is_null() {
+        None
+    } else {
+        let Some(text) = decode_jni_string(&mut env, reply) else {
+            return;
+        };
+        Some(text)
+    };
+    publish_notification_response(NotificationResponse {
+        notification_id,
+        action_id,
+        text,
+    });
+    super::services::wake_native_loop();
+}
+
 pub(crate) fn clear_pending_android_jni_exception(env: &mut Env<'_>) {
     if env.exception_check() {
         env.exception_describe();

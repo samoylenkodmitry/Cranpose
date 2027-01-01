@@ -4,7 +4,7 @@ use cranpose_app_shell::{AppShell, FrameUpdateResult, Key, KeyEvent, KeyEventTyp
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{
     BasicSecureTextField, BasicTextField, Modifier, Point, PointerButton, Rect,
-    SecureTextFieldOptions, Text, TextFieldState, TextMenuAction as UiTextMenuAction,
+    SecureTextFieldOptions, Size, Text, TextFieldState, TextMenuAction as UiTextMenuAction,
     TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest, TextRange, TextStyle,
     widgets::{SelectionContainer, local_selection_registrar},
 };
@@ -284,6 +284,14 @@ fn text_transformations_handle_ascii_punctuation_and_unicode() {
     );
 }
 
+// The height is given, so that a build without a font has a field to click.
+fn field_place() -> Modifier {
+    Modifier::empty().offset(20.0, 20.0).size(Size {
+        width: 240.0,
+        height: 24.0,
+    })
+}
+
 fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, TextFieldState) {
     let slot: Rc<Cell<Option<TextFieldState>>> = Rc::default();
     let captured = Rc::clone(&slot);
@@ -294,11 +302,7 @@ fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, Tex
             let state =
                 cranpose_core::remember(|| TextFieldState::new(initial)).with(|state| *state);
             captured.set(Some(state));
-            BasicTextField(
-                state,
-                Modifier::empty().offset(20.0, 20.0).width(240.0),
-                TextStyle::default(),
-            );
+            BasicTextField(state, field_place(), TextStyle::default());
         },
     );
     shell.set_buffer_size(400, 200);
@@ -414,11 +418,7 @@ fn secure_text_field_refuses_copy_cut_and_transform_via_dispatch() {
             let state =
                 cranpose_core::remember(|| TextFieldState::new("secret")).with(|state| *state);
             captured.set(Some(state));
-            BasicSecureTextField(
-                state,
-                Modifier::empty().offset(20.0, 20.0).width(240.0),
-                SecureTextFieldOptions::default(),
-            );
+            BasicSecureTextField(state, field_place(), SecureTextFieldOptions::default());
         },
     );
     shell.set_buffer_size(400, 200);
