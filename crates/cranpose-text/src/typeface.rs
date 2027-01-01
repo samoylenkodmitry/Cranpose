@@ -110,6 +110,8 @@ impl PartialEq for Typeface {
 
 struct Loaded {
     font: Font,
+    // Which font of its file it is: one of a collection, 0 else.
+    index: u32,
     families: Box<[String]>,
     registered_family: Option<FontFamilyKey>,
     weight: FontWeight,
@@ -152,12 +154,19 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        Self::undeclared(bytes.into())
+        Self::undeclared(bytes.into(), 0)
     }
 
-    fn undeclared(bytes: FontBytes) -> Result<Self, TypefaceError> {
-        let content_hash = content_hash(bytes_hash(&bytes), &[]);
-        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
+    /// Reads the font `index` of a collection, a file with several fonts such
+    /// as the system's `.ttc` files, as [`Typeface::from_bytes`] reads a file
+    /// with one. A file with one font holds it at 0.
+    pub fn from_collection(bytes: impl Into<FontBytes>, index: u32) -> Result<Self, TypefaceError> {
+        Self::undeclared(bytes.into(), index)
+    }
+
+    fn undeclared(bytes: FontBytes, index: u32) -> Result<Self, TypefaceError> {
+        let content_hash = content_hash(bytes_hash(&bytes), index, &[]);
+        let font = Font::new(blob(bytes), index).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
             .os2()
             .ok()
@@ -183,7 +192,8 @@ impl Typeface {
             weights,
             italic_axis,
             style_axes,
-            is_color: is_color(&font),
+            index,
+            is_color: is_color(&font, index),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             units_per_em: font.units_per_em(),
             variations: Box::default(),
@@ -235,7 +245,7 @@ impl Typeface {
             applied.push((tag, value));
         }
         applied.sort_unstable_by_key(|(tag, _)| *tag);
-        let content_hash = content_hash(bytes_hash, &applied);
+        let content_hash = content_hash(bytes_hash, 0, &applied);
         let font = if applied.is_empty() {
             font
         } else {
@@ -256,7 +266,8 @@ impl Typeface {
             weights: (declared_weight, declared_weight),
             italic_axis: false,
             style_axes: SmallVec::new(),
-            is_color: is_color(&font),
+            index: 0,
+            is_color: is_color(&font, 0),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             units_per_em: font.units_per_em(),
             variations: applied.into_boxed_slice(),
@@ -295,6 +306,11 @@ impl Typeface {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn is_color(&self) -> bool {
         self.0.is_color
+    }
+
+    // Which font of its file the typeface is.
+    pub(crate) fn index(&self) -> u32 {
+        self.0.index
     }
 
     // Whether the font asks for sizes of whole device pixels alone.
@@ -606,11 +622,11 @@ fn normal_track(font: &Font) -> Box<[(f32, f32)]> {
 
 // The model's tables expose no color tables, so this reads the table
 // directory of the bytes.
-fn is_color(font: &Font) -> bool {
+fn is_color(font: &Font, index: u32) -> bool {
     let Source::Blob(bytes) = font.source() else {
         return false;
     };
-    FontRef::from_index(bytes.as_ref(), 0).is_ok_and(|font| {
+    FontRef::from_index(bytes.as_ref(), index).is_ok_and(|font| {
         [*b"COLR", *b"CBDT", *b"sbix", *b"SVG "]
             .iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
@@ -658,10 +674,12 @@ fn bytes_hash(bytes: &FontBytes) -> u64 {
     hash
 }
 
-// Hashes the axis positions a font is instanced at after the hash of its bytes.
-fn content_hash(bytes_hash: u64, variations: &[([u8; 4], f32)]) -> u64 {
+// Hashes which font of its file a font is, and the axis positions it is
+// instanced at, after the hash of the file's bytes.
+fn content_hash(bytes_hash: u64, index: u32, variations: &[([u8; 4], f32)]) -> u64 {
     let mut state = HASH_STATE.build_hasher();
     bytes_hash.hash(&mut state);
+    index.hash(&mut state);
     for (tag, value) in variations {
         tag.hash(&mut state);
         value.to_bits().hash(&mut state);
