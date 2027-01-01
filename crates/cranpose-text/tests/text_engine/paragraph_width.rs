@@ -1,6 +1,6 @@
 use cranpose_text::{
-    FontFamily, FontFamilyResolver, LayoutInput, ParagraphLengths, ParagraphStyle, TextAlign,
-    TextLayout, TextLayoutOptions, TextLayouter, TextOverflow,
+    FontFamily, FontFamilyResolver, LayoutInput, ParagraphLengths, ParagraphStyle, ShapingSpan,
+    TextAlign, TextLayout, TextLayoutOptions, TextLayouter, TextOverflow,
 };
 
 use crate::fonts::{ROBOTO, span, typeface};
@@ -192,4 +192,56 @@ fn the_lines_reach_spans_the_visible_text_of_its_lines_wherever_they_lie() {
     let at_indents = short.lines_reach();
     short.align(300.0, 300.0, TextAlign::Center);
     assert_ne!(short.lines_reach(), at_indents, "centering moves the line");
+}
+
+// The widths that Compose Desktop 1.12 gives the same texts in Roboto at 20
+// pixels, which a run of its `BasicText` printed.
+#[test]
+fn whitespace_at_the_end_of_a_paragraph_counts_in_its_width() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::Default;
+    for (text, max_width, width) in [
+        ("abc", f32::INFINITY, 33.0),
+        ("abc ", f32::INFINITY, 38.0),
+        ("abc   ", f32::INFINITY, 48.0),
+        ("abc   \nde", f32::INFINITY, 48.0),
+        ("de\nabc   ", f32::INFINITY, 48.0),
+        ("  abc", f32::INFINITY, 43.0),
+        ("   ", f32::INFINITY, 15.0),
+        ("abc   ", 34.0, 34.0),
+        ("abc   ", 40.0, 40.0),
+        ("abc   \nde", 40.0, 40.0),
+    ] {
+        let spans = [ShapingSpan {
+            size: 20.0,
+            ..span(0..text.len(), &family, 400)
+        }];
+        let input = LayoutInput {
+            text,
+            spans: &spans,
+            placeholders: None,
+            paragraph: &ParagraphStyle::default(),
+            lengths: ParagraphLengths {
+                grid: 1.0,
+                ..ParagraphLengths::default()
+            },
+            min_width: 0.0,
+            max_width,
+            options: TextLayoutOptions::default(),
+        };
+        let laid = TextLayouter::default().layout(&input, &resolver);
+        assert_eq!(laid.width(), width, "{text:?} within {max_width}");
+        assert!(!laid.did_overflow_width(), "{text:?} within {max_width}");
+        assert_eq!(laid.line_count(), text.lines().count(), "{text:?}");
+    }
+}
+
+#[test]
+fn whitespace_where_a_line_wraps_hangs() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let options = TextLayoutOptions::default();
+    let width = |text| layout(&resolver, text, (0.0, 70.0), 1.0, options).width();
+
+    assert_eq!(width("aaa bbb   ccc"), width("aaa bbb ccc"));
+    assert!(width("aaa bbb ccc        ") > width("aaa bbb ccc"));
 }
