@@ -32,7 +32,7 @@ pub(crate) struct ShellApp {
     pub(crate) modifiers: Option<Modifiers>,
     pub(crate) rotary_scroll_factor: f32,
     #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
-    pub(crate) clipboard: system_clipboard::PrimaryClipboard,
+    pub(crate) clipboard: crate::system_clipboard::PrimaryClipboard,
     pub(crate) dev_options: DevOptions,
     pub(crate) inspector: Option<inspector::InspectorCode>,
     pub(crate) fps_monitor: fps_monitor::FpsMonitor,
