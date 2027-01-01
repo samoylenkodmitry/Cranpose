@@ -538,10 +538,13 @@ fn emit_text_style_draws(
     let (node_id, font_size) = (node.node_id(), node.font_size());
     // A box or a line of the text, in layout pixels, filled with `brush`
     // where the node draws it.
-    let filled = |part: Rect, brush: &Brush| DrawPrimitive::Rect {
-        rect: corner_bounds(part.translate(text_rect.x, text_rect.y)),
-        brush: apply_layer_to_brush(brush.clone(), layer),
-        stroke: None,
+    let filled = |part: Rect, brush: &Brush| {
+        let rect = corner_bounds(part.translate(text_rect.x, text_rect.y));
+        DrawPrimitive::Rect {
+            rect,
+            brush: apply_layer_to_brush(brush.clone(), layer).over(rect),
+            stroke: None,
+        }
     };
     let styled: cranpose_render_common::text_glyphs::StyledTextRef<'_> =
         render_text.as_ref().into();
@@ -710,7 +713,7 @@ pub(crate) fn push_text_style_draws(
 const DRAW_PRIMITIVE_TEXT_NODE_ID: NodeId = NodeId(0);
 
 fn loose_shape(primitive: &DrawPrimitive, layer: &GraphicsLayer) -> Option<DrawPrimitive> {
-    let painted = |brush: &Brush| resolve_layer_brush(brush, layer).into_brush();
+    let painted = |brush: &Brush| resolve_layer_brush(brush, layer);
     Some(match primitive {
         DrawPrimitive::Rect {
             rect,
@@ -764,12 +767,7 @@ fn loose_shape(primitive: &DrawPrimitive, layer: &GraphicsLayer) -> Option<DrawP
             end: *end,
             stroke: *stroke,
         },
-        DrawPrimitive::Trapezoid {
-            rect,
-            brush,
-            trapezoid,
-        } => DrawPrimitive::Trapezoid {
-            rect: *rect,
+        DrawPrimitive::Trapezoid { brush, trapezoid } => DrawPrimitive::Trapezoid {
             brush: painted(brush),
             trapezoid: *trapezoid,
         },

@@ -570,7 +570,9 @@ fn an_inner_shadow_is_what_the_blurred_cutout_leaves_of_its_box() {
     let held = coverage(|x, y| in_round_rect(outer, RADIUS, x, y));
     let hole_held = coverage(|x, y| in_round_rect(hole, RADIUS, x, y));
     let size = FRAME as usize;
-    let across = |colors: [Color; 2]| Brush::horizontal_gradient(colors.to_vec(), 0.0, outer.width);
+    let across = |colors: [Color; 2]| {
+        Brush::horizontal_gradient(colors.to_vec(), outer.x, outer.x + outer.width)
+    };
     let half = Color(0.0, 0.0, 0.0, 0.5);
     for (name, brush, blur_radius) in [
         ("solid", Brush::solid(Color::BLACK), 12.0),

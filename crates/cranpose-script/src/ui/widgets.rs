@@ -482,7 +482,11 @@ fn compose_progress_bar(
                 if fill_w > 0.0 {
                     scope.draw_round_rect_at(
                         rect_xywh(0.0, 0.0, fill_w, sz.height),
-                        Brush::horizontal_gradient_default(vec![accent.with_alpha(0.8), accent]),
+                        Brush::horizontal_gradient(
+                            vec![accent.with_alpha(0.8), accent],
+                            0.0,
+                            fill_w,
+                        ),
                         CornerRadii::uniform(rad),
                     );
                 }
@@ -548,7 +552,7 @@ fn compose_slider(host: &ComposeHost, args: &[ScriptValue]) -> Result<ScriptValu
                     let tx = (sz.width * frac).clamp(8.0, (sz.width - 8.0).max(8.0));
                     scope.draw_round_rect_at(
                         rect_xywh(0.0, cy - 3.0, tx, 6.0),
-                        Brush::horizontal_gradient_default(vec![accent.with_alpha(0.75), accent]),
+                        Brush::horizontal_gradient(vec![accent.with_alpha(0.75), accent], 0.0, tx),
                         CornerRadii::uniform(3.0),
                     );
                     scope.draw_circle(

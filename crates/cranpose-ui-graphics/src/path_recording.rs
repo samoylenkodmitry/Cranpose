@@ -5,8 +5,8 @@
 
 use crate::{
     BlendMode, Brush, CommandRecorder, DashPathEffect, DrawPrimitive, ImageSampling, PathContour,
-    PathFillRule, Point, Rect, Size, SliceSide, Stroke, StrokeCap, StrokeJoin, TileMode,
-    VectorPath,
+    PathFillRule, Point, Rect, ScopeBrush, Size, SliceSide, Stroke, StrokeCap, StrokeJoin,
+    TileMode, VectorPath,
     dash_walk::walk_dashes,
     mask_tiles::MaskTiles,
     path::{DrawStyle, Path},
@@ -30,15 +30,14 @@ struct Dashes {
 
 pub(crate) fn record_path(
     recording: &mut CommandRecorder<'_>,
-    size: Size,
     path: &Path,
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     style: DrawStyle,
     blend_mode: BlendMode,
 ) {
     let (stroke, dash) = match style {
         DrawStyle::Fill => {
-            record_path_fill(recording, size, path.contours(), brush, blend_mode);
+            record_path_fill(recording, path.contours(), brush, blend_mode);
             return;
         }
         DrawStyle::Stroke(stroke) => (stroke, None),
@@ -56,11 +55,11 @@ pub(crate) fn record_path(
     // other multi-segment stroke builds the joined outline so opacity changes
     // only colour, never corner shape.
     let uses_line_run = is_one_segment(path)
-        || (!overlaps_show(brush, blend_mode)
+        || (!overlaps_show(brush.brush, blend_mode)
             && stroke.join == StrokeJoin::Round
             && stroke.cap == StrokeCap::Round);
     if !uses_line_run {
-        record_stroke_outline(recording, size, path, (stroke, dash), brush, blend_mode);
+        record_stroke_outline(recording, path, (stroke, dash), brush, blend_mode);
         return;
     }
     let mut run = recording.line_run(brush, stroke, blend_mode);
@@ -97,10 +96,9 @@ fn is_one_segment(path: &Path) -> bool {
 // point once.
 fn record_stroke_outline(
     recording: &mut CommandRecorder<'_>,
-    size: Size,
     path: &Path,
     (stroke, dash): (Stroke, Option<Dashes>),
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     blend_mode: BlendMode,
 ) {
     let open = match path.contours() {
@@ -110,7 +108,7 @@ fn record_stroke_outline(
         _ => None,
     };
     if let Some(points) = open
-        && recording.push_path(Rect::from_size(size), (brush, blend_mode), |sides| {
+        && recording.push_path((brush, blend_mode), |sides| {
             slice_polyline(points, stroke, sides)
         })
     {
@@ -121,12 +119,12 @@ fn record_stroke_outline(
     if let Some(points) = open
         && let Some((pos, neg)) = outline.build_open_sides(points, stroke)
     {
-        let sliced = record_slices(recording, size, (brush, blend_mode), |slicer, sides| {
+        let sliced = record_slices(recording, (brush, blend_mode), |slicer, sides| {
             slicer.slice_sides(pos, neg, sides)
         });
         if !sliced {
             outline.materialize_open_sides();
-            record_path_fill(recording, size, outline.contours(), brush, blend_mode);
+            record_path_fill(recording, outline.contours(), brush, blend_mode);
         }
         crate::thread_state::with(|state| state.stroke_outline.replace(outline));
         return;
@@ -145,7 +143,7 @@ fn record_stroke_outline(
             outline.add_contour(&contour.points, closure, stroke);
         }
     }
-    record_path_fill(recording, size, outline.contours(), brush, blend_mode);
+    record_path_fill(recording, outline.contours(), brush, blend_mode);
     crate::thread_state::with(|state| state.stroke_outline.replace(outline));
 }
 
@@ -194,13 +192,12 @@ fn for_each_line(
 // one caller.
 fn record_path_fill(
     recording: &mut CommandRecorder<'_>,
-    size: Size,
     path: &[PathContour],
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     blend_mode: BlendMode,
 ) {
     let contours = path.iter().map(|contour| contour.points.as_slice());
-    let sliced = record_slices(recording, size, (brush, blend_mode), |slicer, sides| {
+    let sliced = record_slices(recording, (brush, blend_mode), |slicer, sides| {
         slicer.slice(contours, PathFillRule::NonZero, sides)
     });
     if !sliced {
@@ -208,34 +205,30 @@ fn record_path_fill(
             recording,
             &crate::path::contours_vector_path(path, PathFillRule::NonZero),
             (brush, blend_mode),
-            size,
         );
     }
 }
 
-// Records the slices that `slice` cuts with the thread's slicer, their brush
-// resolved against the scope's rect. False when they do not cover the path.
+// Records the slices that `slice` cuts with the thread's slicer. False when
+// they do not cover the path.
 fn record_slices(
     recording: &mut CommandRecorder<'_>,
-    size: Size,
-    paint: (&Brush, BlendMode),
+    paint: (ScopeBrush<'_>, BlendMode),
     slice: impl FnOnce(&mut PathSlicer, &mut Vec<SliceSide>) -> Option<()>,
 ) -> bool {
-    recording.push_path(Rect::from_size(size), paint, |sides| {
+    recording.push_path(paint, |sides| {
         crate::thread_state::with(|state| slice(&mut state.path_slicer.borrow_mut(), sides))
     })
 }
 
-// Records the fill of `path` as coverage masks. A gradient `brush` resolves
-// against the rect of a scope of `size`.
+// Records the fill of `path` as coverage masks.
 pub(crate) fn record_path_mask(
     recording: &mut CommandRecorder<'_>,
     path: &VectorPath,
-    paint: (&Brush, BlendMode),
-    size: Size,
+    paint: (ScopeBrush<'_>, BlendMode),
 ) {
     let tiles = MaskTiles::over(path.bounds(), recording);
-    record_vector_path(recording, (path, PathSide::Inside), paint, size, &tiles);
+    record_vector_path(recording, (path, PathSide::Inside), paint, &tiles);
 }
 
 // Rasterizes the `side` of `path`'s edge into cached images over `tiles` and
@@ -245,8 +238,7 @@ pub(crate) fn record_path_mask(
 pub(crate) fn record_vector_path(
     recording: &mut CommandRecorder<'_>,
     (path, side): (&VectorPath, PathSide),
-    (brush, blend_mode): (&Brush, BlendMode),
-    size: Size,
+    (ScopeBrush { brush, area }, blend_mode): (ScopeBrush<'_>, BlendMode),
     tiles: &MaskTiles,
 ) {
     if path.is_empty() || !brush.paints() {
@@ -269,7 +261,6 @@ pub(crate) fn record_vector_path(
         other => (other, 1.0),
     };
 
-    let brush_rect = Rect::from_size(size);
     let samples = tiles.samples();
     tiles.for_each(|tile| {
         let origin = Point::new(tile.x, tile.y);
@@ -282,12 +273,11 @@ pub(crate) fn record_vector_path(
             samples,
             side,
         };
-        let key = vector_path_mask_key(path, mask_brush, brush_rect, raster);
+        let key = vector_path_mask_key(path, mask_brush, area, raster);
         let image = match vector_path_mask_cache_get(key) {
             Some(image) => image,
             None => {
-                let Some(image) = rasterize_vector_path(path, mask_brush, brush_rect, raster)
-                else {
+                let Some(image) = rasterize_vector_path(path, mask_brush, area, raster) else {
                     return;
                 };
                 vector_path_mask_cache_put(key, image.clone());

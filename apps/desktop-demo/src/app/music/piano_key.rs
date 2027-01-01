@@ -107,14 +107,15 @@ fn scatter(seed: f32, salt: f32) -> f32 {
 impl KeyPicture {
     fn draw(self, scope: &mut dyn DrawScope) {
         let size = scope.size();
+        let top = DIP * self.press;
         scope.draw_round_rect_at(
             Rect {
                 x: 0.0,
-                y: DIP * self.press,
+                y: top,
                 width: size.width,
                 height: size.height,
             },
-            Brush::vertical_gradient(vec![self.top, self.bottom], 0.0, size.height),
+            Brush::vertical_gradient(vec![self.top, self.bottom], top, top + size.height),
             CORNERS,
         );
         let down = self.press.clamp(0.0, 1.0);
@@ -139,11 +140,6 @@ impl KeyPicture {
             x: size.width * 0.5,
             y: 0.0,
         };
-        // A gradient is placed from the corner of the shape it paints.
-        let around = |radius: f32| Point {
-            x: radius,
-            y: radius,
-        };
         let haze = HAZE_RADIUS * (0.8 + 0.5 * fresh);
         scope.draw_circle(
             Brush::radial_gradient(
@@ -151,7 +147,7 @@ impl KeyPicture {
                     color.with_alpha(HAZE_ALPHA * strength),
                     color.with_alpha(0.0),
                 ],
-                around(haze),
+                center,
                 haze,
             ),
             center,
@@ -170,8 +166,8 @@ impl KeyPicture {
                     color.with_alpha(0.0),
                     color.with_alpha(BEAM_ALPHA * strength),
                 ],
+                -beam,
                 0.0,
-                beam,
             ),
         );
         draw_flare(
@@ -189,7 +185,7 @@ impl KeyPicture {
                     hot.with_alpha(0.6 * strength),
                     color.with_alpha(0.0),
                 ],
-                around(core),
+                center,
                 core,
             ),
             center,
@@ -233,7 +229,6 @@ fn draw_flare(scope: &mut dyn DrawScope, center: Point, reach: f32, hot: Color, 
             Color::WHITE.with_alpha(0.95 * strength),
         ),
     ] {
-        // A gradient is placed from the corner of the shape it paints.
         scope.draw_rect_at(
             Rect {
                 x: center.x - reach,
@@ -243,8 +238,8 @@ fn draw_flare(scope: &mut dyn DrawScope, center: Point, reach: f32, hot: Color, 
             },
             Brush::horizontal_gradient(
                 vec![light.with_alpha(0.0), light, light.with_alpha(0.0)],
-                0.0,
-                reach * 2.0,
+                center.x - reach,
+                center.x + reach,
             ),
         );
     }

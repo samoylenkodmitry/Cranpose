@@ -1073,7 +1073,7 @@ impl GpuRenderer {
             PlacementData::of(&run.placement, root_scale, viewport.transform, [0.0; 2]),
             RunTier::Store,
         )
-        .with_record_columns(tables.record_columns);
+        .with_bodies_start(tables.bodies_start);
         let uniform_slot = self.viewport_uniforms.claim(
             &self.device,
             &self.pipelines.uniform_bind_group_layout,

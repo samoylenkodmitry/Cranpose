@@ -222,8 +222,8 @@ impl SpectrumBrushes {
                 },
                 Brush::linear_gradient_stops(
                     stops.clone(),
-                    Point::ZERO,
-                    Point::new(half, 0.0),
+                    Point::new(x, 0.0),
+                    Point::new(x + half, 0.0),
                     TileMode::Clamp,
                 ),
             );

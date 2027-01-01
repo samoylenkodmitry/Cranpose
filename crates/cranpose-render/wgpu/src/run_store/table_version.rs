@@ -26,7 +26,7 @@ pub(super) struct StoreContext<'a> {
 }
 
 // The order of the tables in their buffer. The brush table's binding holds the
-// bodies and the curves too: a slice of a path reads its path's record there.
+// bodies too: a slice of a path reads its path's record there.
 const TABLE_ORDER: [usize; STORED_TABLES] = [
     BRUSH_BUFFER,
     BODY_BUFFER,
@@ -108,7 +108,7 @@ impl TableVersion {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: region(BRUSH_BUFFER, CURVE_BUFFER),
+                        resource: region(BRUSH_BUFFER, BODY_BUFFER),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -150,8 +150,8 @@ impl TableVersion {
                 u32::try_from(offset).expect("a stored run's tables fit u32 offsets")
             }),
             sides: self.offsets[SIDE_TABLE],
-            record_columns: columns
-                .map(|offset| ((offset - self.offsets[BRUSH_BUFFER]) / VECTOR_BYTES) as f32),
+            bodies_start: ((self.offsets[BODY_BUFFER] - self.offsets[BRUSH_BUFFER]) / VECTOR_BYTES)
+                as f32,
             bind_group: self.bind_group.clone(),
         }
     }
