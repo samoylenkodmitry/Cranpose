@@ -11,7 +11,7 @@ use super::{
     ViewportUniformParams, glyph_cut_edges,
     glyph_draws::unclipped_glyph_bounds,
     glyph_instance::GlyphColor,
-    glyph_table::{GLYPH_TABLE_SLOTS_WORDS, GlyphStyle, GlyphStyleKey, GlyphTable},
+    glyph_table::{GLYPH_TABLE_SLOTS_WORDS, GlyphPlace, GlyphStyle, GlyphStyleKey, GlyphTable},
     text_glyph_cache::{
         RunCut, cut_run_in_place, reach_within_viewport_and_clip, text_draw_scissor, within_edges,
     },
@@ -92,12 +92,13 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             return;
         };
         self.used_slots[slot_index >> 6] |= 1u64 << (slot_index & 63);
-        if !place.is_empty() {
-            let (min, max) = place.ink_box([at.0, at.1]);
-            self.bounds.add_box(min, max);
-            self.quads
-                .push(place.instance([at.0, at.1], self.origin, style.color));
-        }
+        place.write(
+            style.color,
+            [at.0, at.1],
+            self.origin,
+            self.quads,
+            &mut self.bounds,
+        );
     }
 
     #[inline]
@@ -116,18 +117,17 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             self.missed = true;
             return true;
         };
-        // A snapshot cannot fill the atlas. The caller discards the
-        // entire text if any glyph is missing.
-        self.missed = self
-            .table
-            .write_cached_prefix(
-                (number, style.color),
-                (glyphs, scale, y),
-                self.origin,
-                (self.quads, &mut self.bounds),
-                |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),
-            )
-            .is_some();
+        self.missed = !GlyphPlace::write_run(
+            style.color,
+            (glyphs, scale, y),
+            self.origin,
+            (self.quads, &mut self.bounds),
+            |glyph| {
+                let (index, place) = self.table.lookup_place(number, glyph)?;
+                self.used_slots[index >> 6] |= 1u64 << (index & 63);
+                Some(place)
+            },
+        );
         true
     }
 }

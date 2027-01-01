@@ -99,13 +99,22 @@ impl GlyphPlace {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.size[0] == 0
     }
 
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn ink_box(&self, at: [i32; 2]) -> ([i32; 2], [i32; 2]) {
-        (
+    pub(super) fn write(
+        &self,
+        color: GlyphColor,
+        at: [i32; 2],
+        origin: [f32; 2],
+        quads: &mut Vec<GlyphInstance>,
+        bounds: &mut GlyphRunBounds,
+    ) {
+        if self.is_empty() {
+            return;
+        }
+        bounds.add_box(
             [
                 at[0] + i32::from(self.ink_left),
                 at[1] + i32::from(self.ink_top),
@@ -114,16 +123,12 @@ impl GlyphPlace {
                 at[0] + i32::from(self.ink_right),
                 at[1] + i32::from(self.ink_bottom),
             ],
-        )
+        );
+        quads.push(self.instance(at, origin, color));
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn instance(
-        &self,
-        at: [i32; 2],
-        origin: [f32; 2],
-        color: GlyphColor,
-    ) -> GlyphInstance {
+    fn instance(&self, at: [i32; 2], origin: [f32; 2], color: GlyphColor) -> GlyphInstance {
         GlyphInstance {
             place: [
                 origin[0] + (at[0] + i32::from(self.left)) as f32,
@@ -133,6 +138,38 @@ impl GlyphPlace {
             size: self.size,
             color,
         }
+    }
+
+    // Each writer discards the entire text if it cannot supply a glyph.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn write_run(
+        color: GlyphColor,
+        (glyphs, scale, fixed_y): (PlainRunGlyphs<'_>, f32, i32),
+        origin: [f32; 2],
+        (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
+        mut lookup: impl FnMut(GlyphId) -> Option<Self>,
+    ) -> bool {
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_ink_y = i32::MAX;
+        let mut max_ink_y = i32::MIN;
+        for (glyph, x_px) in glyphs {
+            let Some(place) = lookup(glyph) else {
+                return false;
+            };
+            if !place.is_empty() {
+                let x = whole::round_to_i32(x_px * scale);
+                min_x = min_x.min(x + i32::from(place.ink_left));
+                max_x = max_x.max(x + i32::from(place.ink_right));
+                min_ink_y = min_ink_y.min(i32::from(place.ink_top));
+                max_ink_y = max_ink_y.max(i32::from(place.ink_bottom));
+                quads.push(place.instance([x, fixed_y], origin, color));
+            }
+        }
+        if min_x <= max_x {
+            bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
+        }
+        true
     }
 }
 
@@ -226,49 +263,6 @@ impl GlyphTable {
                 place,
             };
         }
-    }
-
-    // Return the pen only for an absent glyph. A coordinate that needs
-    // software rounding still uses the cached placement.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn write_cached_prefix<'a>(
-        &self,
-        (style, color): (GlyphStyle, GlyphColor),
-        (mut glyphs, scale, fixed_y): (PlainRunGlyphs<'a>, f32, i32),
-        origin: [f32; 2],
-        (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
-        mut on_slot: impl FnMut(usize),
-    ) -> Option<((GlyphId, f32), PlainRunGlyphs<'a>)> {
-        let Some(slots) = self.slots.as_deref() else {
-            return Some((glyphs.next()?, glyphs));
-        };
-        let mut missing = None;
-        let mut min_x = i32::MAX;
-        let mut max_x = i32::MIN;
-        let mut min_ink_y = i32::MAX;
-        let mut max_ink_y = i32::MIN;
-        for (glyph, x_px) in glyphs.by_ref() {
-            let index = Self::slot_of(style, glyph);
-            let slot = &slots[index];
-            if slot.style != style || slot.glyph != glyph {
-                missing = Some((glyph, x_px));
-                break;
-            }
-            on_slot(index);
-            let place = &slot.place;
-            if !place.is_empty() {
-                let x = whole::round_to_i32(x_px * scale);
-                min_x = min_x.min(x + i32::from(place.ink_left));
-                max_x = max_x.max(x + i32::from(place.ink_right));
-                min_ink_y = min_ink_y.min(i32::from(place.ink_top));
-                max_ink_y = max_ink_y.max(i32::from(place.ink_bottom));
-                quads.push(place.instance([x, fixed_y], origin, color));
-            }
-        }
-        if min_x <= max_x {
-            bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
-        }
-        missing.map(|first| (first, glyphs))
     }
 
     // Forgets every style, and with it the places of its glyphs.
