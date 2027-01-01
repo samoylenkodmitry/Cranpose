@@ -18,12 +18,24 @@ TEST_CLASSES = [f'com.compose_rs.demo.{name}' for name in [
     'CranposeGpuDeviceLossTest']] + ['dev.cranpose.android.CranposeFirstCompositionTest']
 
 
+def failure_report(output):
+    """The failed tests with the first lines of their stacks, or the end of a run that crashed."""
+    failed = []
+    for block in re.split(r'^INSTRUMENTATION_STATUS_CODE: .*$', output, flags=re.M):
+        fields = dict(re.findall(
+            r'^INSTRUMENTATION_STATUS: (class|test|stack)=(.*(?:\n(?!INSTRUMENTATION_).*)*)', block, re.M))
+        if 'stack' in fields:
+            stack = '\n'.join(fields['stack'].splitlines()[:6])
+            failed.append(f"{fields['class'].strip()}#{fields['test'].strip()}: {stack}")
+    return '\n'.join(failed) or '\n'.join(output.splitlines()[-20:])
+
+
 def completed_tests(output, classes):
     results = re.findall(r'^OK \((\d+) tests?\)$', output, re.M)
     if (len(results) != 1 or int(results[0]) < 1 or 'FAILURES!!!' in output
             or 'INSTRUMENTATION_FAILED' in output
             or re.search(r'^INSTRUMENTATION_STATUS_CODE: -(?:[1-4])\s*$', output, re.M)):
-        raise RuntimeError('Android accessibility robot did not pass; inspect instrumentation.log')
+        raise RuntimeError(f'Android accessibility robot did not pass:\n{failure_report(output)}')
     ran = set(re.findall(r'^INSTRUMENTATION_STATUS: class=(\S+)', output, re.M))
     missing = [name for name in classes if name not in ran]
     if missing:

@@ -25,6 +25,19 @@ class InstrumentationResultTest(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(RuntimeError):
                 completed_tests(RAN + result, ['demo.PageTest'])
 
+    def test_says_which_test_failed_and_how(self):
+        failed = ('INSTRUMENTATION_STATUS: class=demo.PageTest\nINSTRUMENTATION_STATUS: '
+                  'stack=java.lang.AssertionError: no page\n\tat demo.PageTest.opens(PageTest.java:7)\n'
+                  'INSTRUMENTATION_STATUS: test=opens\nINSTRUMENTATION_STATUS_CODE: -2\n'
+                  'FAILURES!!!\nTests run: 3,  Failures: 1\n')
+        with self.assertRaisesRegex(
+                RuntimeError, r'demo\.PageTest#opens: java\.lang\.AssertionError: no page\n.*PageTest\.java:7'):
+            completed_tests(RAN + failed, ['demo.PageTest'])
+
+    def test_shows_the_end_of_a_run_that_crashed(self):
+        with self.assertRaisesRegex(RuntimeError, 'shortMsg=Process crashed'):
+            completed_tests(RAN + 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\n', ['demo.PageTest'])
+
 
 if __name__ == '__main__':
     unittest.main()
