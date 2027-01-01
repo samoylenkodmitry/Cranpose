@@ -563,7 +563,6 @@ impl<F: FnMut() + 'static> IosApp<F> {
         crate::paste_observers::connect(shell.app_context());
         shell.app_context().enter(super::keyboard::register);
         self.install_gesture_recognizers(&**window);
-        shell.set_semantics_enabled(true);
         self.settings.developer_tools.install(&mut shell);
         shell.set_safe_area(self.platform_env.safe_area());
         let mut accessibility =

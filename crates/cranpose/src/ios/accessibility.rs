@@ -16,9 +16,8 @@ use objc2::{
     runtime::{AnyObject, Bool},
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
-    NSObjectUIAccessibility, NSObjectUIAccessibilityContainer,
     UIAccessibilityAnnouncementNotification, UIAccessibilityCustomAction,
     UIAccessibilityDarkerSystemColorsEnabled, UIAccessibilityElement,
     UIAccessibilityIsBoldTextEnabled, UIAccessibilityIsInvertColorsEnabled,
@@ -31,12 +30,12 @@ use objc2_ui_kit::{
     UIContentSizeCategoryAccessibilityMedium, UIContentSizeCategoryExtraExtraExtraLarge,
     UIContentSizeCategoryExtraExtraLarge, UIContentSizeCategoryExtraLarge,
     UIContentSizeCategoryExtraSmall, UIContentSizeCategoryLarge, UIContentSizeCategoryMedium,
-    UIContentSizeCategorySmall, UIView,
+    UIContentSizeCategorySmall,
 };
 use properties::{automation_identifier, update_native_element};
 use winit::event_loop::EventLoopProxy;
 
-use super::file_picker::root_view_controller;
+use super::{element_host::ElementHost, file_picker::root_view_controller};
 use crate::{
     accessibility::{self, AccessibilityElement},
     accessibility_publish_policy::AccessibilityPublishPolicy,
@@ -278,7 +277,7 @@ impl NativeAccessibilityElement {
 pub(crate) struct IosAccessibilityBridge {
     #[cfg(feature = "webview")]
     hosted_revision: u64,
-    host_view: Retained<UIView>,
+    host: ElementHost,
     native_elements: HashMap<i32, Retained<NativeAccessibilityElement>>,
     snapshot: accessibility::AccessibilitySnapshot,
     watch: accessibility::TreeWatch,
@@ -286,6 +285,8 @@ pub(crate) struct IosAccessibilityBridge {
     policy: AccessibilityPublishPolicy,
     requests: ReaderRequests,
     wake_proxy: EventLoopProxy,
+    // Something read the screen, or may have: the app builds its elements.
+    wanted: bool,
     published_once: bool,
     focused_element: Option<i32>,
     reader_cursor: Option<i32>,
@@ -298,23 +299,32 @@ pub(crate) struct IosAccessibilityBridge {
 impl IosAccessibilityBridge {
     pub(crate) fn new(event_proxy: EventLoopProxy) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let host_view = root_view_controller(mtm)?.view()?;
-        host_view.setAccessibilityIgnoresInvertColors(true);
-        let host_object: &NSObject = host_view.as_ref();
-        host_object.setIsAccessibilityElement(false, mtm);
-
+        let view = root_view_controller(mtm)?.view()?;
+        let requests = ReaderRequests::default();
+        let read = Rc::clone(&requests.read);
+        let wake = event_proxy.clone();
+        let host = ElementHost::new(
+            view,
+            move || {
+                if !read.replace(true) {
+                    wake.wake_up();
+                }
+            },
+            mtm,
+        );
         let mut policy = AccessibilityPublishPolicy::new();
         policy.update_enabled(true);
         Some(Self {
             #[cfg(feature = "webview")]
             hosted_revision: 0,
-            host_view,
+            wanted: !host.reports_reads(),
+            host,
             native_elements: HashMap::default(),
             snapshot: accessibility::AccessibilitySnapshot::default(),
             watch: accessibility::TreeWatch::default(),
             seen_input: false,
             policy,
-            requests: ReaderRequests::default(),
+            requests,
             wake_proxy: event_proxy,
             published_once: false,
             focused_element: None,
@@ -343,8 +353,18 @@ impl IosAccessibilityBridge {
             shell.set_font_scale(options.font_scale);
         }
         let now = Instant::now();
-        if self.requests.read.take() {
+        let read = self.requests.read.take();
+        if read {
             self.policy.note_read(now);
+        }
+        // A screen reader reads at its next move. Another one, such as Voice
+        // Control, is known by its first read, which finds no element: the
+        // news of the first screen makes it read again.
+        self.wanted |= read || reader_on.screen_reader_on;
+        shell.set_semantics_enabled(self.wanted);
+        if !self.wanted {
+            speak(accessibility::drain_app_announcements());
+            return;
         }
         #[cfg(feature = "webview")]
         let hosted_changed = self.hosted_revision != hosted.revision();
@@ -468,10 +488,12 @@ impl IosAccessibilityBridge {
             );
         }
         self.snapshot = next_snapshot;
-        // iOS learns of a read only from VoiceOver's cursor and actions, and
-        // Voice Control, the inspector and UI tests read unseen, so the wait
-        // never grows.
-        self.policy.published(false);
+        // VoiceOver reads only when the person moves, so the wait never grows
+        // while it runs.
+        self.policy.published(
+            self.host.reports_reads()
+                && !cranpose_services::platform_accessibility_state().screen_reader_on,
+        );
         if !self.follow_app_focus() {
             self.respeak_under_cursor(&changed);
         }
@@ -758,7 +780,7 @@ impl IosAccessibilityBridge {
         element_id: i32,
         mtm: MainThreadMarker,
     ) -> Retained<NativeAccessibilityElement> {
-        let container: &AnyObject = self.host_view.as_ref();
+        let container: &AnyObject = self.host.view().as_ref();
         let native = NativeAccessibilityElement::new(
             container,
             element_id,
@@ -787,7 +809,7 @@ impl IosAccessibilityBridge {
                     .as_deref()
                     .filter(|_| !element.details().password),
                 frame,
-                &self.host_view,
+                self.host.view(),
                 &automation_identifier(element, id),
             )
             .map(|view| (id, view))
@@ -823,14 +845,7 @@ impl IosAccessibilityBridge {
             view.webview().into()
         }));
         let ordered: Vec<Retained<AnyObject>> = ordered.collect();
-        let array = NSArray::from_retained_slice(&ordered);
-        let host_object: &NSObject = self.host_view.as_ref();
-        // SAFETY: Every array member is a retained UIAccessibilityElement and
-        // both informal-container properties accept NSArray<id>.
-        unsafe {
-            host_object.setAccessibilityElements(Some(&array), mtm);
-            host_object.setAutomationElements(Some(&array), mtm);
-        }
+        self.host.hold(NSArray::from_retained_slice(&ordered), mtm);
 
         let cursor = self.reader_cursor.and_then(|id| self.reader_element(id));
         if self.published_once
