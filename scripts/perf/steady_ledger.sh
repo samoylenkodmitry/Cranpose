@@ -253,6 +253,9 @@ job() {
     mkdir -p "$SHARED/exe"
     exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
     trap 'rm -rf "$exe"' EXIT
+    # The job directory can disappear before the workflow uploads its logs.
+    trap 'echo "steady ledger: $side $row $kind failed" >&2
+          if [ -s "$out.$kind" ]; then tail -n 20 "$out.$kind" >&2; fi' ERR
     cd "$exe"
     # A caller's PATH of another length moved the instructions by up to 0.1%.
     local clean=(env -i "PATH=/usr/bin:/bin" "HOME=$HOME") valgrind

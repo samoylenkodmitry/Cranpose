@@ -263,8 +263,16 @@ awk '$3 == "count" { print "screen", $4 }'
 exit 3
 LOCK
 chmod +x "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh"
-printf '#!/bin/sh\n' > "$work_dir/fake-bin/valgrind"
+printf '#!/bin/sh\necho "device lost" >&2\nexit 17\n' > "$work_dir/fake-bin/valgrind"
 chmod +x "$work_dir/fake-bin/valgrind"
+mkdir -p "$work_dir/jobs-run/runs/base"
+actual=0
+output=$(PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
+    bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --job base base instr feed steady_frames steady_frames::steady_frames 2>&1) ||
+    actual=$?
+check "a failed job names its side and row" 17 "base feed instr" "$output" "$actual"
+check "a failed job shows the measurement error" 17 "device lost" "$output" "$actual"
+printf '#!/bin/sh\n' > "$work_dir/fake-bin/valgrind"
 # An older app knows labels and sends an unknown scenario to the feed.
 app="$jobs_shared/base/cafe/bin/base-steady_frames"
 printf '#!/bin/sh\n# present-images labels\n' > "$app"
