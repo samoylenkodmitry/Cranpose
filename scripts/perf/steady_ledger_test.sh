@@ -309,7 +309,7 @@ else:
 LEDGER
 cp "$jobs_shared/base/cafe/bin/built" "$once_base/bin/built"
 printf '#!/bin/sh\n# dashboard\n' > "$once_base/bin/base-framebuffer_frame"
-printf '#!/bin/sh\necho job >> "%s"\nsleep 1\ntest ! -e "%s"\n' "$once_log" "$once_log.broken" \
+printf '#!/bin/sh\necho job "$@" >> "%s"\nsleep 1\ntest ! -e "%s"\n' "$once_log" "$once_log.broken" \
     > "$work_dir/fake-bin/valgrind"
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
 chmod +x "$once_base/bin/base-framebuffer_frame" "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
@@ -397,6 +397,8 @@ check "a lane builds all its binaries before the next lane builds one" 0 "^4 [ab
     "$(cut -d' ' -f1 "$ab_log" | uniq -c | xargs)" "$actual"
 
 rm -- "$ab_log"
+mkdir -p "$ab_tree/scripts/perf"
+cp "$HERE/steady_ledger.sh" "$ab_tree/scripts/perf/"
 tree_of c
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
@@ -406,6 +408,8 @@ check "--rows names the rows that it leaves out" 0 \
     "^left out by --rows: wall-t20 .* movable-heavy .* wall$" "$output" "$actual"
 check "--rows names no row that it measures" 0 "^0$" \
     "$(grep "^left out by" <<< "$output" | tr ' ' '\n' | grep -cx "movable-lazy\|dashboard")" 0
+check "a declared case runs when the binary lacks its literal name" 0 \
+    ' --case=lazy_movable_scroll$' "$(cat "$once_log")" "$actual"
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
@@ -417,7 +421,7 @@ output=$(ab --dir "$work_dir/ab-built" --build-one base "$work_dir/c.tar" &&
     ab --dir "$work_dir/ab-built" --build-one head "$work_dir/c.tar") || actual=$?
 check "a side built alone has all binaries of its tree" 0 \
     "^base-framebuffer_frame base-movable_content base-steady_frames base-subcompose_chain head-framebuffer_frame .* head-subcompose_chain$" \
-    "$(cd "$work_dir/ab-built/bin" && echo *)" "$actual"
+    "$(cd "$work_dir/ab-built/bin" && echo base-* head-*)" "$actual"
 for broken in steady_frames framebuffer_frame; do
     echo "$broken" > "$ab_log.broken"
     actual=0
