@@ -117,6 +117,25 @@ impl Notifier for AppleNotifier {
         center.requestAuthorizationWithOptions_completionHandler(options, &handler);
     }
 
+    #[cfg(target_os = "ios")]
+    fn supports_settings(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    fn open_settings(&self) -> bool {
+        crate::ios::uri_handler::open_settings(|| {
+            // SAFETY: UIKit supplies both constants. Older systems only have
+            // the general application settings page.
+            if objc2::available!(ios = 16.0) {
+                unsafe { objc2_ui_kit::UIApplicationOpenNotificationSettingsURLString }
+            } else {
+                unsafe { objc2_ui_kit::UIApplicationOpenSettingsURLString }
+            }
+        });
+        true
+    }
+
     fn allowed(&self) -> bool {
         ALLOWED.load(Ordering::Relaxed)
     }

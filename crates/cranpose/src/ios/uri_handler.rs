@@ -103,20 +103,32 @@ fn rewrite_ios_browser_url(uri: &str, browser_id: &str) -> Result<String, UriHan
     }
 }
 
-fn open_nsurl(uri: &str) -> Result<(), UriHandlerError> {
+pub(crate) fn open_settings(url: fn() -> &'static NSString) {
+    let open = move || {
+        if let Err(error) = open_nsurl(url()) {
+            log::warn!("application settings unavailable: {error}");
+        }
+    };
+    if MainThreadMarker::new().is_some() {
+        open();
+    } else {
+        dispatch2::DispatchQueue::main().exec_async(open);
+    }
+}
+
+fn open_nsurl(uri: &NSString) -> Result<(), UriHandlerError> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err(UriHandlerError::OpenFailed(
             "opening a URL must run on the main thread".into(),
         ));
     };
-    let string = NSString::from_str(uri);
-    let url = NSURL::URLWithString(&string)
+    let url = NSURL::URLWithString(uri)
         .ok_or_else(|| UriHandlerError::OpenFailed(format!("invalid URL: {uri}")))?;
 
     let app = UIApplication::sharedApplication(mtm);
     let options: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
     // SAFETY: opening a URL with empty options and no completion handler on
-    // the main thread; UIKit routes it to the owning browser app.
+    // the main thread; UIKit chooses the destination.
     unsafe { app.openURL_options_completionHandler(&url, &options, None) };
     Ok(())
 }
@@ -130,7 +142,7 @@ struct IosUriHandler;
 impl UriHandler for IosUriHandler {
     fn open_uri(&self, uri: &str) -> Result<(), UriHandlerError> {
         validate_external_uri(uri)?;
-        open_nsurl(uri)
+        open_nsurl(&NSString::from_str(uri))
     }
 
     fn available_browsers(&self) -> Vec<ExternalBrowser> {
@@ -163,6 +175,6 @@ impl UriHandler for IosUriHandler {
         validate_web_uri(uri)?;
         let id = validate_browser_id(browser_id)?;
         let rewritten = rewrite_ios_browser_url(uri, id)?;
-        open_nsurl(&rewritten)
+        open_nsurl(&NSString::from_str(&rewritten))
     }
 }
