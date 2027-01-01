@@ -198,14 +198,12 @@ define_class!(
         #[unsafe(method_id(start))]
         fn start(&self) -> Retained<UITextPosition> {
             let (s, _) = *self.ivars();
-            let pos: Retained<TextPosition> = TextPosition::make(s, self.mtm());
-            unsafe { Retained::cast_unchecked(pos) }
+            Retained::into_super(TextPosition::make(s, self.mtm()))
         }
         #[unsafe(method_id(end))]
         fn end(&self) -> Retained<UITextPosition> {
             let (_, e) = *self.ivars();
-            let pos: Retained<TextPosition> = TextPosition::make(e, self.mtm());
-            unsafe { Retained::cast_unchecked(pos) }
+            Retained::into_super(TextPosition::make(e, self.mtm()))
         }
     }
 );
@@ -438,7 +436,7 @@ define_class!(
         #[unsafe(method_id(selectedTextRange))]
         fn selected_text_range(&self) -> Option<Retained<UITextRange>> {
             let sel = with_mirror(|m| m.sel);
-            Some(urange(TextRange::make(sel.0, sel.1, self.mtm())))
+            Some(Retained::into_super(TextRange::make(sel.0, sel.1, self.mtm())))
         }
 
         #[unsafe(method(setSelectedTextRange:))]
@@ -453,7 +451,7 @@ define_class!(
 
         #[unsafe(method_id(markedTextRange))]
         fn marked_text_range(&self) -> Option<Retained<UITextRange>> {
-            with_mirror(|m| m.marked).map(|(s, e)| urange(TextRange::make(s, e, self.mtm())))
+            with_mirror(|m| m.marked).map(|(s, e)| Retained::into_super(TextRange::make(s, e, self.mtm())))
         }
 
         #[unsafe(method_id(markedTextStyle))]
@@ -492,12 +490,12 @@ define_class!(
 
         #[unsafe(method_id(beginningOfDocument))]
         fn beginning_of_document(&self) -> Retained<UITextPosition> {
-            upos(TextPosition::make(0, self.mtm()))
+            Retained::into_super(TextPosition::make(0, self.mtm()))
         }
 
         #[unsafe(method_id(endOfDocument))]
         fn end_of_document(&self) -> Retained<UITextPosition> {
-            upos(TextPosition::make(with_mirror(|m| m.text.len()), self.mtm()))
+            Retained::into_super(TextPosition::make(with_mirror(|m| m.text.len()), self.mtm()))
         }
 
         #[unsafe(method_id(textRangeFromPosition:toPosition:))]
@@ -506,7 +504,7 @@ define_class!(
             from: &UITextPosition,
             to: &UITextPosition,
         ) -> Option<Retained<UITextRange>> {
-            Some(urange(TextRange::make(
+            Some(Retained::into_super(TextRange::make(
                 TextPosition::offset(from),
                 TextPosition::offset(to),
                 self.mtm(),
@@ -521,7 +519,7 @@ define_class!(
         ) -> Option<Retained<UITextPosition>> {
             let from = TextPosition::offset(position);
             let byte = with_mirror(|m| shift_utf16(&m.text, from.min(m.text.len()), offset));
-            Some(upos(TextPosition::make(byte, self.mtm())))
+            Some(Retained::into_super(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method_id(positionFromPosition:inDirection:offset:))]
@@ -537,7 +535,7 @@ define_class!(
             };
             let from = TextPosition::offset(position);
             let byte = with_mirror(|m| shift_utf16(&m.text, from.min(m.text.len()), signed));
-            Some(upos(TextPosition::make(byte, self.mtm())))
+            Some(Retained::into_super(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method(comparePosition:toPosition:))]
@@ -580,7 +578,7 @@ define_class!(
                 UITextLayoutDirection::Left | UITextLayoutDirection::Up => s,
                 _ => e,
             };
-            Some(upos(TextPosition::make(byte, self.mtm())))
+            Some(Retained::into_super(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
@@ -599,7 +597,7 @@ define_class!(
                     _ => (p, shift_utf16(&m.text, p, 1)),
                 }
             });
-            Some(urange(TextRange::make(s, e, self.mtm())))
+            Some(Retained::into_super(TextRange::make(s, e, self.mtm())))
         }
 
         #[unsafe(method(baseWritingDirectionForPosition:inDirection:))]
@@ -643,7 +641,7 @@ define_class!(
         #[unsafe(method_id(closestPositionToPoint:))]
         fn closest_position_to_point(&self, point: CGPoint) -> Option<Retained<UITextPosition>> {
             let byte = self.byte_at_view_point(point).unwrap_or_else(|| with_mirror(|m| m.text.len()));
-            Some(upos(TextPosition::make(byte, self.mtm())))
+            Some(Retained::into_super(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method_id(closestPositionToPoint:withinRange:))]
@@ -654,13 +652,13 @@ define_class!(
         ) -> Option<Retained<UITextPosition>> {
             let (s, e) = TextRange::bounds(range);
             let byte = self.byte_at_view_point(point).unwrap_or(s).clamp(s, e);
-            Some(upos(TextPosition::make(byte, self.mtm())))
+            Some(Retained::into_super(TextPosition::make(byte, self.mtm())))
         }
 
         #[unsafe(method_id(characterRangeAtPoint:))]
         fn character_range_at_point(&self, point: CGPoint) -> Option<Retained<UITextRange>> {
             let byte = self.byte_at_view_point(point).unwrap_or_else(|| with_mirror(|m| m.text.len()));
-            Some(urange(TextRange::make(byte, byte, self.mtm())))
+            Some(Retained::into_super(TextRange::make(byte, byte, self.mtm())))
         }
 
         #[unsafe(method_id(inputDelegate))]
