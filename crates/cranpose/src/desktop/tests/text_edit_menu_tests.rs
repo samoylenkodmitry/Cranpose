@@ -6,7 +6,7 @@ use cranpose_ui::{
     BasicSecureTextField, BasicTextField, Modifier, Point, PointerButton, Rect,
     SecureTextFieldOptions, Size, Text, TextFieldState, TextMenuAction as UiTextMenuAction,
     TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest, TextRange, TextStyle,
-    widgets::{PopupHost, SelectionContainer, local_selection_registrar},
+    widgets::{SelectionContainer, local_selection_registrar},
 };
 
 use super::{
@@ -302,15 +302,47 @@ fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, Tex
             let state =
                 cranpose_core::remember(|| TextFieldState::new(initial)).with(|state| *state);
             captured.set(Some(state));
-            PopupHost(move || {
-                BasicTextField(state, field_place(), TextStyle::default());
-            });
+            BasicTextField(state, field_place(), TextStyle::default());
         },
     );
     shell.set_buffer_size(400, 200);
     shell.set_viewport(400.0, 200.0);
     let _: FrameUpdateResult = shell.update();
     (shell, slot.get().expect("text field composed"))
+}
+
+// Chooses the last entry of the drawn menu, the three dots.
+fn open_system_menu(shell: &mut AppShell<WgpuRenderer>) {
+    for key in [Key::DirectionUp, Key::Enter] {
+        let event = KeyEvent::new(key, "", Modifiers::NONE, KeyEventType::KeyDown);
+        assert!(shell.primary().on_key_event(&event), "the menu has the key");
+        let _: FrameUpdateResult = shell.update();
+    }
+}
+
+#[test]
+fn a_right_click_into_a_field_without_the_focus_draws_the_menu_that_opens_the_systems() {
+    let (mut shell, _state) = build_text_field_shell("hello world");
+    let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
+
+    let _: bool = shell.set_cursor(40.0, 28.0);
+    let _: bool = shell
+        .primary()
+        .mouse_button_pressed(PointerButton::Secondary);
+    let _: bool = shell
+        .primary()
+        .mouse_button_released(PointerButton::Secondary);
+    let _: FrameUpdateResult = shell.update();
+    assert!(
+        bridge.take_pending().is_none(),
+        "a right click opens the menu that Cranpose draws"
+    );
+
+    open_system_menu(&mut shell);
+    let request = bridge
+        .take_pending()
+        .expect("the three dots ask for the system's menu");
+    assert_eq!(request.pointer_position, Some(Point::new(40.0, 28.0)));
 }
 
 #[test]
@@ -333,12 +365,7 @@ fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_
         "the menu key opens the menu that Cranpose draws"
     );
 
-    // The last entry of the drawn menu opens the system's.
-    for key in [Key::DirectionUp, Key::Enter] {
-        let event = KeyEvent::new(key, "", Modifiers::NONE, KeyEventType::KeyDown);
-        assert!(shell.primary().on_key_event(&event), "the menu has the key");
-        let _: FrameUpdateResult = shell.update();
-    }
+    open_system_menu(&mut shell);
     let request = bridge
         .take_pending()
         .expect("the three dots ask for the system's menu");
