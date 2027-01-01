@@ -37,14 +37,11 @@ impl<T, const ROOM: usize> StatelessTracker<T, ROOM> {
     // the cost linear even if every draw introduces a different group.
     #[inline(never)]
     pub(crate) fn track_recent(&mut self, resource: &Arc<T>) {
-        if self
-            .resources
-            .iter()
-            .rev()
-            .take(8)
-            .any(|kept| Arc::ptr_eq(kept, resource))
-        {
-            return;
+        let start = self.resources.len().saturating_sub(8);
+        for kept in self.resources[start..].iter().rev() {
+            if Arc::ptr_eq(kept, resource) {
+                return;
+            }
         }
         self.insert_single(resource.clone());
     }
