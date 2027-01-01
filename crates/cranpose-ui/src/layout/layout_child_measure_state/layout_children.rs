@@ -304,6 +304,9 @@ impl LayoutChildren {
         children: &[NodeId],
         nodes: &mut TypedNodes<'_, LayoutNode>,
     ) -> bool {
+        if let Storage::EmptyOrMany(Some(list)) = &mut self.storage {
+            return fill_fresh_made_vec(parent_id, children, nodes, list);
+        }
         let mut list = Vec::new();
         if !fill_fresh_made_vec(parent_id, children, nodes, &mut list) {
             return false;
