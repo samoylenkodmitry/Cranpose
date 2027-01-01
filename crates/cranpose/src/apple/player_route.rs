@@ -47,7 +47,7 @@ define_class!(
                 }
                 AVAudioSessionRouteChangeReason::NewDeviceAvailable
                 | AVAudioSessionRouteChangeReason::RouteConfigurationChange => {
-                    if let Err(err) = crate::apple::audio_session::hold_for_media(true) {
+                    if let Err(err) = crate::apple::audio_session::route_changed() {
                         log::warn!("cranpose: iOS audio route recovery failed: {err}");
                     }
                 }

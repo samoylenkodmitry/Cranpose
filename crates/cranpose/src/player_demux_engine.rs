@@ -91,11 +91,11 @@ pub(crate) trait PacketDemuxer: Sized + 'static {
         relative_pos
     }
 
-    fn request_primary_focus() -> bool {
+    fn request_audio_focus() -> bool {
         true
     }
 
-    fn abandon_primary_focus() {}
+    fn abandon_audio_focus() {}
 
     fn notify_os_metadata(_metadata: &MediaMetadata) {}
 
@@ -280,12 +280,12 @@ impl<D: PacketDemuxer> NativePlaybackEngine for DemuxedEngine<D> {
         media.demux.buffered_position(relative_pos)
     }
 
-    fn request_primary_focus(&mut self) -> bool {
-        D::request_primary_focus()
+    fn request_audio_focus(&mut self) -> bool {
+        D::request_audio_focus()
     }
 
-    fn abandon_primary_focus(&mut self) {
-        D::abandon_primary_focus();
+    fn abandon_audio_focus(&mut self) {
+        D::abandon_audio_focus();
     }
 
     fn notify_os_metadata(&mut self, metadata: &MediaMetadata) {

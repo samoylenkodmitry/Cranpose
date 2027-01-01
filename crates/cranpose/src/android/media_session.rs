@@ -44,23 +44,38 @@ pub(crate) fn set_activity(app: android_activity::AndroidApp) {
     drop(ACTIVITY.set(app));
 }
 
-pub(crate) fn request_focus() -> bool {
+#[derive(Clone, Copy)]
+pub(crate) enum FocusOwner {
+    #[cfg(feature = "media-backend")]
+    Session,
+    #[cfg(feature = "video")]
+    Player,
+}
+
+pub(crate) fn request_focus(owner: FocusOwner) -> bool {
     let Some(app) = ACTIVITY.get() else {
         return true;
     };
-    call_bool(app, jni_str!("cranposeMediaRequestFocus"), true)
+    let method = match owner {
+        #[cfg(feature = "media-backend")]
+        FocusOwner::Session => jni_str!("cranposeMediaRequestFocus"),
+        #[cfg(feature = "video")]
+        FocusOwner::Player => jni_str!("cranposePlayerRequestFocus"),
+    };
+    call_bool(app, method, true)
 }
 
-pub(crate) fn abandon_focus() {
+pub(crate) fn abandon_focus(owner: FocusOwner) {
     let Some(app) = ACTIVITY.get() else {
         return;
     };
-    call_void(
-        app,
-        jni_str!("cranposeMediaAbandonFocus"),
-        jni_sig!("()V"),
-        &[],
-    );
+    let method = match owner {
+        #[cfg(feature = "media-backend")]
+        FocusOwner::Session => jni_str!("cranposeMediaAbandonFocus"),
+        #[cfg(feature = "video")]
+        FocusOwner::Player => jni_str!("cranposePlayerAbandonFocus"),
+    };
+    call_void(app, method, jni_sig!("()V"), &[]);
 }
 
 pub(crate) fn update_session(

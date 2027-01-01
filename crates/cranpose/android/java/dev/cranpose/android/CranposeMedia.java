@@ -61,6 +61,8 @@ final class CranposeMedia {
 
     private MediaSession session;
     private AudioFocusRequest focusRequest;
+    private int playerCount;
+    private boolean sessionFocus;
     private String title = "";
     private String artist = "";
     private String album = "";
@@ -79,6 +81,7 @@ final class CranposeMedia {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                CranposeActivity.onMediaAudioFocus(FOCUS_LOST);
                 CranposeActivity.onMediaCommand(COMMAND_PAUSE, 0);
             }
         }
@@ -112,14 +115,14 @@ final class CranposeMedia {
         durationMs = itemDurationMs > 0 ? itemDurationMs : NO_DURATION;
         if (state == SESSION_STOPPED) {
             playing = false;
-            listenForNoisyOutput(false);
+            updateNoisyOutput();
             releaseSession();
             notificationShown = false;
             CranposeMediaService.stop(activity);
             return;
         }
         playing = state == SESSION_PLAYING;
-        listenForNoisyOutput(playing);
+        updateNoisyOutput();
         openSession();
         applyMetadata();
         session.setPlaybackState(new PlaybackState.Builder()
@@ -264,18 +267,38 @@ final class CranposeMedia {
      * Asks for audio focus. {@code false} means the broker refused, and the
      * caller must not play: something else owns the output.
      */
-    boolean requestFocus() {
+    synchronized boolean requestFocus() {
+        sessionFocus = acquireFocus();
+        return sessionFocus;
+    }
+
+    synchronized boolean requestPlayerFocus() {
+        if (!acquireFocus()) {
+            return false;
+        }
+        playerCount++;
+        handler.post(this::updateNoisyOutput);
+        return true;
+    }
+
+    private synchronized void updateNoisyOutput() {
+        listenForNoisyOutput(playing || playerCount > 0);
+    }
+
+    private boolean acquireFocus() {
         AudioManager manager = audioManager();
         if (manager == null) {
             return true;
         }
         int result;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(musicAttributes())
-                    .setOnAudioFocusChangeListener(focusListener, handler)
-                    .setWillPauseWhenDucked(false)
-                    .build();
+            if (focusRequest == null) {
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(musicAttributes())
+                        .setOnAudioFocusChangeListener(focusListener, handler)
+                        .setWillPauseWhenDucked(false)
+                        .build();
+            }
             result = manager.requestAudioFocus(focusRequest);
         } else {
             result = requestFocusBeforeOreo(manager);
@@ -290,7 +313,25 @@ final class CranposeMedia {
                 focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
     }
 
-    void abandonFocus() {
+    synchronized void abandonFocus() {
+        sessionFocus = false;
+        if (playerCount == 0) {
+            releaseFocus();
+        }
+    }
+
+    synchronized void abandonPlayerFocus() {
+        if (playerCount == 0) {
+            return;
+        }
+        playerCount--;
+        updateNoisyOutput();
+        if (!sessionFocus && playerCount == 0) {
+            releaseFocus();
+        }
+    }
+
+    private void releaseFocus() {
         AudioManager manager = audioManager();
         if (manager == null) {
             return;
@@ -332,9 +373,12 @@ final class CranposeMedia {
     }
 
     /** Called when the activity goes away: the session must not outlive it. */
-    void release() {
+    synchronized void release() {
+        sessionFocus = false;
+        playing = false;
+        playerCount = 0;
         listenForNoisyOutput(false);
-        abandonFocus();
+        releaseFocus();
         releaseSession();
         if (notificationShown) {
             notificationShown = false;

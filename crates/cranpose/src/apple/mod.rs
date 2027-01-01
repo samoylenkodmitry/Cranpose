@@ -8,7 +8,11 @@
 ))]
 pub(crate) mod app_icon;
 #[cfg(any(
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+    all(
+        feature = "ios",
+        any(feature = "renderer-wgpu", feature = "video"),
+        target_os = "ios"
+    ),
     all(feature = "watchos", target_os = "watchos")
 ))]
 pub(crate) mod audio_session;

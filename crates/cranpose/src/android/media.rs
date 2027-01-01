@@ -75,7 +75,7 @@ impl MediaPlayer for AndroidMediaPlayer {
     }
 
     fn play(&self) -> Result<(), MediaError> {
-        if !media_session::request_focus() {
+        if !media_session::request_focus(media_session::FocusOwner::Session) {
             return Err(MediaError::Failed(
                 "another app holds the audio output".to_owned(),
             ));
@@ -93,7 +93,7 @@ impl MediaPlayer for AndroidMediaPlayer {
     fn stop(&self) {
         self.player.stop();
         self.publish_session(SESSION_STOPPED);
-        media_session::abandon_focus();
+        media_session::abandon_focus(media_session::FocusOwner::Session);
     }
 
     fn seek_to(&self, position: Duration) -> Result<(), MediaError> {

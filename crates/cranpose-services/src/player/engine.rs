@@ -96,20 +96,23 @@ impl PlayerBuilder {
             let backend = factory.create(sink, self.load_control, self.audio_role)?;
             *core.backend.lock() = Some(backend);
         }
-        if self.audio_role == AudioRole::Primary {
+        if self.audio_role.uses_audio_focus() {
             let weak_focus = Arc::downgrade(&core);
             let focus_obs = observe_audio_focus(move |focus| {
                 if let Some(core) = weak_focus.upgrade() {
                     core.on_audio_focus(focus);
                 }
             });
+            core.system_observers.lock().push(focus_obs);
+        }
+        if self.audio_role == AudioRole::Primary {
             let weak_cmd = Arc::downgrade(&core);
             let cmd_obs = observe_media_commands(move |command| {
                 if let Some(core) = weak_cmd.upgrade() {
                     dispatch_os_command(&Player { core }, command);
                 }
             });
-            core.system_observers.lock().extend([focus_obs, cmd_obs]);
+            core.system_observers.lock().push(cmd_obs);
         }
         Ok(Player { core })
     }
