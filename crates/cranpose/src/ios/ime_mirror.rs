@@ -274,8 +274,7 @@ pub(crate) fn range_window_rect(start: usize, end: usize) -> Option<Rect> {
 
 pub(crate) fn selection_window_rects(start: usize, end: usize) -> Vec<Rect> {
     let rects = caret_geometry()
-        .map(|geometry| geometry.selection_rects(TextRange::new(start, end)))
-        .unwrap_or_default();
+        .map_or_default(|geometry| geometry.selection_rects(TextRange::new(start, end)));
     if rects.is_empty() {
         return range_window_rect(start, end).into_iter().collect();
     }
