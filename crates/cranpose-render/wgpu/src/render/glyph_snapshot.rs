@@ -4,7 +4,7 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{FontHinting, GlyphId, PlainRunGlyphs, Typeface};
-use cranpose_ui_graphics::{Color, Rect, whole};
+use cranpose_ui_graphics::{Color, Rect};
 
 use super::{
     GlyphInstance, GlyphQuads, GlyphRunBounds, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TargetRect,
@@ -92,13 +92,12 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             return;
         };
         self.used_slots[slot_index >> 6] |= 1u64 << (slot_index & 63);
-        place.write(
-            style.color,
-            || [at.0, at.1],
-            self.origin,
-            self.quads,
-            &mut self.bounds,
-        );
+        if !place.is_empty() {
+            let (min, max) = place.ink_box([at.0, at.1]);
+            self.bounds.add_box(min, max);
+            self.quads
+                .push(place.instance([at.0, at.1], self.origin, style.color));
+        }
     }
 
     #[inline]
@@ -117,22 +116,15 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             self.missed = true;
             return true;
         };
-        let mut bounds = self.bounds;
-        for (glyph, x) in glyphs {
-            let Some((index, place)) = self.table.lookup_place(number, glyph) else {
-                self.missed = true;
-                return true;
-            };
-            self.used_slots[index >> 6] |= 1u64 << (index & 63);
-            place.write(
-                style.color,
-                || [whole::round_to_i32(x * scale), y],
-                self.origin,
-                self.quads,
-                &mut bounds,
-            );
+        if !self.table.try_write_plain_run(
+            (number, style.color),
+            (glyphs, scale, y),
+            self.origin,
+            (self.quads, &mut self.bounds),
+            |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),
+        ) {
+            self.missed = true;
         }
-        self.bounds = bounds;
         true
     }
 }

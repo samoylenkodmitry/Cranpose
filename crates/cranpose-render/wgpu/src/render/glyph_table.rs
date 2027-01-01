@@ -2,7 +2,8 @@ use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskKey},
     text_mask_gamma::TextLuminance,
 };
-use cranpose_text::GlyphId;
+use cranpose_text::{GlyphId, PlainRunGlyphs};
+use cranpose_ui_graphics::whole;
 
 use super::{
     GlyphInstance, GlyphRunBounds,
@@ -17,6 +18,10 @@ pub(crate) const GLYPH_TABLE_SLOTS_WORDS: usize = SLOTS / 64;
 // The styles that a frame looks up by comparing: past them the one looked up
 // longest ago leaves with its glyphs.
 const STYLES: usize = 32;
+
+// An odd stride visits every starting slot. This spacing gives the 208
+// glyphs across seven styles in the 16-column feed distinct slots.
+const STYLE_STRIDE: u32 = 87;
 
 // Whose glyphs an atlas slot holds: masks that differ in their glyph ids
 // alone, corrected for the luminance class of the text they draw, so one
@@ -49,7 +54,8 @@ impl GlyphStyleKey {
     }
 }
 
-// A style's number doubles as the starting slot for its glyphs.
+// The number of a style in a [`GlyphTable`], which gives each one it adds a new
+// number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlyphStyle(u32);
 
@@ -98,24 +104,13 @@ impl GlyphPlace {
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.size[0] == 0
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn write(
-        &self,
-        color: GlyphColor,
-        at: impl FnOnce() -> [i32; 2],
-        origin: [f32; 2],
-        quads: &mut Vec<GlyphInstance>,
-        bounds: &mut GlyphRunBounds,
-    ) {
-        if self.is_empty() {
-            return;
-        }
-        let at = at();
-        bounds.add_box(
+    pub(super) fn ink_box(&self, at: [i32; 2]) -> ([i32; 2], [i32; 2]) {
+        (
             [
                 at[0] + i32::from(self.ink_left),
                 at[1] + i32::from(self.ink_top),
@@ -124,8 +119,17 @@ impl GlyphPlace {
                 at[0] + i32::from(self.ink_right),
                 at[1] + i32::from(self.ink_bottom),
             ],
-        );
-        quads.push(GlyphInstance {
+        )
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn instance(
+        &self,
+        at: [i32; 2],
+        origin: [f32; 2],
+        color: GlyphColor,
+    ) -> GlyphInstance {
+        GlyphInstance {
             place: [
                 origin[0] + (at[0] + i32::from(self.left)) as f32,
                 origin[1] + (at[1] + i32::from(self.top)) as f32,
@@ -133,7 +137,7 @@ impl GlyphPlace {
             texels: self.texels,
             size: self.size,
             color,
-        });
+        }
     }
 }
 
@@ -162,7 +166,7 @@ impl GlyphTable {
     #[inline]
     fn slot_of(style: GlyphStyle, glyph: GlyphId) -> usize {
         const { assert!(SLOTS.is_power_of_two(), "SLOTS must be a power of two") };
-        style.0.wrapping_add(glyph.0) as usize & (SLOTS - 1)
+        style.0.wrapping_mul(STYLE_STRIDE).wrapping_add(glyph.0) as usize & (SLOTS - 1)
     }
 
     // The number of the style `key`, the same until [`Self::clear`] while
@@ -204,17 +208,17 @@ impl GlyphTable {
         if self.styles.len() == STYLES {
             self.styles.remove(0);
         }
-        // Latin letters and digits span about a hundred glyph ids. An odd
-        // stride separates adjacent styles and visits every starting slot.
-        self.last_style = self.last_style.wrapping_add(97);
+        self.last_style = self.last_style.wrapping_add(1);
         let style = GlyphStyle(self.last_style);
         self.styles.push((key, style));
         style
     }
 
     #[inline]
-    pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<&GlyphPlace> {
-        self.lookup_place(style, glyph).map(|(_, place)| place)
+    pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
+        let slots = self.slots.as_deref()?;
+        let slot = &slots[Self::slot_of(style, glyph)];
+        (slot.style == style && slot.glyph == glyph).then_some(slot.place)
     }
 
     pub(super) fn put(&mut self, style: GlyphStyle, glyph: GlyphId, place: GlyphPlace) {
@@ -225,6 +229,54 @@ impl GlyphTable {
                 place,
             };
         }
+    }
+
+    // Emits a plain horizontal run directly from the borrowed slot table,
+    // keeping bounds in registers across the run. Truncates `quads` and
+    // returns `false` on any table miss or slow x.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn try_write_plain_run(
+        &self,
+        (style, color): (GlyphStyle, GlyphColor),
+        (glyphs, scale, fixed_y): (PlainRunGlyphs<'_>, f32, i32),
+        origin: [f32; 2],
+        (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
+        mut on_slot: impl FnMut(usize),
+    ) -> bool {
+        let Some(slots) = self.slots.as_deref() else {
+            return false;
+        };
+        let run_start = quads.len();
+        let style_base = style.0.wrapping_mul(STYLE_STRIDE);
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_ink_y = i32::MAX;
+        let mut max_ink_y = i32::MIN;
+        for (glyph, x_px) in glyphs {
+            let index = style_base.wrapping_add(glyph.0) as usize & (SLOTS - 1);
+            let slot = &slots[index];
+            if slot.style != style || slot.glyph != glyph {
+                quads.truncate(run_start);
+                return false;
+            }
+            on_slot(index);
+            let place = &slot.place;
+            if !place.is_empty() {
+                let Some(x) = whole::try_round_to_i32_fast(x_px * scale) else {
+                    quads.truncate(run_start);
+                    return false;
+                };
+                min_x = min_x.min(x + i32::from(place.ink_left));
+                max_x = max_x.max(x + i32::from(place.ink_right));
+                min_ink_y = min_ink_y.min(i32::from(place.ink_top));
+                max_ink_y = max_ink_y.max(i32::from(place.ink_bottom));
+                quads.push(place.instance([x, fixed_y], origin, color));
+            }
+        }
+        if min_x <= max_x {
+            bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
+        }
+        true
     }
 
     // Forgets every style, and with it the places of its glyphs.
@@ -241,16 +293,17 @@ impl GlyphTable {
             .map(|(_, style)| *style)
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(super) fn lookup_place(
         &self,
         style: GlyphStyle,
         glyph: GlyphId,
-    ) -> Option<(usize, &GlyphPlace)> {
+    ) -> Option<(usize, GlyphPlace)> {
         let slots = self.slots.as_deref()?;
         let index = Self::slot_of(style, glyph);
         let slot = &slots[index];
-        (slot.style == style && slot.glyph == glyph).then_some((index, &slot.place))
+        (slot.style == style && slot.glyph == glyph).then_some((index, slot.place))
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]

@@ -4,7 +4,7 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, PlainRunGlyphs, Typeface};
-use cranpose_ui_graphics::{Color, whole};
+use cranpose_ui_graphics::Color;
 
 use super::{
     GlyphInstance, GlyphRunBounds,
@@ -16,19 +16,16 @@ use crate::gpu_stats::FrameStats;
 
 // The glyphs of a text as quads, each written once where it is drawn from.
 pub(super) struct GlyphWriter<'a> {
-    source: GlyphSource<'a>,
+    pub(super) atlas: &'a mut TextGlyphAtlas,
+    pub(super) masks: &'a mut GlyphMaskCache,
+    pub(super) stats: &'a mut FrameStats,
     pub(super) quads: &'a mut Vec<GlyphInstance>,
     // Where the text's top left corner sits, in the space of the quads.
-    origin: [f32; 2],
+    pub(super) origin: [f32; 2],
     // What the glyphs written cover from the origin.
     pub(super) bounds: GlyphRunBounds,
-}
-
-struct GlyphSource<'a> {
-    atlas: &'a mut TextGlyphAtlas,
-    masks: &'a mut GlyphMaskCache,
-    stats: &'a mut FrameStats,
-    full: bool,
+    // Whether the atlas had no room for a glyph.
+    pub(super) full: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -37,66 +34,29 @@ pub(super) struct WrittenStyle {
     color: GlyphColor,
 }
 
-impl<'a> GlyphWriter<'a> {
-    pub(super) fn new(
-        atlas: &'a mut TextGlyphAtlas,
-        masks: &'a mut GlyphMaskCache,
-        stats: &'a mut FrameStats,
-        quads: &'a mut Vec<GlyphInstance>,
-        origin: [f32; 2],
-    ) -> Self {
-        Self {
-            source: GlyphSource {
-                atlas,
-                masks,
-                stats,
-                full: false,
-            },
-            quads,
-            origin,
-            bounds: GlyphRunBounds::EMPTY,
-        }
-    }
-
-    pub(super) fn is_full(&self) -> bool {
-        self.source.full
-    }
-}
-
-impl GlyphSource<'_> {
-    #[inline]
-    fn with_place(
-        &mut self,
-        style: GlyphStyle,
-        typeface: &Typeface,
-        glyph: GlyphId,
-        write: impl FnOnce(&GlyphPlace),
-    ) {
-        let missing;
-        let place = match self.atlas.recent_place(style, glyph) {
-            Some(place) => place,
-            None => {
-                missing = self.find_place(style, typeface, glyph);
-                &missing
-            }
-        };
-        write(place);
-    }
-
+impl GlyphWriter<'_> {
     #[cold]
     #[inline(never)]
-    fn find_place(&mut self, style: GlyphStyle, typeface: &Typeface, glyph: GlyphId) -> GlyphPlace {
+    fn find_place(
+        &mut self,
+        style: WrittenStyle,
+        typeface: &Typeface,
+        glyph: GlyphId,
+    ) -> GlyphPlace {
         if self.full {
             return GlyphPlace::default();
         }
-        let Some(key) = self.atlas.table().style_key(style) else {
+        let Some(key) = self.atlas.table().style_key(style.number) else {
             return GlyphPlace::default();
         };
-        let place = self
-            .atlas
-            .find_place((style, &key), (typeface, glyph), self.masks, self.stats);
-        self.full = place.is_none();
-        place.unwrap_or_default()
+        let found = self.atlas.find_place(
+            (style.number, &key),
+            (typeface, glyph),
+            self.masks,
+            self.stats,
+        );
+        self.full = found.is_none();
+        found.unwrap_or_default()
     }
 }
 
@@ -111,7 +71,7 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
             luminance: TextLuminance::of_srgb(color.rgb()),
         };
         WrittenStyle {
-            number: self.source.atlas.style(key),
+            number: self.atlas.style(key),
             color,
         }
     }
@@ -125,23 +85,24 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return;
         }
-        self.source
-            .with_place(style.number, typeface, glyph, |place| {
-                place.write(
-                    style.color,
-                    || [at.0, at.1],
-                    self.origin,
-                    self.quads,
-                    &mut self.bounds,
-                );
-            });
+        let place = match self.atlas.recent_place(style.number, glyph) {
+            Some(place) => place,
+            None => self.find_place(*style, typeface, glyph),
+        };
+        if place.is_empty() {
+            return;
+        }
+        let (min, max) = place.ink_box([at.0, at.1]);
+        self.bounds.add_box(min, max);
+        self.quads
+            .push(place.instance([at.0, at.1], self.origin, style.color));
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn draw_plain_run(
         &mut self,
         style: &WrittenStyle,
-        typeface: &Typeface,
+        _typeface: &Typeface,
         glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
@@ -149,20 +110,12 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return true;
         }
-        let mut bounds = self.bounds;
-        for (glyph, x) in glyphs {
-            self.source
-                .with_place(style.number, typeface, glyph, |place| {
-                    place.write(
-                        style.color,
-                        || [whole::round_to_i32(x * scale), y],
-                        self.origin,
-                        self.quads,
-                        &mut bounds,
-                    );
-                });
-        }
-        self.bounds = bounds;
-        true
+        self.atlas.table().try_write_plain_run(
+            (style.number, style.color),
+            (glyphs, scale, y),
+            self.origin,
+            (self.quads, &mut self.bounds),
+            |_| {},
+        )
     }
 }

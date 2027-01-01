@@ -20,7 +20,7 @@ use cranpose_text::TextLayout;
 use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
-    FrameUploads, GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphQuads,
+    FrameUploads, GlyphDrawCmd, GlyphInstance, GlyphInstances, GlyphQuads, GlyphRunBounds,
     TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TargetRect, ViewportUniformParams,
     glyph_atlas::TextGlyphAtlas,
     glyph_writer::GlyphWriter,
@@ -91,7 +91,15 @@ fn write_glyph_lines_once(
 ) -> GlyphLineWrite {
     let start = quads.len();
     let hinting = masks.static_hinting();
-    let mut writer = GlyphWriter::new(atlas, masks, stats, quads, origin);
+    let mut writer = GlyphWriter {
+        atlas,
+        masks,
+        stats,
+        quads,
+        origin,
+        bounds: GlyphRunBounds::EMPTY,
+        full: false,
+    };
     let request = text_draw.raster_request(raster_rect, text_scale);
     let mut line = lines.start;
     while line < lines.end {
@@ -104,7 +112,7 @@ fn write_glyph_lines_once(
             writer.quads.truncate(start);
             return GlyphLineWrite::Unsupported;
         }
-        if writer.is_full() {
+        if writer.full {
             writer.quads.truncate(start);
             return GlyphLineWrite::AtlasFull;
         }

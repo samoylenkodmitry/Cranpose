@@ -302,20 +302,22 @@ impl TextResources {
         let hinting = self.glyph_mask_cache.static_hinting();
         let mut emptied_largest = false;
         for _ in 0..2 {
-            let mut writer = GlyphWriter::new(
-                &mut self.glyph_atlas,
-                &mut self.glyph_mask_cache,
-                upload.stats,
+            let mut writer = GlyphWriter {
+                atlas: &mut self.glyph_atlas,
+                masks: &mut self.glyph_mask_cache,
+                stats: upload.stats,
                 quads,
                 origin,
-            );
+                bounds: GlyphRunBounds::EMPTY,
+                full: false,
+            };
             let request = text_draw.raster_request(raster_rect, text_scale);
             if !draw_solid_text(request, hinting, &mut writer) {
                 quads.truncate(start);
                 log_text_atlas_fallback(text_draw);
                 return None;
             }
-            let (bounds, full) = (writer.bounds, writer.is_full());
+            let (bounds, full) = (writer.bounds, writer.full);
             if !full {
                 upload.stats.record_text_glyph_run_collected();
                 let written = quads.len() - start;
