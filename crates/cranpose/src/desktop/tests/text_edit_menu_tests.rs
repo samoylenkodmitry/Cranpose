@@ -308,46 +308,36 @@ fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, Tex
 }
 
 #[test]
-fn platform_text_menu_bridge_handles_secondary_click_keyboard_and_edit_dispatch() {
+fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_edits() {
     let (mut shell, state) = build_text_field_shell("hello world");
     let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
 
-    // Right-clicking the text field invokes PlatformTextMenuHandler::present_text_menu.
+    state.set_selection(TextRange::new(0, 5));
     let _: bool = shell.set_cursor(40.0, 28.0);
     let _: bool = shell
         .primary()
         .mouse_button_pressed(PointerButton::Secondary);
-    let request = bridge
-        .take_pending()
-        .expect("right-click on BasicTextField triggers PlatformTextMenuHandler");
-    assert_eq!(
-        request.mutability,
-        TextMenuMutability::Editable,
-        "request targets editable field"
-    );
-    assert!(
-        request.pointer_position.is_some(),
-        "secondary-click request records pointer position"
-    );
     let _: bool = shell
         .primary()
         .mouse_button_released(PointerButton::Secondary);
+    let _: FrameUpdateResult = shell.update();
+    assert!(
+        bridge.take_pending().is_none(),
+        "a right click opens the menu that Cranpose draws"
+    );
 
-    // Keyboard Shift+F10 also routes through PlatformTextMenuHandler with no pointer_position.
-    state.set_selection(TextRange::new(0, 5));
-    let shift_f10 = KeyEvent::new(Key::F10, "", Modifiers::SHIFT, KeyEventType::KeyDown);
-    assert!(
-        shell.primary().on_key_event(&shift_f10),
-        "focused text field consumes Shift+F10"
-    );
-    let key_request = bridge
+    // The last entry of the drawn menu opens the system's.
+    for key in [Key::DirectionUp, Key::Enter] {
+        let event = KeyEvent::new(key, "", Modifiers::NONE, KeyEventType::KeyDown);
+        assert!(shell.primary().on_key_event(&event), "the menu has the key");
+        let _: FrameUpdateResult = shell.update();
+    }
+    let request = bridge
         .take_pending()
-        .expect("Shift+F10 triggers PlatformTextMenuHandler");
-    assert!(
-        key_request.pointer_position.is_none(),
-        "keyboard context menu has no pointer position"
-    );
-    let model = TextEditMenuModel::from_request(key_request);
+        .expect("the three dots ask for the system's menu");
+    assert_eq!(request.mutability, TextMenuMutability::Editable);
+    assert_eq!(request.pointer_position, Some(Point::new(40.0, 28.0)));
+    let model = TextEditMenuModel::from_request(request);
     assert!(
         model.is_enabled(TextMenuAction::Copy),
         "Copy enabled on selected range"

@@ -1,7 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use cranpose_ui::{
-    PlatformTextMenuHandler, Rect, TextMenuAction, TextMenuActions, TextMenuRequest,
+    PlatformTextMenuHandler, Rect, TextMenuAction, TextMenuActions, TextMenuMutability,
+    TextMenuRequest,
     text_field_focus::{focused_caret_geometry, focused_editor_state, focused_field_bounds},
 };
 use objc2::{rc::Retained, runtime::Sel, sel};
@@ -10,8 +11,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use super::{
     clipboard::pasteboard_has_strings,
     ime_mirror::{
-        ImeMirrorState, edit_menu_anchor_point, set_caret_geometry, set_field_bounds,
-        supports_ios_edit_menu, with_mirror,
+        ImeMirrorState, edit_menu_anchor_point, set_caret_geometry, set_field_bounds, with_mirror,
     },
     keyboard::{KeyInputView, set_mirror},
 };
@@ -59,11 +59,6 @@ impl EditMenuPolicy {
                 || with_mirror(ImeMirrorState::can_select_all),
                 |actions| actions.contains(TextMenuAction::SelectAll),
             ))
-        } else if action == sel!(delete:) {
-            Some(menu_actions.map_or_else(
-                || with_mirror(ImeMirrorState::can_delete),
-                |actions| actions.contains(TextMenuAction::Delete),
-            ))
         } else {
             None
         }
@@ -82,10 +77,11 @@ pub(super) struct IosTextMenu {
 }
 
 impl PlatformTextMenuHandler for IosTextMenu {
-    fn present_text_menu(&self, request: TextMenuRequest) -> bool {
-        if !supports_ios_edit_menu(request) {
-            return false;
-        }
+    fn offers_text_menu(&self, request: TextMenuRequest) -> bool {
+        request.mutability == TextMenuMutability::Editable
+    }
+
+    fn present_text_menu(&self, request: TextMenuRequest) {
         if let Some(state) = focused_editor_state() {
             set_mirror(state);
         }
@@ -96,7 +92,7 @@ impl PlatformTextMenuHandler for IosTextMenu {
             CGPoint::new(anchor.x as f64, anchor.y as f64),
             native_rect(request.anchor_rect),
             request.actions,
-        )
+        );
     }
 
     fn dismiss_text_menu(&self) {

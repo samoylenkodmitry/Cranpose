@@ -271,28 +271,32 @@ pub(crate) struct AndroidTextMenu {
     pub(crate) session: Rc<AndroidImeSession>,
 }
 
-impl PlatformTextMenuHandler for AndroidTextMenu {
-    fn present_text_menu(&self, request: TextMenuRequest) -> bool {
+impl AndroidTextMenu {
+    fn options(&self, request: TextMenuRequest) -> Option<AndroidActionMenuOptions> {
         if !self.session.is_active() {
-            return false;
+            return None;
         }
         let bounds = self
             .session
             .platform
             .get()
             .physical_rect(request.anchor_rect);
-        let Some(options) = AndroidActionMenuOptions::from_request(bounds, &request) else {
-            return false;
+        AndroidActionMenuOptions::from_request(bounds, &request)
+    }
+}
+
+impl PlatformTextMenuHandler for AndroidTextMenu {
+    fn offers_text_menu(&self, request: TextMenuRequest) -> bool {
+        self.options(request).is_some()
+    }
+
+    fn present_text_menu(&self, request: TextMenuRequest) {
+        let Some(options) = self.options(request) else {
+            return;
         };
         match show_android_text_action_menu(&self.session.app, &options) {
-            Ok(()) => {
-                self.session.menu_visible.set(true);
-                true
-            }
-            Err(error) => {
-                log::warn!("Android floating ActionMode failed: {error}");
-                false
-            }
+            Ok(()) => self.session.menu_visible.set(true),
+            Err(error) => log::warn!("Android floating ActionMode failed: {error}"),
         }
     }
 

@@ -722,12 +722,6 @@ define_class!(
             }
             queue_op(ImeOp::MenuAction(TextMenuAction::SelectAll));
         }
-
-        #[unsafe(method(delete:))]
-        fn action_delete(&self, _sender: Option<&AnyObject>) {
-            self.ivars().menu_policy.clear();
-            queue_op(ImeOp::MenuAction(TextMenuAction::Delete));
-        }
     }
 );
 
@@ -854,9 +848,9 @@ impl KeyInputView {
         anchor_point: CGPoint,
         target_window_rect: CGRect,
         actions: TextMenuActions,
-    ) -> bool {
+    ) {
         if self.window().is_none() {
-            return false;
+            return;
         }
         if !self.isFirstResponder() {
             self.becomeFirstResponder();
@@ -884,17 +878,16 @@ impl KeyInputView {
                 // SAFETY: presenting the iOS 16+ edit menu on the interaction attached to `self`.
                 let _: () =
                     unsafe { msg_send![&*interaction, presentEditMenuWithConfiguration: &*config] };
-                return true;
+                return;
             }
         }
         if let Some(menu_cls) = AnyClass::get(c"UIMenuController") {
             // SAFETY: fallback to UIMenuController when UIEditMenuInteraction is unavailable.
             let menu: Retained<AnyObject> = unsafe { msg_send![menu_cls, sharedMenuController] };
             let _: () = unsafe { msg_send![&*menu, showMenuFromView: self, rect: target_rect] };
-            return true;
+            return;
         }
         self.ivars().menu_policy.clear();
-        false
     }
 
     pub(super) fn dismiss_edit_menu(&self) {

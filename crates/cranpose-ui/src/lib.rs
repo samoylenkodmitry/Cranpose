@@ -375,7 +375,7 @@ pub use widgets::{
     },
     linked_text::LinkedText,
     padding_values::PaddingValues,
-    popup::{dismiss_top_popup, dismissable_popup_open},
+    popup::{dismiss_top_popup, dismissable_popup_open, offer_key_to_popup},
     scrollbar::{
         DEFAULT_MIN_THUMB_EXTENT, DEFAULT_SCROLLBAR_THICKNESS, HorizontalScrollbar, Scrollbar,
         ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, VerticalScrollbar, draw_scrollbar,

@@ -9,9 +9,9 @@ use cranpose_testing::{
     robot_assertions::find_semantics_node,
 };
 use cranpose_ui::{
-    BasicSecureTextField, BasicTextField, Modifier, PointerButton, Rect, SecureTextFieldOptions,
-    SemanticsNode, SemanticsWidgetRole, Text, TextEditingPlatform, TextFieldState, TextRange,
-    TextStyle,
+    BasicSecureTextField, BasicTextField, Key, KeyEvent, KeyEventType, LayoutDirection, Modifier,
+    Modifiers, PointerButton, ProvideLayoutDirection, Rect, SecureTextFieldOptions, SemanticsNode,
+    SemanticsWidgetRole, Text, TextEditingPlatform, TextFieldState, TextRange, TextStyle,
     clipboard_session::{clipboard_read_text, clipboard_write_text},
     widgets::SelectionContainer,
 };
@@ -318,4 +318,106 @@ fn a_right_click_in_a_selection_container_offers_copy_and_select_all() {
     assert_eq!(labels(&mut robot), ["Copy"], "all is selected");
     choose(&mut robot, "Copy");
     assert_eq!(clipboard(&mut robot).as_deref(), Some(TEXT));
+}
+
+fn press(robot: &mut Robot, key: Key) -> bool {
+    let event = KeyEvent::new(key, "", Modifiers::NONE, KeyEventType::KeyDown);
+    let taken = robot.shell_mut().primary().on_key_event(&event);
+    robot.wait_for_motion();
+    taken
+}
+
+// A right click on "two", whose menu reads Cut, Copy, Paste, Select all.
+fn menu_over_two(robot: &mut Robot, state: TextFieldState) {
+    copy_to_clipboard(robot, "four");
+    state.set_selection(TextRange::new(4, 7));
+    let at = after(robot, "one t");
+    right_click(robot, at);
+}
+
+#[test]
+fn the_arrows_choose_an_item_and_the_text_keeps_its_caret() {
+    let (mut robot, state) = plain_field(WINDOW_WIDTH);
+    menu_over_two(&mut robot, state);
+    for key in [Key::DirectionDown, Key::DirectionRight] {
+        assert!(press(&mut robot, key));
+    }
+    assert_eq!(
+        state.selection(),
+        TextRange::new(4, 7),
+        "the menu has the keys"
+    );
+    assert!(press(&mut robot, Key::Enter));
+    assert_eq!(clipboard(&mut robot).as_deref(), Some("two"), "Copy");
+    assert!(items(&mut robot).is_empty(), "the item closes the menu");
+
+    assert!(press(&mut robot, Key::DirectionRight));
+    assert_eq!(
+        state.selection(),
+        TextRange::new(7, 7),
+        "a closed menu leaves the keys to the text"
+    );
+}
+
+#[test]
+fn the_keys_go_round_the_menu_and_turn_its_pages() {
+    let (mut robot, state) = plain_field(240);
+    state.set_selection(TextRange::new(0, 3));
+    let at = after(&mut robot, "o");
+    right_click(&mut robot, at);
+    assert_eq!(labels(&mut robot), ["Cut", "Copy", MORE]);
+    assert!(press(&mut robot, Key::DirectionUp), "from the last item");
+    assert_eq!(labels(&mut robot), ["Select all", MORE]);
+    assert!(press(&mut robot, Key::Tab), "to the first one");
+    assert_eq!(labels(&mut robot), ["Cut", "Copy", MORE]);
+    assert!(press(&mut robot, Key::MoveEnd));
+    assert!(press(&mut robot, Key::Spacebar));
+    assert_eq!(state.selection(), TextRange::new(0, TEXT.len()));
+    assert_eq!(state.text(), TEXT, "the space bar types nothing");
+}
+
+#[test]
+fn the_arrows_of_a_right_to_left_menu_go_as_it_reads() {
+    let (mut robot, state) = field_of(WINDOW_WIDTH, |state| {
+        ProvideLayoutDirection(LayoutDirection::Rtl, move || {
+            BasicTextField(
+                state,
+                Modifier::empty().absolute_offset(100.0, 200.0).width(300.0),
+                TextStyle::default(),
+            );
+        });
+    });
+    copy_to_clipboard(&mut robot, "four");
+    state.set_selection(TextRange::new(0, TEXT.len()));
+    right_click(&mut robot, (105.0, 205.0));
+    let shown = labels(&mut robot);
+    assert!(!shown.is_empty(), "no menu at the field");
+    assert!(press(&mut robot, Key::DirectionLeft));
+    assert!(press(&mut robot, Key::DirectionLeft));
+    assert!(press(&mut robot, Key::Enter));
+    assert_eq!(
+        clipboard(&mut robot).as_deref(),
+        Some(TEXT),
+        "Copy of {shown:?}"
+    );
+}
+
+#[test]
+fn enter_closes_a_menu_without_a_marked_item() {
+    let (mut robot, state) = plain_field(WINDOW_WIDTH);
+    menu_over_two(&mut robot, state);
+    assert!(press(&mut robot, Key::Enter));
+    assert!(items(&mut robot).is_empty());
+    assert_eq!(state.text(), TEXT);
+}
+
+#[test]
+fn an_item_is_pressed_over_its_whole_height() {
+    let (mut robot, state) = plain_field(WINDOW_WIDTH);
+    menu_over_two(&mut robot, state);
+    let (label, rect) = items(&mut robot).swap_remove(1);
+    assert_eq!(label, "Copy");
+    robot.click_at(rect.x + rect.width * 0.5, rect.y - 8.0);
+    robot.wait_for_motion();
+    assert_eq!(clipboard(&mut robot).as_deref(), Some("two"));
 }

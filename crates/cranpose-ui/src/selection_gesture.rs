@@ -15,7 +15,7 @@ use crate::{
     text_field_input::is_context_menu_key,
     text_menu_session::{
         TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
-        dismiss_text_menu, present_text_menu,
+        dismiss_text_menu,
     },
     text_selection::{SelectionAnchor, SelectionGranularity, tap_selection_granularity},
     widgets::text_selection_menu::MenuPlace,
@@ -39,7 +39,6 @@ pub(crate) struct SelectionGesture {
     registrar: SelectionRegistrar,
     press: Cell<Option<Press>>,
     taps: TapCounter,
-    pub(crate) custom_menu: Cell<bool>,
     frame_clock: cranpose_core::internal::FrameClock,
     long_press: RefCell<Option<cranpose_core::internal::FrameCallbackRegistration>>,
     long_press_start: Cell<Option<u64>>,
@@ -60,7 +59,6 @@ impl SelectionGesture {
             registrar,
             press: Cell::new(None),
             taps: TapCounter::default(),
-            custom_menu: Cell::new(false),
             frame_clock,
             long_press: RefCell::new(None),
             long_press_start: Cell::new(None),
@@ -227,18 +225,7 @@ impl SelectionGesture {
             let word = self.registrar.unit_at(edge, SelectionGranularity::Word);
             self.registrar.set_selection(word.map(Unit::selection));
         }
-        let anchor_rect = self.registrar.first_highlight_in_window().unwrap_or(Rect {
-            x: event.global_position.x,
-            y: event.global_position.y,
-            width: 0.0,
-            height: 0.0,
-        });
-        let request = self.menu_request(anchor_rect, Some(event.global_position));
-        if !self.custom_menu.get() && present_text_menu(request) {
-            self.menu.set(None);
-        } else {
-            self.menu.set(Some(MenuPlace::Click(event.global_position)));
-        }
+        self.menu.set(Some(MenuPlace::Click(event.global_position)));
     }
 
     fn open_menu_from_keyboard(&self) {
@@ -246,26 +233,23 @@ impl SelectionGesture {
             .registrar
             .first_highlight_in_window()
             .unwrap_or_else(|| self.window.get().bounds());
-        let request = self.menu_request(anchor_rect, None);
-        if !self.custom_menu.get() && present_text_menu(request) {
-            self.menu.set(None);
-        } else {
-            let at = Point::new(anchor_rect.x + anchor_rect.width * 0.5, anchor_rect.y);
-            self.menu.set(Some(MenuPlace::Click(at)));
-        }
+        let at = Point::new(anchor_rect.x + anchor_rect.width * 0.5, anchor_rect.y);
+        self.menu.set(Some(MenuPlace::Click(at)));
     }
 
-    fn menu_request(&self, anchor_rect: Rect, pointer_position: Option<Point>) -> TextMenuRequest {
+    // What the system's menu of this text at `place` needs. `line` is the first
+    // line of the selection in the window.
+    pub(crate) fn menu_request(&self, place: MenuPlace, line: Option<Rect>) -> TextMenuRequest {
         let mut actions = TextMenuActions::EMPTY;
-        if self.registrar.first_highlight_in_window().is_some() {
+        if line.is_some() {
             actions.insert(TextMenuAction::Copy);
         }
         if self.registrar.leaves_out() {
             actions.insert(TextMenuAction::SelectAll);
         }
         TextMenuRequest {
-            anchor_rect,
-            pointer_position,
+            anchor_rect: place.anchor(line.unwrap_or_default()),
+            pointer_position: place.clicked(),
             actions,
             mutability: TextMenuMutability::ReadOnly,
             privacy: TextMenuPrivacy::Plain,

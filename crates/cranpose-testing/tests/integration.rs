@@ -80,6 +80,7 @@ mod shared_element_test;
 mod size_animation_test;
 mod snapshot_flow_test;
 mod support_text_field;
+mod system_text_menu_test;
 mod tap_count_test;
 mod teardown_survivor_state_test;
 mod test_tag_test;

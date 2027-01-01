@@ -19,10 +19,7 @@ use crate::{
     text_field_modifier_node::TextFieldRefs,
     text_field_pan::CURSOR_WIDTH,
     text_field_pointer::FieldTouch,
-    text_menu_session::{
-        TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
-        dismiss_text_menu, present_text_menu,
-    },
+    text_menu_session::{TextMenuAction, TextMenuActions, TextMenuPrivacy, dismiss_text_menu},
     text_selection::LineAffinity,
 };
 
@@ -101,10 +98,7 @@ pub(crate) fn field_menu_actions(
     actions
 }
 
-pub(crate) fn field_window_anchor_rect(
-    state: TextFieldState,
-    geometry: &CaretGeometryRefs,
-) -> Rect {
+fn field_window_anchor_rect(state: TextFieldState, geometry: &CaretGeometryRefs) -> Rect {
     let presentation = geometry.presentation.get(state);
     let selection = state.selection();
     let lines = FieldLines::of(
@@ -139,21 +133,6 @@ pub(crate) fn field_window_anchor_rect(
         .get()
         .local_to_window
         .bounds_for_rect(local_rect)
-}
-
-pub(crate) fn field_menu_request(
-    state: TextFieldState,
-    geometry: &CaretGeometryRefs,
-    privacy: TextMenuPrivacy,
-    pointer_position: Option<Point>,
-) -> TextMenuRequest {
-    TextMenuRequest {
-        anchor_rect: field_window_anchor_rect(state, geometry),
-        pointer_position,
-        actions: field_menu_actions(state, privacy),
-        mutability: TextMenuMutability::Editable,
-        privacy,
-    }
 }
 
 impl TextFieldHandler {
@@ -238,24 +217,11 @@ impl TextFieldHandler {
     }
 
     fn open_context_menu_from_keyboard(&self) {
-        let privacy = if self.input.secure {
-            TextMenuPrivacy::Secure
-        } else {
-            TextMenuPrivacy::Plain
-        };
-        let request = field_menu_request(self.state, &self.geometry, privacy, None);
-        if present_text_menu(request) {
-            self.input.touch.update(|touch| {
-                touch.dismissals = touch.dismissals.wrapping_add(1);
-            });
-        } else {
-            let anchor = request.anchor_rect;
-            let point = Point::new(anchor.x + anchor.width * 0.5, anchor.y);
-            self.input.touch.update(|touch| {
-                touch.clicks = touch.clicks.wrapping_add(1);
-                touch.clicked = point;
-            });
-        }
+        let anchor = field_window_anchor_rect(self.state, &self.geometry);
+        self.input.touch.update(|touch| {
+            touch.clicks = touch.clicks.wrapping_add(1);
+            touch.clicked = Point::new(anchor.x + anchor.width * 0.5, anchor.y);
+        });
         crate::request_render_invalidation();
     }
 }

@@ -25,3 +25,4 @@ blue = 파란색
 opacity = 불투명도
 hex-color = sRGB 16진수 색상 #
 add-swatch = 색상 견본에 추가
+system-menu = 시스템 메뉴

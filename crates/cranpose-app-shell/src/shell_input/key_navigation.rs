@@ -253,6 +253,16 @@ where
         }
     }
 
+    // A popup beside the focus takes its keys before the focus does.
+    pub(super) fn key_to_popup(&mut self, event: &KeyEvent) -> bool {
+        let taken = run_in_mutable_snapshot(|| cranpose_ui::offer_key_to_popup(event));
+        let taken = taken.unwrap_or(false);
+        if taken {
+            self.mark_dirty();
+        }
+        taken
+    }
+
     pub(super) fn on_escape_key(&mut self, event: &KeyEvent) -> bool {
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;

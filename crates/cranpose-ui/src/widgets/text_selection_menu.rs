@@ -10,6 +10,9 @@
 //! lighter glass disc that fills the capsule's end cap (pressing it flashes
 //! the disc white and pages the items).
 //!
+//! Where the system has an edit menu for the same text, the last item is three
+//! dots that open it.
+//!
 //! Placement: centered over the selection, clamped to a 20 dp screen margin;
 //! the capsule's bottom rides 15 dp above the selection's first line.
 //!
@@ -19,21 +22,26 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
 };
 
 use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing};
-use cranpose_core::{MutableState, mutableStateOf, remember, with_current_composer};
+use cranpose_core::{
+    DisposableEffect, MutableState, mutableStateOf, remember, with_current_composer,
+};
 use cranpose_foundation::{PointerEventKind, SemanticsCustomAction, SemanticsWidgetRole};
 use cranpose_ui_graphics::{
-    GraphicsLayer, LayerShape, Point, Rect, RoundedCornerShape, Size, liquid_menu_glass_effect,
+    Brush, CornerRadii, DrawScope, GraphicsLayer, LayerShape, Point, Rect, RoundedCornerShape,
+    Size, liquid_menu_glass_effect,
 };
 
 use crate::{
-    PointerInputScope, composable,
+    PointerInputScope, UiString, composable,
     modifier::{Color, Modifier},
     selection_press::{keep_selection, keeps_selection},
     text::{AnnotatedString, TextStyle, TextUnit, measure_text},
+    text_menu_session::dismiss_text_menu,
     widgets::{
         BackdropInk, Row, RowSpec, Text,
         box_widget::{Box, BoxSpec},
@@ -42,6 +50,7 @@ use crate::{
             AnchorPlacement, PopupArea, PopupCandidate, PopupClamp, PopupCrossAlign,
             place_beside_anchor,
         },
+        text_menu_keys::{MenuKeys, marked_under_mouse},
     },
 };
 
@@ -57,6 +66,11 @@ const ITEM_PADDING: f32 = 20.0;
 const SEPARATOR_WIDTH: f32 = 1.0;
 const SEPARATOR_HEIGHT: f32 = 17.0;
 const MENU_FONT_SP: f32 = 15.0;
+// The pill under the item that the keyboard or the mouse stands on.
+const MARK_INSET: f32 = 4.0;
+// The dots of the item that opens the system's menu, and their distance.
+const DOT_RADIUS: f32 = 1.75;
+const DOT_STEP: f32 = 6.5;
 
 /// Whether the surface under floating glass is light, for a renderer without
 /// shaders. Any other renderer takes the ink of the text menu from what lies
@@ -105,6 +119,14 @@ fn menu_text_style(on_light: bool) -> TextStyle {
     style
 }
 
+// What an item shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemFace {
+    Label,
+    // Three dots, which a reader calls by the label.
+    Dots,
+}
+
 /// One tappable action.
 #[derive(Clone)]
 pub struct TextMenuItem {
@@ -112,6 +134,7 @@ pub struct TextMenuItem {
     pub label: String,
     /// Runs when the user taps the item.
     pub action: Rc<dyn Fn()>,
+    face: ItemFace,
 }
 
 impl TextMenuItem {
@@ -120,6 +143,15 @@ impl TextMenuItem {
         Self {
             label: label.into(),
             action: Rc::new(action),
+            face: ItemFace::Label,
+        }
+    }
+
+    // The item that opens the system's menu by `open`.
+    pub(super) fn system_menu(open: impl Fn() + 'static) -> Self {
+        Self {
+            face: ItemFace::Dots,
+            ..Self::new(UiString::SystemMenu.resolve(), open)
         }
     }
 }
@@ -193,7 +225,7 @@ fn read_as_button(action: Rc<dyn Fn()>) -> Modifier {
 
 // The disc is white while it is held, and turns a menu of `pages` pages as the
 // pointer lifts.
-fn disc_pointer_input(disc: MoreDisc, pages: usize) -> Modifier {
+fn disc_pointer_input(state: MenuState, pages: usize) -> Modifier {
     Modifier::empty().pointer_input(pages, move |scope: PointerInputScope| async move {
         scope
             .await_pointer_event_scope(|await_scope| async move {
@@ -202,15 +234,15 @@ fn disc_pointer_input(disc: MoreDisc, pages: usize) -> Modifier {
                     match event.kind {
                         PointerEventKind::Down => {
                             keep_selection();
-                            disc.pressed.set(true);
+                            state.disc_pressed.set(true);
                         }
                         PointerEventKind::Up => {
-                            if disc.pressed.get() {
-                                disc.turn(pages);
+                            if state.disc_pressed.get() {
+                                state.turn(pages);
                             }
-                            disc.pressed.set(false);
+                            state.disc_pressed.set(false);
                         }
-                        PointerEventKind::Cancel => disc.pressed.set(false),
+                        PointerEventKind::Cancel => state.disc_pressed.set(false),
                         PointerEventKind::Move => {}
                         _ => continue,
                     }
@@ -221,50 +253,44 @@ fn disc_pointer_input(disc: MoreDisc, pages: usize) -> Modifier {
     })
 }
 
-/// Measured width of one label cell (padding + text + padding), dp.
-fn item_width(label: &str, style: &TextStyle) -> f32 {
-    measure_text(&AnnotatedString::from(label), style).width + 2.0 * ITEM_PADDING
+// The width of the cell of `item`: a label and its padding, or the capsule's
+// end cap for the dots.
+fn item_width(item: &TextMenuItem, style: &TextStyle) -> f32 {
+    match item.face {
+        ItemFace::Label => {
+            let label = AnnotatedString::from(item.label.as_str());
+            measure_text(&label, style).width + 2.0 * ITEM_PADDING
+        }
+        ItemFace::Dots => MENU_HEIGHT,
+    }
 }
 
 /// Splits `items` into pages that fit `max_width`, appending the chevron
 /// disc's width to any page that is followed by more items. Every page holds
 /// at least one item.
-fn paginate(items: &[TextMenuItem], style: &TextStyle, max_width: f32) -> Vec<Vec<usize>> {
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|item| item_width(&item.label, style))
-        .collect();
+fn paginate(items: &[TextMenuItem], style: &TextStyle, max_width: f32) -> Vec<Range<usize>> {
+    let widths: Vec<f32> = items.iter().map(|item| item_width(item, style)).collect();
     let total: f32 =
         widths.iter().sum::<f32>() + SEPARATOR_WIDTH * items.len().saturating_sub(1) as f32;
     if total <= max_width || items.len() <= 1 {
-        return vec![(0..items.len()).collect()];
+        return std::iter::once(0..items.len()).collect();
     }
-    let disc = MENU_HEIGHT;
-    let mut pages: Vec<Vec<usize>> = Vec::new();
-    let mut page: Vec<usize> = Vec::new();
-    let mut used = disc;
+    let mut pages: Vec<Range<usize>> = Vec::new();
+    let mut first = 0;
+    let mut used = MENU_HEIGHT;
     for (index, width) in widths.iter().enumerate() {
-        let extra = width
-            + if page.is_empty() {
-                0.0
-            } else {
-                SEPARATOR_WIDTH
-            };
-        if !page.is_empty() && used + extra > max_width {
-            pages.push(std::mem::take(&mut page));
-            used = disc;
+        if index > first && used + SEPARATOR_WIDTH + width > max_width {
+            pages.push(first..index);
+            first = index;
+            used = MENU_HEIGHT;
         }
-        used += width
-            + if page.is_empty() {
-                0.0
-            } else {
-                SEPARATOR_WIDTH
-            };
-        page.push(index);
+        used += if index > first {
+            SEPARATOR_WIDTH + width
+        } else {
+            *width
+        };
     }
-    if !page.is_empty() {
-        pages.push(page);
-    }
+    pages.push(first..items.len());
     pages
 }
 
@@ -295,17 +321,20 @@ impl MenuMotion {
     }
 }
 
-// The disc at the end of a menu that is wider than its window: the page that it
-// has turned to, and whether it is pressed.
+// What changes in an open menu.
 #[derive(Clone, Copy)]
-struct MoreDisc {
-    page: MutableState<usize>,
-    pressed: MutableState<bool>,
+pub(super) struct MenuState {
+    pub(super) page: MutableState<usize>,
+    // The item that the keyboard or the mouse stands on.
+    pub(super) marked: MutableState<Option<usize>>,
+    // Whether the disc of a menu that is wider than its window is pressed.
+    disc_pressed: MutableState<bool>,
 }
 
-impl MoreDisc {
+impl MenuState {
     // Turns to the next of `pages` pages, or from the last one to the first.
     fn turn(self, pages: usize) {
+        self.marked.set(None);
         self.page
             .update(|page| *page = ((*page).min(pages - 1) + 1) % pages);
     }
@@ -315,32 +344,28 @@ impl MoreDisc {
 #[derive(Clone)]
 struct MenuPage {
     items: Vec<TextMenuItem>,
+    // The place of the page's first item in the menu.
+    first: usize,
     width: f32,
     count: usize,
     on_light: bool,
 }
 
 impl MenuPage {
-    // The page `index` of `items`, or the last one, in a window `viewport_width` wide.
-    fn of(items: &[TextMenuItem], index: usize, viewport_width: f32, on_light: bool) -> Self {
+    // The page `index` of `pages` of `items`, or the last one.
+    fn of(items: &[TextMenuItem], pages: &[Range<usize>], index: usize, on_light: bool) -> Self {
+        let page = pages[index.min(pages.len() - 1)].clone();
+        let first = page.start;
+        let items = items[page].to_vec();
         let style = menu_text_style(on_light);
-        let max_width = if viewport_width > 0.0 {
-            viewport_width - 2.0 * MENU_SCREEN_MARGIN
-        } else {
-            f32::INFINITY
-        };
-        let pages = paginate(items, &style, max_width);
-        let page = &pages[index.min(pages.len() - 1)];
-        let mut width: f32 = page
-            .iter()
-            .map(|&item| item_width(&items[item].label, &style))
-            .sum();
-        width += SEPARATOR_WIDTH * page.len().saturating_sub(1) as f32;
+        let mut width: f32 = items.iter().map(|item| item_width(item, &style)).sum();
+        width += SEPARATOR_WIDTH * items.len().saturating_sub(1) as f32;
         if pages.len() > 1 {
             width += MENU_HEIGHT;
         }
         Self {
-            items: page.iter().map(|&item| items[item].clone()).collect(),
+            items,
+            first,
             width,
             count: pages.len(),
             on_light,
@@ -416,6 +441,24 @@ pub(crate) enum MenuPlace {
     Click(Point),
 }
 
+impl MenuPlace {
+    // The window's part that the system's menu belongs to. `text` is the one of
+    // the selection or the caret.
+    pub(crate) fn anchor(self, text: Rect) -> Rect {
+        match self {
+            Self::Text => text,
+            Self::Click(at) => Rect::from_origin_size(at, Size::ZERO),
+        }
+    }
+
+    pub(crate) fn clicked(self) -> Option<Point> {
+        match self {
+            Self::Text => None,
+            Self::Click(at) => Some(at),
+        }
+    }
+}
+
 /// The liquid-glass text edit menu.
 ///
 /// * `anchor` — the line it belongs over; the capsule is centred on it,
@@ -465,11 +508,17 @@ fn TextMenu(
         })
     })
     .with(Rc::clone);
-    let disc = remember(|| MoreDisc {
+    let state = remember(|| MenuState {
         page: mutableStateOf(0),
-        pressed: mutableStateOf(false),
+        marked: mutableStateOf(None),
+        disc_pressed: mutableStateOf(false),
     })
-    .with(|disc| *disc);
+    .with(|state| *state);
+    // One menu shows at a time.
+    DisposableEffect((), |scope| {
+        dismiss_text_menu();
+        scope.on_dispose(|| {})
+    });
 
     let shown = motion.toward(visible, delay_ms);
     if !visible && shown <= 0.01 {
@@ -478,19 +527,39 @@ fn TextMenu(
 
     let on_light = local_on_light_surface().current();
     let viewport = local_popup_viewport().current().get();
-    let page = MenuPage::of(&items, disc.page.value(), viewport.width, on_light);
+    let max_width = if viewport.width > 0.0 {
+        viewport.width - 2.0 * MENU_SCREEN_MARGIN
+    } else {
+        f32::INFINITY
+    };
+    let pages = paginate(&items, &menu_text_style(on_light), max_width);
+    let page = MenuPage::of(&items, &pages, state.page.value(), on_light);
     let place = anchor.place_in(page.width, viewport.width);
-    let capsule = move || MenuCapsule(page.clone(), disc, shown);
+    let capsule = move || MenuCapsule(page.clone(), state, shown);
     let at = Point::new(place.x, place.y);
     match on_dismiss {
-        Some(on_dismiss) => PopupBesideFocus(at, on_dismiss, capsule),
+        Some(on_dismiss) => {
+            let keys = MenuKeys {
+                items,
+                pages,
+                state,
+                direction: crate::layout_direction(),
+                close: Rc::clone(&on_dismiss),
+            };
+            PopupBesideFocus(
+                at,
+                on_dismiss,
+                Rc::new(move |event| keys.take(event)),
+                capsule,
+            );
+        }
         None => Popup(Rect::default(), at, capsule),
     }
 }
 
 // The glass of a menu, and `page` on it. `shown` runs from 0 to 1 as it fades in.
 #[composable(no_skip)]
-fn MenuCapsule(page: MenuPage, disc: MoreDisc, shown: f32) {
+fn MenuCapsule(page: MenuPage, state: MenuState, shown: f32) {
     let size = Size {
         width: page.width,
         height: MENU_HEIGHT,
@@ -508,7 +577,7 @@ fn MenuCapsule(page: MenuPage, disc: MoreDisc, shown: f32) {
                     RowSpec::default().vertical_alignment(
                         cranpose_ui_layout::VerticalAlignment::CenterVertically,
                     ),
-                    move || MenuItems(page.clone(), disc),
+                    move || MenuItems(page.clone(), state),
                 );
             });
         },
@@ -550,7 +619,7 @@ fn MenuGlass(size: Size, shown: f32) {
 // The labels of `page` with hairlines between them, then the disc of the pages
 // that do not fit.
 #[composable(no_skip)]
-fn MenuItems(page: MenuPage, disc: MoreDisc) {
+fn MenuItems(page: MenuPage, state: MenuState) {
     for (index, item) in page.items.iter().enumerate() {
         if index > 0 {
             Box(
@@ -564,27 +633,95 @@ fn MenuItems(page: MenuPage, disc: MoreDisc) {
                 || {},
             );
         }
-        Text(
-            item.label.clone(),
-            Modifier::empty()
-                .padding_each(ITEM_PADDING, 0.0, ITEM_PADDING, 2.0)
-                .then(menu_item_pointer_input(
-                    &item.label,
-                    Rc::clone(&item.action),
-                ))
-                .then(read_as_button(Rc::clone(&item.action))),
-            menu_text_style(page.on_light),
+        MenuItemCell(
+            item.clone(),
+            page.first + index,
+            state.marked,
+            page.on_light,
         );
     }
     if page.count > 1 {
-        TurnPage(disc, page.count, page.on_light);
+        TurnPage(state, page.count, page.on_light);
     }
+}
+
+// The item `at` of a menu, as high as the menu. It lies on a lighter pill while
+// the keyboard or the mouse stands on it.
+#[composable(no_skip)]
+fn MenuItemCell(
+    item: TextMenuItem,
+    at: usize,
+    marked: MutableState<Option<usize>>,
+    on_light: bool,
+) {
+    let mut cell = Modifier::empty().height(MENU_HEIGHT);
+    if marked.value() == Some(at) {
+        let ink = Brush::solid(faint_ink(on_light, DISC_COVERAGE));
+        cell = cell.draw_behind(move |scope: &mut dyn DrawScope| {
+            let size = scope.size();
+            let pill = Rect {
+                x: MARK_INSET,
+                y: MARK_INSET,
+                width: size.width - 2.0 * MARK_INSET,
+                height: size.height - 2.0 * MARK_INSET,
+            };
+            let radii = CornerRadii::uniform(pill.height * 0.5);
+            scope.draw_round_rect_at(pill, ink.clone(), radii);
+        });
+    }
+    let cell = cell
+        .then(marked_under_mouse(at, marked))
+        .then(menu_item_pointer_input(
+            &item.label,
+            Rc::clone(&item.action),
+        ));
+    let center = BoxSpec::default().content_alignment(cranpose_ui_layout::Alignment::CENTER);
+    Box(cell, center, move || {
+        let button = read_as_button(Rc::clone(&item.action));
+        match item.face {
+            ItemFace::Label => {
+                Text(
+                    item.label.clone(),
+                    Modifier::empty()
+                        .padding_each(ITEM_PADDING, 0.0, ITEM_PADDING, 2.0)
+                        .then(button),
+                    menu_text_style(on_light),
+                );
+            }
+            ItemFace::Dots => Dots(item.label.clone(), button, on_light),
+        }
+    });
+}
+
+// Three dots that a reader calls `name`.
+#[composable(no_skip)]
+fn Dots(name: String, button: Modifier, on_light: bool) {
+    let ink = Brush::solid(menu_fg(on_light));
+    Box(
+        Modifier::empty()
+            .size(Size {
+                width: MENU_HEIGHT,
+                height: MENU_HEIGHT,
+            })
+            .then(button)
+            .semantics(move |config| config.content_description = Some(name.clone()))
+            .draw_behind(move |scope: &mut dyn DrawScope| {
+                let size = scope.size();
+                for step in [-1.0, 0.0, 1.0] {
+                    let center =
+                        Point::new(DOT_STEP.mul_add(step, size.width * 0.5), size.height * 0.5);
+                    scope.draw_circle(ink.clone(), center, DOT_RADIUS);
+                }
+            }),
+        BoxSpec::default(),
+        || {},
+    );
 }
 
 // The disc at the end of a menu of `pages` pages, which turns to the next one.
 #[composable(no_skip)]
-fn TurnPage(disc: MoreDisc, pages: usize, on_light: bool) {
-    let coverage = if disc.pressed.value() {
+fn TurnPage(state: MenuState, pages: usize, on_light: bool) {
+    let coverage = if state.disc_pressed.value() {
         DISC_PRESSED_COVERAGE
     } else {
         DISC_COVERAGE
@@ -597,8 +734,8 @@ fn TurnPage(disc: MoreDisc, pages: usize, on_light: bool) {
             })
             .background(faint_ink(on_light, coverage))
             .rounded_corners(MENU_HEIGHT * 0.5)
-            .then(disc_pointer_input(disc, pages))
-            .then(read_as_button(Rc::new(move || disc.turn(pages)))),
+            .then(disc_pointer_input(state, pages))
+            .then(read_as_button(Rc::new(move || state.turn(pages)))),
         BoxSpec::default().content_alignment(cranpose_ui_layout::Alignment::CENTER),
         move || {
             Text(

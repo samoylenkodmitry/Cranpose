@@ -7,7 +7,7 @@ use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
     DelegateChange, ImeMirrorState, ImeOp, caret_window_rect, edit_menu_anchor_point,
-    range_window_rect, selection_window_rects, shift_utf16, supports_ios_edit_menu, utf16_offset,
+    range_window_rect, selection_window_rects, shift_utf16, utf16_offset,
 };
 
 fn state(text: &str, sel: (usize, usize), composition: Option<(usize, usize)>) -> ImeEditorState {
@@ -104,20 +104,18 @@ fn edit_action_gates_respect_selection_and_password() {
     mirror.sync(state("secret", (1, 4), None));
     assert!(mirror.can_cut_or_copy());
     assert!(mirror.can_select_all());
-    assert!(mirror.can_delete());
     assert_eq!(mirror.selected_slice_for_copy(), Some("ecr"));
 
     // Select all disables Select All.
     mirror.sync(state("secret", (0, 6), None));
     assert!(!mirror.can_select_all());
 
-    // Password fields keep cut/copy disabled while allowing delete and select all.
+    // Password fields keep cut/copy disabled while allowing select all.
     let mut secure = state("secret", (1, 4), None);
     secure.keyboard_options.keyboard_type = KeyboardType::Password;
     mirror.sync(secure);
     assert!(!mirror.can_cut_or_copy());
     assert_eq!(mirror.selected_slice_for_copy(), None);
-    assert!(mirror.can_delete());
     assert!(mirror.can_select_all());
 }
 
@@ -230,21 +228,8 @@ fn selection_window_rects_split_multiline_ranges_and_gate_edit_menu_requests() {
         mutability: TextMenuMutability::Editable,
         privacy: TextMenuPrivacy::Plain,
     };
-    assert!(supports_ios_edit_menu(editable_request));
     assert_eq!(
         edit_menu_anchor_point(editable_request),
         Point::new(25.0, 20.0)
     );
-
-    let readonly_request = TextMenuRequest {
-        mutability: TextMenuMutability::ReadOnly,
-        ..editable_request
-    };
-    assert!(!supports_ios_edit_menu(readonly_request));
-
-    let undo_only = TextMenuRequest {
-        actions: TextMenuActions::EMPTY.with(TextMenuAction::Undo),
-        ..editable_request
-    };
-    assert!(!supports_ios_edit_menu(undo_only));
 }

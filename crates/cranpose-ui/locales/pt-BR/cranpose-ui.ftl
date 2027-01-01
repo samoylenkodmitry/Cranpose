@@ -25,3 +25,4 @@ blue = Azul
 opacity = Opacidade
 hex-color = Cor hex. sRGB #
 add-swatch = Adicionar cor às amostras
+system-menu = Menu do sistema

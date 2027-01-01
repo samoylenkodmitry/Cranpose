@@ -1,11 +1,10 @@
-//! Platform text edit menu session: a native OS edit-menu hook for text fields
-//! and [`SelectionContainer`](crate::widgets::SelectionContainer).
+//! Platform text edit menu session: the system's edit menu for text fields and
+//! [`SelectionContainer`](crate::widgets::SelectionContainer).
 //!
-//! When a user opens a context menu on editable or selectable text (secondary
-//! click, `Key::Menu`, or `Shift+F10`), Cranpose first offers the request to an
-//! installed [`PlatformTextMenuHandler`] so platforms with native menus (such
-//! as macOS `NSMenu`) can present their own menu. If no handler is installed or
-//! the handler declines, Cranpose falls back to its in-tree floating text menu.
+//! Cranpose draws its own text menu on every platform. When the installed
+//! [`PlatformTextMenuHandler`] has a menu for the same text, the drawn menu ends
+//! with a control of three dots. It opens the system's menu, which can hold what
+//! Cranpose does not offer, such as a translation or a dictionary.
 //!
 //! The session lives inside the per-[`AppContext`](crate::AppContext)
 //! text-input state so separate app instances never share handlers, and
@@ -119,10 +118,12 @@ pub enum TextMenuPrivacy {
 /// Parameters describing a platform text edit menu presentation request.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMenuRequest {
-    /// Window-space rectangle of the selection or caret to anchor against.
+    /// Window-space rectangle to anchor against: the selection or the caret, or
+    /// the point of `pointer_position`.
     pub anchor_rect: Rect,
-    /// Window-space pointer position for a secondary click, or `None` when
-    /// opened from the keyboard (`Key::Menu` / `Shift+F10`).
+    /// The window-space point of the menu that a secondary click or the keyboard
+    /// (`Key::Menu` / `Shift+F10`) opened, or `None` for the menu over text that
+    /// a finger selected.
     pub pointer_position: Option<Point>,
     /// Actions available on the target right now.
     pub actions: TextMenuActions,
@@ -132,13 +133,19 @@ pub struct TextMenuRequest {
     pub privacy: TextMenuPrivacy,
 }
 
-/// Callback interface a platform installs to present native OS text edit menus.
+/// Callback interface a platform installs to present the system's text edit
+/// menus.
 pub trait PlatformTextMenuHandler {
-    /// Presents a native text edit menu for `request`.
-    ///
-    /// Return `true` when the platform presented its own menu; return `false`
-    /// to fall back to Cranpose's in-tree text menu.
-    fn present_text_menu(&self, request: TextMenuRequest) -> bool;
+    /// Whether the system has a menu for `request`. The menu that Cranpose draws
+    /// has the control that opens the system's menu only then.
+    fn offers_text_menu(&self, request: TextMenuRequest) -> bool {
+        let _: TextMenuRequest = request;
+        true
+    }
+
+    /// Presents the system's text edit menu for `request`, which the person
+    /// asked for by the control of the menu that Cranpose draws.
+    fn present_text_menu(&self, request: TextMenuRequest);
 
     /// Dismisses any currently visible native text edit menu, for example when
     /// focus leaves the field or the user begins typing.
@@ -186,9 +193,16 @@ pub fn has_platform_text_menu_handler() -> bool {
     crate::render_state::with_text_input_session(|state| state.menu.has_handler())
 }
 
-pub(crate) fn present_text_menu(request: TextMenuRequest) -> bool {
+pub(crate) fn offers_text_menu(request: TextMenuRequest) -> bool {
     let handler = crate::render_state::with_text_input_session(|state| state.menu.handler());
-    handler.is_some_and(|handler| handler.present_text_menu(request))
+    handler.is_some_and(|handler| handler.offers_text_menu(request))
+}
+
+pub(crate) fn present_text_menu(request: TextMenuRequest) {
+    let handler = crate::render_state::with_text_input_session(|state| state.menu.handler());
+    if let Some(handler) = handler {
+        handler.present_text_menu(request);
+    }
 }
 
 pub(crate) fn dismiss_text_menu() {

@@ -25,3 +25,4 @@ blue = Blau
 opacity = Deckkraft
 hex-color = sRGB-Hex-Farbe #
 add-swatch = Farbe zu Farbfeldern hinzufügen
+system-menu = Systemmenü

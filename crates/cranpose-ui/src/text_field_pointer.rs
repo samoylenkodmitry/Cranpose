@@ -20,12 +20,11 @@ use crate::{
     modifier::{DragAfterLongPress, LongPress, OnDrag, RunningDragGesture},
     tap_counter::TapCounter,
     text::TextStyle,
-    text_field_handler::{CaretGeometryRefs, field_menu_request},
     text_field_lines::FieldLines,
     text_field_modifier_node::{TextFieldRefs, request_pointer_focus},
     text_field_pan::PanTarget,
     text_input_session::{notify_text_input_focus_gained, without_keyboard},
-    text_menu_session::{TextMenuPrivacy, dismiss_text_menu, present_text_menu},
+    text_menu_session::dismiss_text_menu,
     text_selection::{
         SelectionAnchor, SelectionGranularity, resolve_selection_tap_count,
         tap_selection_granularity,
@@ -208,32 +207,10 @@ impl FieldPointer {
             };
             self.select(pos, granularity);
         }
-        let geometry = CaretGeometryRefs {
-            window: Rc::clone(&self.refs.window),
-            content_origin: Rc::clone(&self.refs.content_origin),
-            pan: Rc::clone(&self.refs.pan),
-            wrap_width: Rc::clone(&self.refs.wrap_width),
-            presentation: Rc::clone(&self.refs.presentation),
-            caret_geometry_cache: Rc::clone(&self.refs.caret_geometry_cache),
-            style: self.style.clone(),
-        };
-        let privacy = if self.refs.is_secure() {
-            TextMenuPrivacy::Secure
-        } else {
-            TextMenuPrivacy::Plain
-        };
-        let request =
-            field_menu_request(self.state, &geometry, privacy, Some(event.global_position));
-        if present_text_menu(request) {
-            self.refs.touch.update(|touch| {
-                touch.dismissals = touch.dismissals.wrapping_add(1);
-            });
-        } else {
-            self.refs.touch.update(|touch| {
-                touch.clicks = touch.clicks.wrapping_add(1);
-                touch.clicked = event.global_position;
-            });
-        }
+        self.refs.touch.update(|touch| {
+            touch.clicks = touch.clicks.wrapping_add(1);
+            touch.clicked = event.global_position;
+        });
     }
 
     // Extends the selection of `anchor` to the pointer at `position`. A finger

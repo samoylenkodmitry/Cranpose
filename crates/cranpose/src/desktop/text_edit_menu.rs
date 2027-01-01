@@ -189,9 +189,8 @@ struct DesktopTextMenuHandler {
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl PlatformTextMenuHandler for DesktopTextMenuHandler {
-    fn present_text_menu(&self, request: TextMenuRequest) -> bool {
+    fn present_text_menu(&self, request: TextMenuRequest) {
         self.pending.set(Some(request));
-        true
     }
 
     fn dismiss_text_menu(&self) {
@@ -395,10 +394,6 @@ where
     let position = popup_position_for_request(request);
     let model = TextEditMenuModel::from_request(request);
     let chosen = present_native_popup(window, position, model);
-    if request.pointer_position.is_some() {
-        // Modal OS popup menus consume the matching button-up event.
-        let _: bool = surface.mouse_button_released(PointerButton::Secondary);
-    }
     if let Some(action) = chosen {
         let _: bool = dispatch_text_menu_action(surface, action);
     }
@@ -406,8 +401,7 @@ where
 }
 
 // Dispatches non-primary mouse buttons: middle-click primary paste on Linux
-// and pointer button forwarding to the surface (which routes secondary clicks
-// through `PlatformTextMenuHandler` on macOS/Windows).
+// and pointer button forwarding to the surface.
 pub(crate) fn dispatch_other_mouse_button<R>(
     surface: &mut SurfaceMut<'_, R>,
     (button, state): (&ButtonSource, ElementState),

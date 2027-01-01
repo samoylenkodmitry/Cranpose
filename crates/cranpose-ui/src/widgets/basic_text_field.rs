@@ -483,7 +483,7 @@ fn SelectionHandles(
                 opener(&menu),
             );
         }
-        (caret.tip.x, caret.rect)
+        (caret.tip.x, caret.rect, caret.rect)
     } else {
         let (start, end) = presentation.range_to_shown(selection);
         let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
@@ -504,13 +504,14 @@ fn SelectionHandles(
         FieldRangeHandle(HandleKind::SelectionStart, &start, &start_tip_y, &ctx);
         FieldRangeHandle(HandleKind::SelectionEnd, &end, &end_tip_y, &ctx);
 
-        match last_dragged.get() {
+        let (center_x, line) = match last_dragged.get() {
             Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
             Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
             None => ((start.tip.x + end.tip.x) * 0.5, start.rect),
-        }
+        };
+        (center_x, line, start.rect.union(end.rect))
     };
-    let (center_x, line) = menu_anchor;
+    let (center_x, line, selected) = menu_anchor;
     ShowFieldMenu(
         menu,
         MenuAnchor {
@@ -518,6 +519,7 @@ fn SelectionHandles(
             line_top: line.y,
             line_bottom: line.y + line.height,
         },
+        selected,
         finger.is_none(),
         secure,
     );

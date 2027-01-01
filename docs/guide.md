@@ -3625,8 +3625,13 @@ fn NameForm() {
 
 `BasicTextFieldWithOptions` sets line limits, cursor color and keyboard visibility on focus.
 `BasicTextFieldDecorated` adds your label and border.
-A right click on a field or on a `SelectionContainer` opens the system's edit
-menu on macOS and Windows. Cranpose draws its own menu on the other platforms.
+Cranpose draws the same edit menu on every platform: over text that a finger
+selected, at a right click, and for the Menu key or Shift+F10. The arrow keys,
+Tab, Enter and Escape work in a menu that the mouse or the keyboard opened.
+Three dots at the end of the menu open the system's menu for the same text. It
+holds what the system adds, such as Translate on Android and AutoFill on iOS.
+Linux and the web have no system menu, so the dots do not show there. Android
+and iOS offer theirs for a field and not for a `SelectionContainer`.
 On macOS an app without a `MenuBar` also gets an Edit menu in the menu bar,
 which appears after the first frame. On Linux a middle click pastes the text
 that was selected last.

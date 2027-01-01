@@ -6,7 +6,7 @@ use std::sync::{
 use cranpose_foundation::text::previous_grapheme_boundary;
 use cranpose_ui::{
     ImeAction, ImeEditorState, KeyEvent, KeyboardOptions, Point, Rect, TextMenuAction,
-    TextMenuMutability, TextMenuRequest, text_field_focus::ImeCaretGeometry,
+    TextMenuRequest, text_field_focus::ImeCaretGeometry,
 };
 
 pub(crate) enum ImeOp {
@@ -197,10 +197,6 @@ impl ImeMirrorState {
     pub(crate) fn can_select_all(&self) -> bool {
         !self.text.is_empty() && self.ordered_sel() != (0, self.text.len())
     }
-
-    pub(crate) fn can_delete(&self) -> bool {
-        self.sel.0 != self.sel.1
-    }
 }
 
 fn ordered_range(a: usize, b: usize, len: usize) -> (usize, usize) {
@@ -309,19 +305,6 @@ pub(crate) fn selection_window_rects(
         return vec![geom.range_rect(s, e)];
     }
     field_bounds.into_iter().collect()
-}
-
-pub(crate) fn supports_ios_edit_menu(request: TextMenuRequest) -> bool {
-    request.mutability == TextMenuMutability::Editable
-        && [
-            TextMenuAction::Cut,
-            TextMenuAction::Copy,
-            TextMenuAction::Paste,
-            TextMenuAction::SelectAll,
-            TextMenuAction::Delete,
-        ]
-        .into_iter()
-        .any(|action| request.actions.contains(action))
 }
 
 pub(crate) fn edit_menu_anchor_point(request: TextMenuRequest) -> Point {

@@ -1,14 +1,21 @@
 //! What the text field tests share: a software keyboard that records what
 //! the framework asks of it, a shell around a field, and a focused field.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
-use cranpose_testing::robot::{RobotTestRule, TestRenderer};
+use cranpose_testing::{
+    placed_semantics_from_shell,
+    robot::{RobotTestRule, TestRenderer},
+};
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, FocusRequester, Key, KeyEvent, Modifier,
-    Modifiers, PlatformTextInputHandler, Rect, TextFieldState,
+    Modifiers, PlatformTextInputHandler, PlatformTextMenuHandler, Rect, TextFieldState,
+    TextMenuRequest,
     text_selection::{HANDLE_GRAB_SLOP, HANDLE_RADIUS},
 };
 
@@ -42,6 +49,39 @@ impl PlatformTextInputHandler for RecordingKeyboard {
 
     fn hide_keyboard(&self) {
         self.calls.borrow_mut().push("hide");
+    }
+}
+
+/// A system's text menu that records what the framework asks of it.
+#[derive(Clone, Default)]
+pub(crate) struct RecordingMenuHandler {
+    /// Whether the system has a menu for the text.
+    pub(crate) offers: Rc<Cell<bool>>,
+    pub(crate) requests: Rc<RefCell<Vec<TextMenuRequest>>>,
+    pub(crate) dismissals: Rc<Cell<u32>>,
+}
+
+impl RecordingMenuHandler {
+    pub(crate) fn offering() -> Self {
+        Self {
+            offers: Rc::new(Cell::new(true)),
+            requests: Rc::new(RefCell::new(Vec::new())),
+            dismissals: Rc::new(Cell::new(0)),
+        }
+    }
+}
+
+impl PlatformTextMenuHandler for RecordingMenuHandler {
+    fn offers_text_menu(&self, _request: TextMenuRequest) -> bool {
+        self.offers.get()
+    }
+
+    fn present_text_menu(&self, request: TextMenuRequest) {
+        self.requests.borrow_mut().push(request);
+    }
+
+    fn dismiss_text_menu(&self) {
+        self.dismissals.set(self.dismissals.get() + 1);
     }
 }
 
@@ -80,7 +120,7 @@ pub(crate) fn text_width(shell: &AppShell<TestRenderer>, text: &str) -> f32 {
 /// IME entry points.
 pub(crate) struct FocusedField {
     pub(crate) shell: AppShell<TestRenderer>,
-    state: Rc<std::cell::Cell<Option<TextFieldState>>>,
+    state: Rc<Cell<Option<TextFieldState>>>,
 }
 
 impl FocusedField {
@@ -101,7 +141,7 @@ impl FocusedField {
         field: impl Fn(TextFieldState, Modifier) + 'static,
     ) -> Self {
         let requester = FocusRequester::new();
-        let state = Rc::new(std::cell::Cell::new(None));
+        let state = Rc::new(Cell::new(None));
         let (content_requester, content_state) = (requester.clone(), Rc::clone(&state));
         let (shell, _keyboard) = shell_with_keyboard(move || {
             let text_state = remember(|| TextFieldState::new(text)).with(|state| *state);
@@ -181,6 +221,29 @@ impl FocusedField {
         let editor = self.shell.ime_editor_state().expect("focused field");
         (editor.selection_start, editor.selection_end)
     }
+}
+
+// The control of a drawn text menu that opens the system's menu.
+pub(crate) fn system_menu_control(robot: &mut RobotTestRule<TestRenderer>) -> Option<Rect> {
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_motion();
+    let placed = placed_semantics_from_shell(robot.shell_mut())?;
+    let control = placed
+        .controls()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("System menu"))?;
+    Some(control.target_bounds())
+}
+
+// Taps the three dots of the drawn text menu.
+#[track_caller]
+pub(crate) fn open_system_menu(robot: &mut RobotTestRule<TestRenderer>) {
+    let control = system_menu_control(robot).expect("the control of the system's menu");
+    robot.click_at(
+        control.x + control.width * 0.5,
+        control.y + control.height * 0.5,
+    );
+    robot.wait_for_motion();
 }
 
 // Returns the hit rect of an on-screen lower selection handle below `min_y`.

@@ -25,3 +25,4 @@ blue = Blue
 opacity = Opacity
 hex-color = sRGB Hex Color #
 add-swatch = Add color to swatches
+system-menu = System menu

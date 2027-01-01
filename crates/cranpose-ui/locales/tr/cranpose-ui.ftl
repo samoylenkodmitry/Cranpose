@@ -25,3 +25,4 @@ blue = Mavi
 opacity = Opaklık
 hex-color = sRGB Hex Rengi #
 add-swatch = Rengi örneklere ekle
+system-menu = Sistem menüsü

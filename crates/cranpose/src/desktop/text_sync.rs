@@ -37,15 +37,6 @@ pub(super) struct PrimaryText {
     pub(super) menu: Option<DesktopTextMenuBridge>,
 }
 
-pub(super) struct SurfaceTextContext<'a> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(super) window: &'a dyn Window,
-    pub(super) cursor_position: Option<(f32, f32)>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(super) text_menu: Option<&'a DesktopTextMenuBridge>,
-    pub(super) ime: Option<&'a DesktopImeTracker>,
-}
-
 pub(super) fn install_native_ime(
     app: &mut AppShell<WgpuRenderer>,
     root_id: NodeId,
@@ -81,16 +72,14 @@ pub(super) fn handle_surface_keyboard_input(
     surface: &mut SurfaceMut<'_, WgpuRenderer>,
     current_modifiers: ModifiersState,
     event: winit::event::KeyEvent,
-    context: &SurfaceTextContext<'_>,
+    ime: Option<&DesktopImeTracker>,
 ) -> bool {
     let before = surface.text_selection_stamp();
     let changed = dispatch_keyboard_input(surface, current_modifiers, event);
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let changed = drain_pending_text_menu(surface, context.window, context.text_menu) || changed;
     if surface.text_selection_stamp() != before {
         surface.sync_selection_to_primary();
     }
-    if let Some(tracker) = context.ime {
+    if let Some(tracker) = ime {
         tracker.mark_dirty();
     }
     changed
@@ -99,12 +88,11 @@ pub(super) fn handle_surface_keyboard_input(
 pub(super) fn handle_surface_other_mouse_button(
     surface: &mut SurfaceMut<'_, WgpuRenderer>,
     button_state: (&ButtonSource, ElementState),
-    context: &SurfaceTextContext<'_>,
+    cursor_position: Option<(f32, f32)>,
+    ime: Option<&DesktopImeTracker>,
 ) -> bool {
-    let handled = dispatch_other_mouse_button(surface, button_state, context.cursor_position);
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let handled = drain_pending_text_menu(surface, context.window, context.text_menu) || handled;
-    if let Some(tracker) = context.ime {
+    let handled = dispatch_other_mouse_button(surface, button_state, cursor_position);
+    if let Some(tracker) = ime {
         tracker.mark_dirty();
     }
     handled
@@ -115,24 +103,18 @@ pub(super) fn on_native_other_mouse_button(
     app: &mut AppShell<WgpuRenderer>,
     native: &mut NativeWindowSurface,
     button_state: (&ButtonSource, ElementState),
-    #[cfg(any(target_os = "macos", target_os = "windows"))] text_menu: Option<
-        &DesktopTextMenuBridge,
-    >,
 ) {
     App::refresh_native_cursor_from_platform_pointer(probe, app, native);
-    if let Some(mut surface) = native_surface(app, native) {
-        let context = SurfaceTextContext {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            window: native.window.as_ref(),
-            cursor_position: native.last_cursor_position,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            text_menu,
-            ime: Some(&native.ime),
-        };
-        if handle_surface_other_mouse_button(&mut surface, button_state, &context) {
-            native.last_frame_start_time = None;
-            native.window.request_redraw();
-        }
+    if let Some(mut surface) = native_surface(app, native)
+        && handle_surface_other_mouse_button(
+            &mut surface,
+            button_state,
+            native.last_cursor_position,
+            Some(&native.ime),
+        )
+    {
+        native.last_frame_start_time = None;
+        native.window.request_redraw();
     }
 }
 
@@ -144,8 +126,6 @@ pub(super) struct PrimarySurfaceEventContext<'a> {
     pub(super) last_cursor_position: &'a mut Option<(f32, f32)>,
     pub(super) last_frame_start_time: &'a mut Option<Instant>,
     pub(super) redraw_pending: &'a mut bool,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(super) text_menu: Option<&'a DesktopTextMenuBridge>,
     pub(super) ime: Option<&'a DesktopImeTracker>,
 }
 
@@ -166,15 +146,12 @@ pub(super) fn deliver_primary_surface_event(
                 app,
                 ctx.last_cursor_position,
             );
-            let context = SurfaceTextContext {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                window: ctx.window.as_ref(),
-                cursor_position: *ctx.last_cursor_position,
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                text_menu: ctx.text_menu,
-                ime: ctx.ime,
-            };
-            if handle_surface_other_mouse_button(&mut app.primary(), (&button, state), &context) {
+            if handle_surface_other_mouse_button(
+                &mut app.primary(),
+                (&button, state),
+                *ctx.last_cursor_position,
+                ctx.ime,
+            ) {
                 apply_primary_pointer_button_frame_request(
                     ctx.window,
                     ctx.last_frame_start_time,
@@ -185,19 +162,11 @@ pub(super) fn deliver_primary_surface_event(
             None
         }
         WindowEvent::KeyboardInput { event, .. } => {
-            let context = SurfaceTextContext {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                window: ctx.window.as_ref(),
-                cursor_position: *ctx.last_cursor_position,
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                text_menu: ctx.text_menu,
-                ime: ctx.ime,
-            };
             if handle_surface_keyboard_input(
                 &mut app.primary(),
                 ctx.current_modifiers,
                 event,
-                &context,
+                ctx.ime,
             ) {
                 request_redraw_once(ctx.window, ctx.redraw_pending);
             }
@@ -301,8 +270,6 @@ impl App {
                 app,
                 native,
                 (button, *state),
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                self.primary_text.menu.as_ref(),
             );
             return None;
         }
@@ -311,19 +278,11 @@ impl App {
         };
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
-                let context = SurfaceTextContext {
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    window: native.window.as_ref(),
-                    cursor_position: native.last_cursor_position,
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    text_menu: self.primary_text.menu.as_ref(),
-                    ime: Some(&native.ime),
-                };
                 if handle_surface_keyboard_input(
                     &mut surface,
                     self.current_modifiers,
                     event,
-                    &context,
+                    Some(&native.ime),
                 ) {
                     native.window.request_redraw();
                 }
