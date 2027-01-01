@@ -68,7 +68,9 @@ impl Page {
     fn focus_from(mut self, start: f32) -> f32 {
         self.scroll.scroll_to(start);
         self.robot.wait_for_idle();
-        self.control.request_focus();
+        self.control
+            .request_focus()
+            .expect("the control is composed");
         self.robot.wait_for_motion();
         self.scroll.value_non_reactive()
     }
