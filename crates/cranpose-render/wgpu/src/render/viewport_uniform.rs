@@ -25,7 +25,8 @@ pub(super) struct Uniforms {
     pub(super) reserved: [f32; 2],
     pub(super) inverse: [f32; 4],
     pub(super) origin: [f32; 2],
-    pub(super) record_columns: [f32; 2],
+    pub(super) bodies_start: f32,
+    pub(super) reserved_word: f32,
     pub(super) placement: PlacementData,
 }
 
@@ -45,16 +46,17 @@ impl Uniforms {
             reserved: [params.depth_base, f32::from(tier as u8)],
             inverse,
             origin: params.origin,
-            record_columns: [0.0; 2],
+            bodies_start: 0.0,
+            reserved_word: 0.0,
             placement,
         }
     }
 
-    // The uniforms of a stored run whose columns begin at `columns` (see
-    // [`crate::run_store::StoredTables::record_columns`]).
-    pub(super) fn with_record_columns(self, columns: [f32; 2]) -> Self {
+    // The uniforms of a stored run whose bodies begin at `bodies_start` (see
+    // [`crate::run_store::StoredTables::bodies_start`]).
+    pub(super) fn with_bodies_start(self, bodies_start: f32) -> Self {
         Self {
-            record_columns: columns,
+            bodies_start,
             ..self
         }
     }

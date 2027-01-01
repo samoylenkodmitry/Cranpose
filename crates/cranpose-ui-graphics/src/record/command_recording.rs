@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     ArcGeometry, BlendMode, Brush, CornerRadii, DrawGroup, DrawPlacement, DrawPrimitive, FxHasher,
-    GroupMarker, LineGeometry, Point, Rect, RenderHash, ShapeRecordBody, ShapeRecordCurve,
-    ShapeRecords, Size, SliceSide, Stroke, StrokeCap, inflate_rect,
+    GroupMarker, LineGeometry, Point, Rect, RenderHash, ScopeBrush, ShapeRecordBody, ShapeRecords,
+    Size, SliceSide, Stroke, StrokeCap, inflate_rect,
 };
 
 /// A completed draw command with shared shape data, ordered segments and
@@ -443,8 +443,8 @@ impl CommandRecording {
         self.primitives_with_markers().collect()
     }
 
-    /// The brush of a record: its solid colour, or the gradient rebuilt
-    /// from the tables exactly as the app gave it.
+    /// The brush of a record: its solid colour, or the gradient as the app
+    /// gave it, with the scope's edges in place of infinite coordinates.
     pub fn brush_of(&self, record: &ShapeRecord) -> Brush {
         brush_of(&self.shapes, record)
     }
@@ -674,7 +674,7 @@ impl<'a> CommandRecorder<'a> {
     pub fn push_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         stroke: Option<Stroke>,
         blend: BlendMode,
     ) {
@@ -686,7 +686,7 @@ impl<'a> CommandRecorder<'a> {
     pub fn push_round_rect(
         &mut self,
         rect: Rect,
-        brush: &Brush,
+        brush: ScopeBrush<'_>,
         radii: CornerRadii,
         stroke: Option<Stroke>,
         blend: BlendMode,
@@ -717,7 +717,7 @@ impl<'a> CommandRecorder<'a> {
     /// join, and `blend`; see [`LineRun`].
     pub fn line_run<'r>(
         &'r mut self,
-        brush: &'r Brush,
+        brush: ScopeBrush<'r>,
         stroke: Stroke,
         blend: BlendMode,
     ) -> LineRun<'r, 'a> {
@@ -744,15 +744,14 @@ impl<'a> CommandRecorder<'a> {
     // False when it finds none that cover the path.
     pub(crate) fn push_path(
         &mut self,
-        brush_rect: Rect,
-        (brush, blend): (&Brush, BlendMode),
+        (brush, blend): (ScopeBrush<'_>, BlendMode),
         lay: impl FnOnce(&mut Vec<SliceSide>) -> Option<()>,
     ) -> bool {
         let Some(from) = self.shapes.lay_sides(lay) else {
             return false;
         };
         if from < self.shapes.tables().shapes.sides().len() {
-            self.shapes.push_path(brush_rect, from, brush, blend);
+            self.shapes.push_path(from, brush, blend);
             self.note_shape();
         }
         true
@@ -784,7 +783,7 @@ impl<'a> CommandRecorder<'a> {
 /// opened or joined. [`CommandRecorder::line_run`] starts one.
 pub struct LineRun<'r, 'a> {
     recorder: &'r mut CommandRecorder<'a>,
-    brush: &'r Brush,
+    brush: ScopeBrush<'r>,
     flags: u32,
     stroke: Stroke,
     /// Whether the stroke's width draws anything.
@@ -806,14 +805,11 @@ impl LineRun<'_, '_> {
             self.recorder.note_shape();
             let shapes = &mut *self.recorder.shapes;
             let brush = shapes.intern_brush(self.brush);
-            let shading = shapes.brush_shading(
-                &ShapeRecordBody {
-                    brush: brush.0,
-                    flags: self.flags,
-                    ..ShapeRecordBody::zeroed()
-                },
-                &ShapeRecordCurve::zeroed(),
-            );
+            let shading = shapes.brush_shading(&ShapeRecordBody {
+                brush: brush.0,
+                flags: self.flags,
+                ..ShapeRecordBody::zeroed()
+            });
             (brush, RowRun::new(self.blend, shading))
         });
         let brush = *brush;

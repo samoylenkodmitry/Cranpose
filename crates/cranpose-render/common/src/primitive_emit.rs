@@ -1,19 +1,21 @@
 use cranpose_ui::text::{AnnotatedString, SharedTextStyle, TextStyle, drawn_text_style};
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, DrawPrimitive, GraphicsLayer,
-    ImageBitmap, ImageSampling, LineGeometry, Point, Rect, RoundedCornerShape, ShadowPrimitive,
-    Stroke, TextPrimitive, Trapezoid, arc_band, float::is_finite_positive, inflate_rect,
+    ImageBitmap, ImageSampling, LineGeometry, Point, Rect, RoundedCornerShape, ScopeBrush,
+    ShadowPrimitive, Stroke, TextPrimitive, Trapezoid, arc_band, float::is_finite_positive,
+    inflate_rect,
 };
 
 use crate::{
     graph::quad_bounds,
     layer_transform::{
-        apply_layer_affine_to_point, apply_layer_affine_to_rect, apply_layer_to_quad,
-        apply_layer_to_rect, layer_uniform_scale,
+        apply_layer_affine_to_point, apply_layer_to_quad, apply_layer_to_rect, layer_scale_x,
+        layer_scale_y, layer_uniform_scale,
     },
+    shape_outline::ShapeOutline,
     style_shared::{
-        ResolvedBrush, apply_layer_to_brush, apply_layer_to_color, compose_color_filters,
-        resolve_layer_brush, scale_corner_radii,
+        apply_layer_to_brush, apply_layer_to_color, compose_color_filters, layer_solid,
+        scale_corner_radii,
     },
 };
 
@@ -28,40 +30,18 @@ pub enum PrimitiveClipSpace {
 
 /// A shape ready for a renderer to draw, with the layer transform, paint and clip resolved.
 pub struct ShapeDrawParams {
-    /// Axis-aligned bounds of `quad`.
+    /// Axis-aligned bounds of the shape after the full layer transform. They hold the outer half
+    /// of a stroke.
     pub rect: Rect,
-    /// The shape's rectangle after the layer's scale and translation, before any rotation.
-    pub local_rect: Rect,
-    /// The shape's rectangle after the full layer transform, as four corners.
-    pub quad: [[f32; 2]; 4],
-    /// Layer-resolved at emit time. Solid — effectively every shape of a
-    /// heavy animated frame — is an inline color; only gradients carry a
-    /// cloned [`Brush`].
-    pub brush: ResolvedBrush,
-    /// Rounded corners of the shape, or `None` for sharp corners.
-    pub shape: Option<RoundedCornerShape>,
-    /// `Some` means "stroke the outline of `local_rect`/`shape`" instead of
-    /// filling it. The width is already in `local_rect` units (the layer scale
-    /// has been applied), and `local_rect`/`quad` have already been inflated by
-    /// half that width so the outer half of the stroke has geometry to land on.
-    pub stroke: Option<Stroke>,
-    /// `Some` replaces the rect geometry entirely with a circular band. The
-    /// center and radii are in `local_rect` units.
-    pub arc: Option<ArcGeometry>,
-    /// `Some` replaces the rect geometry entirely with a stroked segment, its
-    /// ends and width in `local_rect` units.
-    pub line: Option<LineGeometry>,
-    /// `Some` replaces the rect geometry entirely with a slice of a path
-    /// fill, in `local_rect` units; `local_rect` is the rect its brush
-    /// resolves against.
-    pub trapezoid: Option<Trapezoid>,
+    /// What the shape draws of `rect`, with the layer's scale applied.
+    pub outline: ShapeOutline,
+    /// The paint with the layer's opacity and color filter applied, its points counted from the
+    /// corner of `rect`.
+    pub brush: Brush,
     /// Clip rectangle that cuts the shape, or `None` when nothing clips it.
     pub clip: Option<Rect>,
     /// How the shape blends onto what lies beneath it.
     pub blend_mode: BlendMode,
-    /// Whether the shape sits in an animated motion context, where a renderer must not snap it
-    /// to the pixel grid.
-    pub motion_context_animated: bool,
 }
 
 fn stroked_draw_rect(
@@ -88,8 +68,6 @@ fn stroked_draw_rect(
 pub struct ImageDrawParams {
     /// Axis-aligned bounds of `quad`.
     pub rect: Rect,
-    /// The image's rectangle after the layer's scale and translation, before any rotation.
-    pub local_rect: Rect,
     /// The image's rectangle after the full layer transform, as four corners.
     pub quad: [[f32; 2]; 4],
     /// The bitmap to draw.
@@ -253,53 +231,46 @@ struct ShapePlacement<'a> {
     layer: &'a GraphicsLayer,
     clip: Option<Rect>,
     blend_mode: BlendMode,
-    motion_context_animated: bool,
-}
-
-// What a shape draws over its rect. A shape holds one geometry at a time.
-#[derive(Clone, Copy)]
-enum ShapeGeometry {
-    Rect,
-    Rounded(RoundedCornerShape),
-    Arc(ArcGeometry),
-    Line(LineGeometry),
-    Trapezoid(Trapezoid),
 }
 
 impl ShapePlacement<'_> {
-    // A shape over `draw_rect` with `geometry`, its outline stroked when
-    // `stroke` says so. The builders pass their geometry in, so the shape
-    // is written once in place.
-    fn fill(
+    fn shape(
         &self,
         draw_rect: Rect,
-        brush: &Brush,
-        geometry: ShapeGeometry,
-        stroke: Option<Stroke>,
+        brush: ScopeBrush<'_>,
+        outline: ShapeOutline,
     ) -> ShapeDrawParams {
-        let quad = apply_layer_to_quad(draw_rect, self.layer_bounds, self.layer);
-        let mut params = ShapeDrawParams {
-            rect: quad_bounds(quad),
-            local_rect: apply_layer_affine_to_rect(draw_rect, self.layer_bounds, self.layer),
-            quad,
-            brush: resolve_layer_brush(brush, self.layer),
-            shape: None,
-            stroke,
-            arc: None,
-            line: None,
-            trapezoid: None,
+        ShapeDrawParams {
+            rect: apply_layer_to_rect(draw_rect, self.layer_bounds, self.layer),
+            outline,
+            brush: match brush.brush {
+                Brush::Solid(color) => Brush::Solid(layer_solid(*color, self.layer)),
+                _ => self.gradient(brush, draw_rect),
+            },
             clip: self.clip,
             blend_mode: self.blend_mode,
-            motion_context_animated: self.motion_context_animated,
-        };
-        match geometry {
-            ShapeGeometry::Rect => {}
-            ShapeGeometry::Rounded(shape) => params.shape = Some(shape),
-            ShapeGeometry::Arc(arc) => params.arc = Some(arc),
-            ShapeGeometry::Line(line) => params.line = Some(line),
-            ShapeGeometry::Trapezoid(trapezoid) => params.trapezoid = Some(trapezoid),
         }
-        params
+    }
+
+    // `brush` under the layer, its points counted from the corner of
+    // `draw_rect`.
+    #[inline(never)]
+    fn gradient(&self, brush: ScopeBrush<'_>, draw_rect: Rect) -> Brush {
+        let layer = self.layer;
+        let (left, top) = (
+            self.layer_bounds.x - draw_rect.x,
+            self.layer_bounds.y - draw_rect.y,
+        );
+        let scale = (layer_scale_x(layer), layer_scale_y(layer));
+        let placed = brush.placed(
+            |point| Point::new((point.x + left) * scale.0, (point.y + top) * scale.1),
+            |radius| radius * layer_uniform_scale(layer),
+        );
+        if layer.alpha == 1.0 && layer.color_filter.is_none() {
+            placed.map_colors(Color::srgb_8bit)
+        } else {
+            placed.map_colors(|color| apply_layer_to_color(color, layer))
+        }
     }
 
     fn translate(&self, rect: Rect) -> Rect {
@@ -317,18 +288,18 @@ impl ShapePlacement<'_> {
 
 fn rect_shape_params(
     local_rect: Rect,
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     stroke: Option<Stroke>,
     placement: &ShapePlacement,
 ) -> Option<ShapeDrawParams> {
     let (draw_rect, stroke) =
         stroked_draw_rect(local_rect, stroke, placement.layer_bounds, placement.layer)?;
-    Some(placement.fill(draw_rect, brush, ShapeGeometry::Rect, stroke))
+    Some(placement.shape(draw_rect, brush, ShapeOutline::of_rect(None, stroke)))
 }
 
 fn round_rect_shape_params(
     local_rect: Rect,
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     radii: CornerRadii,
     stroke: Option<Stroke>,
     placement: &ShapePlacement,
@@ -336,14 +307,14 @@ fn round_rect_shape_params(
     let (draw_rect, stroke) =
         stroked_draw_rect(local_rect, stroke, placement.layer_bounds, placement.layer)?;
     let radii = scale_corner_radii(radii, layer_uniform_scale(placement.layer));
-    let shape = ShapeGeometry::Rounded(RoundedCornerShape::with_radii(radii));
-    Some(placement.fill(draw_rect, brush, shape, stroke))
+    let rounded = Some(RoundedCornerShape::with_radii(radii));
+    Some(placement.shape(draw_rect, brush, ShapeOutline::of_rect(rounded, stroke)))
 }
 
 // `arc` is in scope coordinates and `local_rect` is its tight bounds.
 fn arc_shape_params(
     local_rect: Rect,
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     arc: ArcGeometry,
     placement: &ShapePlacement,
 ) -> Option<ShapeDrawParams> {
@@ -351,14 +322,14 @@ fn arc_shape_params(
         return None;
     }
     let scale = layer_uniform_scale(placement.layer);
-    let arc = ShapeGeometry::Arc(arc.scaled_about(placement.place(arc.center), scale));
-    Some(placement.fill(placement.translate(local_rect), brush, arc, None))
+    let arc = ShapeOutline::Arc(arc.scaled_about(placement.place(arc.center), scale));
+    Some(placement.shape(placement.translate(local_rect), brush, arc))
 }
 
 // The segment's ends are placed by the layer's transform and its width is
 // scaled by the layer's uniform scale.
 fn line_shape_params(
-    brush: &Brush,
+    brush: ScopeBrush<'_>,
     start: Point,
     end: Point,
     stroke: Stroke,
@@ -370,15 +341,12 @@ fn line_shape_params(
     }
     let scale = layer_uniform_scale(placement.layer);
     let draw_rect = placement.translate(line.bounds());
-    let line =
-        ShapeGeometry::Line(line.placed(placement.place(start), placement.place(end), scale));
-    Some(placement.fill(draw_rect, brush, line, None))
+    let line = ShapeOutline::Line(line.placed(placement.place(start), placement.place(end), scale));
+    Some(placement.shape(draw_rect, brush, line))
 }
 
-// The brush rect is placed by the layer's transform as a rect is, and the
-// slice's corners are placed by it as points.
+// The layer's transform places the slice's corners as points.
 fn trapezoid_shape_params(
-    brush_rect: Rect,
     brush: &Brush,
     trapezoid: Trapezoid,
     placement: &ShapePlacement,
@@ -393,14 +361,69 @@ fn trapezoid_shape_params(
         place(trapezoid.left, trapezoid.bottom[0]),
         place(trapezoid.right, trapezoid.bottom[1]),
     ];
-    let placed = ShapeGeometry::Trapezoid(Trapezoid {
+    let placed = ShapeOutline::Trapezoid(Trapezoid {
         left: top_left.x,
         right: top_right.x,
         top: [top_left.y, top_right.y],
         bottom: [bottom_left.y, bottom_right.y],
         ..trapezoid
     });
-    Some(placement.fill(placement.translate(brush_rect), brush, placed, None))
+    let bounds = trapezoid.bounds();
+    Some(placement.shape(placement.translate(bounds), brush.in_scope(bounds), placed))
+}
+
+// The shape `primitive` draws, `None` for one that draws nothing or none.
+fn shape_params(primitive: &DrawPrimitive, placement: &ShapePlacement) -> Option<ShapeDrawParams> {
+    match primitive {
+        DrawPrimitive::Rect {
+            rect,
+            brush,
+            stroke,
+        } => rect_shape_params(*rect, brush.in_scope(*rect), *stroke, placement),
+        DrawPrimitive::RoundRect {
+            rect,
+            brush,
+            radii,
+            stroke,
+        } => round_rect_shape_params(*rect, brush.in_scope(*rect), *radii, *stroke, placement),
+        DrawPrimitive::Arc {
+            rect,
+            brush,
+            center,
+            radius,
+            start_angle,
+            sweep_angle,
+            stroke,
+            inner_radius,
+        } => {
+            let (band_inner, band_outer, cap) = arc_band(*radius, *inner_radius, *stroke);
+            let arc = ArcGeometry::new(
+                *center,
+                band_inner,
+                band_outer,
+                *start_angle,
+                *sweep_angle,
+                cap,
+            );
+            arc_shape_params(*rect, brush.in_scope(*rect), arc, placement)
+        }
+        DrawPrimitive::Line {
+            rect,
+            brush,
+            start,
+            end,
+            stroke,
+        } => line_shape_params(brush.in_scope(*rect), *start, *end, *stroke, placement),
+        DrawPrimitive::Trapezoid { brush, trapezoid } => {
+            trapezoid_shape_params(brush, *trapezoid, placement)
+        }
+        DrawPrimitive::Content
+        | DrawPrimitive::Group(_)
+        | DrawPrimitive::Blend { .. }
+        | DrawPrimitive::Image { .. }
+        | DrawPrimitive::Text(_)
+        | DrawPrimitive::Shadow(_) => None,
+    }
 }
 
 /// Lowers `primitive` to shape, image, shadow and text draw calls on `sink`, with the transform
@@ -421,7 +444,6 @@ pub fn emit_draw_primitive<S: DrawPrimitiveSink>(
         layer,
         clip,
         blend_mode: blend_mode.unwrap_or(BlendMode::SrcOver),
-        motion_context_animated,
     };
     match primitive {
         DrawPrimitive::Content | DrawPrimitive::Group(_) => {}
@@ -437,83 +459,27 @@ pub fn emit_draw_primitive<S: DrawPrimitiveSink>(
             blend_mode.or(Some(*nested)),
             motion_context_animated,
         ),
-        DrawPrimitive::Rect {
-            rect,
-            brush,
-            stroke,
-        } => {
-            if let Some(params) = rect_shape_params(*rect, brush, *stroke, &placement) {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::RoundRect {
-            rect,
-            brush,
-            radii,
-            stroke,
-        } => {
-            if let Some(params) = round_rect_shape_params(*rect, brush, *radii, *stroke, &placement)
-            {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Arc {
-            rect,
-            brush,
-            center,
-            radius,
-            start_angle,
-            sweep_angle,
-            stroke,
-            inner_radius,
-        } => {
-            let (band_inner, band_outer, cap) = arc_band(*radius, *inner_radius, *stroke);
-            let arc = ArcGeometry::new(
-                *center,
-                band_inner,
-                band_outer,
-                *start_angle,
-                *sweep_angle,
-                cap,
-            );
-            if let Some(params) = arc_shape_params(*rect, brush, arc, &placement) {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Line {
-            brush,
-            start,
-            end,
-            stroke,
-            ..
-        } => {
-            if let Some(params) = line_shape_params(brush, *start, *end, *stroke, &placement) {
-                sink.push_shape(params);
-            }
-        }
-        DrawPrimitive::Trapezoid {
-            rect,
-            brush,
-            trapezoid,
-        } => {
-            if let Some(params) = trapezoid_shape_params(*rect, brush, *trapezoid, &placement) {
+        DrawPrimitive::Rect { .. }
+        | DrawPrimitive::RoundRect { .. }
+        | DrawPrimitive::Arc { .. }
+        | DrawPrimitive::Line { .. }
+        | DrawPrimitive::Trapezoid { .. } => {
+            if let Some(params) = shape_params(primitive, &placement) {
                 sink.push_shape(params);
             }
         }
         DrawPrimitive::Image {
-            rect: local_rect,
+            rect,
             image,
             alpha,
             color_filter,
             sampling,
             src_rect,
         } => {
-            let draw_rect = local_rect.translate(layer_bounds.x, layer_bounds.y);
-            let local_rect = apply_layer_affine_to_rect(draw_rect, layer_bounds, layer);
+            let draw_rect = rect.translate(layer_bounds.x, layer_bounds.y);
             let quad = apply_layer_to_quad(draw_rect, layer_bounds, layer);
             sink.push_image(ImageDrawParams {
                 rect: quad_bounds(quad),
-                local_rect,
                 quad,
                 image: image.clone(),
                 alpha: (alpha * layer.alpha).clamp(0.0, 1.0),

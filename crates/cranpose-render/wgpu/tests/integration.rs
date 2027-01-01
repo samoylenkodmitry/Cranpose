@@ -1,5 +1,7 @@
 #![allow(clippy::print_stderr, reason = "a test prints what it measured")]
 
+#[path = "../../common/tests/support/gradient_draws.rs"]
+mod gradient_draws;
 #[path = "../src/record_columns.rs"]
 mod record_columns;
 #[path = "../src/test_support.rs"]
@@ -78,6 +80,7 @@ mod glyph_outline_bounds;
 mod gpu_fence_uploads;
 mod gpu_memory_budget;
 mod gradient_blur_reference;
+mod gradient_scope;
 mod grouped_draw_ends;
 mod grouped_draws;
 mod heavy_draws;

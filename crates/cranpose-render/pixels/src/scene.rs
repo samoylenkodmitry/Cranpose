@@ -8,11 +8,12 @@ use cranpose_render_common::{
     layer_paint::LayerPaint,
     primitive_emit::ShapeDrawParams,
     scene_store::{ItemRef as RecordItem, LayerRef, RecordChanges, RecordKind},
+    shape_outline::ShapeOutline,
 };
 use cranpose_ui::text::SharedTextStyle;
 use cranpose_ui_graphics::{
-    ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
-    LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
+    BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling, Point, Rect,
+    RoundedCornerShape,
     space::{MeshPicture, MeshPlace, SeenMesh},
 };
 
@@ -32,68 +33,9 @@ pub(crate) struct DrawShape {
     pub snap_anchor: Option<Point>,
     pub snap_to_pixel_grid: bool,
     pub brush: Brush,
-    pub outline: Outline,
+    pub outline: ShapeOutline,
     pub clip: Option<Rect>,
     pub blend_mode: BlendMode,
-}
-
-// What a shape draws of its rect. The parameters a shape comes from hold
-// one geometry at a time, so one enum keeps it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Outline {
-    // The rect, or the shape rounded within it, filled.
-    Fill(Option<RoundedCornerShape>),
-    // The edge of the rect, or of the shape rounded within it.
-    Stroke(Option<RoundedCornerShape>, Stroke),
-    Arc(ArcGeometry),
-    Line(LineGeometry),
-    Trapezoid(Trapezoid),
-}
-
-impl Outline {
-    // The rounded shape a fill or a stroke follows.
-    pub(crate) fn rounded(self) -> Option<RoundedCornerShape> {
-        match self {
-            Self::Fill(shape) | Self::Stroke(shape, _) => shape,
-            Self::Arc(_) | Self::Line(_) | Self::Trapezoid(_) => None,
-        }
-    }
-
-    // The geometry `shift` moves, as the pixels of a frame draw it.
-    pub(crate) fn shifted(self, shift: Shift) -> Self {
-        let (dx, dy) = shift.offset();
-        if shift.is_none() {
-            self
-        } else {
-            self.translated(dx, dy)
-        }
-    }
-
-    fn translated(self, dx: f32, dy: f32) -> Self {
-        match self {
-            Self::Arc(arc) => Self::Arc(ArcGeometry {
-                center: shifted(arc.center, dx, dy),
-                ..arc
-            }),
-            Self::Line(line) => {
-                Self::Line(line.placed(shifted(line.start, dx, dy), shifted(line.end, dx, dy), 1.0))
-            }
-            Self::Trapezoid(trapezoid) => Self::Trapezoid(trapezoid.translate(dx, dy)),
-            Self::Fill(_) | Self::Stroke(..) => self,
-        }
-    }
-
-    // The geometry of `params`: a line, a slice and an arc each stand for
-    // the whole shape, and a stroke or a fill follows its rounded shape.
-    fn of_params(params: &ShapeDrawParams) -> Self {
-        match (params.line, params.trapezoid, params.arc, params.stroke) {
-            (Some(line), ..) => Self::Line(line),
-            (None, Some(trapezoid), ..) => Self::Trapezoid(trapezoid),
-            (None, None, Some(arc), _) => Self::Arc(arc),
-            (None, None, None, Some(stroke)) => Self::Stroke(params.shape, stroke),
-            (None, None, None, None) => Self::Fill(params.shape),
-        }
-    }
 }
 
 pub(crate) fn shifted(point: Point, dx: f32, dy: f32) -> Point {
@@ -105,7 +47,7 @@ impl DrawShape {
         Self {
             rect: self.rect.translate(dx, dy),
             snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
-            outline: self.outline.translated(dx, dy),
+            outline: self.outline.translate(dx, dy),
             clip: None,
             ..self.clone()
         }
@@ -115,7 +57,7 @@ impl DrawShape {
     pub(crate) fn shift_by(&mut self, shift: Shift) {
         self.rect = shift.rect(self.rect);
         self.snap_anchor = self.snap_anchor.map(|anchor| shift.point(anchor));
-        self.outline = self.outline.shifted(shift);
+        self.outline = shift.outline(self.outline);
     }
 
     // Takes the place of `old`. A shape with a solid brush owns nothing, so
@@ -144,8 +86,8 @@ impl DrawShape {
             rect: params.rect,
             snap_anchor: None,
             snap_to_pixel_grid: false,
-            outline: Outline::of_params(&params),
-            brush: params.brush.into_brush(),
+            outline: params.outline,
+            brush: params.brush,
             clip: params.clip,
             blend_mode: params.blend_mode,
         }
@@ -851,7 +793,7 @@ impl RasterScene {
             snap_anchor: None,
             snap_to_pixel_grid: false,
             brush,
-            outline: Outline::Fill(shape),
+            outline: ShapeOutline::Fill(shape),
             clip,
             blend_mode,
         });
@@ -878,7 +820,7 @@ impl RasterScene {
             snap_anchor: None,
             snap_to_pixel_grid: true,
             brush,
-            outline: Outline::Fill(shape),
+            outline: ShapeOutline::Fill(shape),
             clip,
             blend_mode,
         });

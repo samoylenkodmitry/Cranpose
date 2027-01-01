@@ -27,13 +27,14 @@ pub(super) fn FrameShadow(plan: WallPlan) {
                 Brush::horizontal_gradient(colors(dark, 0.0), 0.0, reach),
             );
             let thin = 0.35 * reach;
+            let (bottom, right) = (wall.height - thin, wall.width - thin);
             scope.draw_rect_at(
-                bar(0.0, wall.height - thin, wall.width, thin),
-                Brush::vertical_gradient(colors(0.0, dark), 0.0, thin),
+                bar(0.0, bottom, wall.width, thin),
+                Brush::vertical_gradient(colors(0.0, dark), bottom, wall.height),
             );
             scope.draw_rect_at(
-                bar(wall.width - thin, 0.0, thin, wall.height),
-                Brush::horizontal_gradient(colors(0.0, dark), 0.0, thin),
+                bar(right, 0.0, thin, wall.height),
+                Brush::horizontal_gradient(colors(0.0, dark), right, wall.width),
             );
         }
     });

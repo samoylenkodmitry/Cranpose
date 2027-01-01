@@ -131,8 +131,8 @@ pub(crate) struct StoredTables {
     buffer: wgpu::Buffer,
     records: [u32; 2],
     sides: u64,
-    // Where the bodies and the curves begin behind the brushes, in vectors.
-    pub(crate) record_columns: [f32; 2],
+    // Where the bodies begin behind the brushes, in vectors.
+    pub(crate) bodies_start: f32,
     bind_group: wgpu::BindGroup,
 }
 

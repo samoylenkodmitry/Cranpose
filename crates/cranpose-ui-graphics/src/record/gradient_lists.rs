@@ -7,7 +7,11 @@ use super::{
     BRUSH_KIND_LINEAR, BRUSH_KIND_RADIAL, BRUSH_KIND_SWEEP, BrushRecord, GradientStopRecord,
     NO_EXPLICIT_STOPS, ShapeRecorder,
 };
-use crate::{Brush, Color, TileMode, float::same_bits};
+use crate::{
+    Brush, Color, ScopeBrush, TileMode,
+    brush::{resolved_point, resolved_radius},
+    float::same_bits,
+};
 
 // A gradient's colours and stop positions.
 #[derive(Clone, Debug)]
@@ -32,7 +36,7 @@ impl GradientLists {
 // Where a gradient to intern comes from.
 #[derive(Clone, Copy)]
 pub(super) enum GradientSource<'a> {
-    Brush(&'a Brush),
+    Brush(ScopeBrush<'a>),
     Gradient(&'a Gradient<'a>),
 }
 
@@ -47,9 +51,10 @@ pub(super) struct Gradient<'a> {
 }
 
 impl<'a> Gradient<'a> {
-    // `None` for a solid colour.
+    // `None` for a solid colour. The points are places, as the tables hold
+    // them.
     #[inline]
-    pub(super) fn of(brush: &'a Brush) -> Option<Self> {
+    pub(super) fn of(ScopeBrush { brush, area }: ScopeBrush<'a>) -> Option<Self> {
         let (kind, tile_mode, params, colors, stops) = match brush {
             Brush::Solid(_) => return None,
             Brush::LinearGradient {
@@ -58,37 +63,31 @@ impl<'a> Gradient<'a> {
                 start,
                 end,
                 tile_mode,
-            } => (
-                BRUSH_KIND_LINEAR,
-                *tile_mode,
-                [start.x, start.y, end.x, end.y],
-                colors,
-                stops,
-            ),
+            } => {
+                let (start, end) = (resolved_point(*start, area), resolved_point(*end, area));
+                let params = [start.x, start.y, end.x, end.y];
+                (BRUSH_KIND_LINEAR, *tile_mode, params, colors, stops)
+            }
             Brush::RadialGradient {
                 colors,
                 stops,
                 center,
                 radius,
                 tile_mode,
-            } => (
-                BRUSH_KIND_RADIAL,
-                *tile_mode,
-                [center.x, center.y, *radius, 0.0],
-                colors,
-                stops,
-            ),
+            } => {
+                let center = resolved_point(*center, area);
+                let params = [center.x, center.y, resolved_radius(*radius, area), 0.0];
+                (BRUSH_KIND_RADIAL, *tile_mode, params, colors, stops)
+            }
             Brush::SweepGradient {
                 colors,
                 stops,
                 center,
-            } => (
-                BRUSH_KIND_SWEEP,
-                TileMode::Clamp,
-                [center.x, center.y, 0.0, 0.0],
-                colors,
-                stops,
-            ),
+            } => {
+                let center = resolved_point(*center, area);
+                let params = [center.x, center.y, 0.0, 0.0];
+                (BRUSH_KIND_SWEEP, TileMode::Clamp, params, colors, stops)
+            }
         };
         Some(Self {
             kind,
@@ -111,7 +110,7 @@ pub(super) fn color_row(colors: &[Color]) -> [f32; 4] {
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ShapeRecorder {
     // The brush handle and the colour row of a path that `brush` fills.
-    pub(super) fn intern_path_brush(&mut self, brush: &Brush) -> (u32, [f32; 4]) {
+    pub(super) fn intern_path_brush(&mut self, brush: ScopeBrush<'_>) -> (u32, [f32; 4]) {
         match Gradient::of(brush) {
             Some(gradient) => self.intern_path_gradient(&gradient),
             None => self.intern_brush(brush),

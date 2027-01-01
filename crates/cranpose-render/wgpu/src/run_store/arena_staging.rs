@@ -700,7 +700,7 @@ impl ArenaStaging {
     fn push_path(&mut self, body: ShapeRecordBody, curve: &ShapeRecordCurve, sides: &[SliceSide]) {
         let row = table_index(self.brushes.len());
         self.brushes
-            .push(PathRow::of(&body, curve, self.record_count()).into());
+            .push(PathRow::of(&body, self.record_count()).into());
         let start = table_index(self.sides.len());
         self.sides
             .extend(sides.iter().map(|side| side.of_path(row)));

@@ -1,6 +1,7 @@
 // A move of items by whole device pixels: what a scroll moves a frame of
 // items by.
 
+use cranpose_render_common::shape_outline::ShapeOutline;
 use cranpose_ui_graphics::{Point, Rect, whole};
 
 // The most pixels a shift moves by along an axis: a float holds whole numbers
@@ -54,6 +55,14 @@ impl Shift {
         }
         let (dx, dy) = self.offset();
         Point::new(point.x + dx, point.y + dy)
+    }
+
+    pub(crate) fn outline(self, outline: ShapeOutline) -> ShapeOutline {
+        if self.is_none() {
+            return outline;
+        }
+        let (dx, dy) = self.offset();
+        outline.translate(dx, dy)
     }
 
     pub(crate) fn rect(self, rect: Rect) -> Rect {

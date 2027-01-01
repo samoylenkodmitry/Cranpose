@@ -428,9 +428,10 @@ struct Uniforms {
     reserved: vec2<f32>,
     inverse: vec4<f32>,
     origin: vec2<f32>,
-    // Where the bodies and the curves of a stored run's records begin behind
-    // its brushes, in vectors.
-    record_columns: vec2<f32>,
+    // Where the bodies of a stored run's records begin behind its brushes, in
+    // vectors.
+    bodies_start: f32,
+    reserved_word: f32,
     placement: Placement,
 }
 
@@ -589,7 +590,6 @@ const PLACEMENT_ROUNDING_CUT: u32 = 32u;
 const BAND_MARGIN: f32 = 0.5 + 1.0 / 16.0;
 const BAND_ANGULAR_PAD: f32 = 0.001;
 const BAND_MAX_STEP: f32 = 1.5707963267948966;
-const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
 // Which tier a pipeline draws from. The store tier draws one recording from
 // its retained buffers under the placement in `uniforms`; the arena tier
@@ -695,17 +695,6 @@ fn paint(color: vec4<f32>) -> vec4<f32> {
     return painted;
 }
 
-// Gradient endpoint coordinates: relative to the record's device rect,
-// with an infinite coordinate meaning the rect's far edge (positive) or
-// origin.
-fn resolve_gradient_points(origin: vec4<f32>, extent: vec4<f32>, value: vec4<f32>) -> vec4<f32> {
-    return select(
-        select(origin, origin + extent, value > vec4<f32>(0.0)),
-        origin + value,
-        abs(value) < vec4<f32>(INFINITE_GRADIENT_POINT),
-    );
-}
-
 fn resolved_radii(record: ShapeRecord, scale: f32) -> vec4<f32> {
     let limit = max(min(record.rect.z, record.rect.w) * 0.5, 0.0);
     // The record stores top-left, top-right, bottom-right, bottom-left; the
@@ -782,8 +771,13 @@ fn fill_arc_inset(rect: vec4<f32>, radii: vec4<f32>) -> vec4<f32> {
 // corner never leaves a pixel just short of full coverage.
 const ARC_INSET_SLACK: f32 = 0.015625;
 
-fn linear_gradient_line(params: vec4<f32>, rect: vec4<f32>, canonicalize: bool) -> vec4<f32> {
-    return device_coordinates(resolve_gradient_points(rect.xyxy, rect.zwzw, params), canonicalize);
+// Two points of a gradient, which the records' coordinates place, on the
+// device.
+fn gradient_points(points: vec4<f32>, canonicalize: bool) -> vec4<f32> {
+    return device_coordinates(
+        (points + placement.offset.xyxy) * placement.root_scale,
+        canonicalize,
+    );
 }
 
 // A linear gradient between two stops at a vertex: the stops' colours and
@@ -796,13 +790,11 @@ struct GradientRamp {
 
 fn vertex_gradient_ramp(
     record: ShapeRecord,
-    rect: vec4<f32>,
     canonicalize: bool,
-    scale: f32,
     position: vec2<f32>,
 ) -> GradientRamp {
     let brush = brush_at(record.brush - 1u);
-    let line = linear_gradient_line(brush.params * scale, rect, canonicalize);
+    let line = gradient_points(brush.params, canonicalize);
     let dir = line.zw - line.xy;
     let t = dot(position - line.xy, dir) / max(dot(dir, dir), 0.00001);
     let first = gradient_stop_at(brush.stop_start);
@@ -811,16 +803,9 @@ fn vertex_gradient_ramp(
     return GradientRamp(first.color, last.color, (t - first.position.x) / span);
 }
 
-fn vertex_gradient_color(record: ShapeRecord, rect: vec4<f32>, geometry: RecordGeometry, position: vec2<f32>) -> vec4<f32> {
-    let ramp = vertex_gradient_ramp(record, rect, geometry.canonicalize, geometry.scale, position);
+fn vertex_gradient_color(record: ShapeRecord, canonicalize: bool, position: vec2<f32>) -> vec4<f32> {
+    let ramp = vertex_gradient_ramp(record, canonicalize, position);
     return mix(ramp.first, ramp.last, ramp.t);
-}
-
-// The rect a slice of a path fill resolves its brush against: the one it
-// carries in its radii, the same for every slice of the fill.
-fn slice_brush_rect(record: ShapeRecord) -> vec4<f32> {
-    let scale = placement.root_scale;
-    return vec4<f32>((record.radii.xy + placement.offset) * scale, record.radii.zw * scale);
 }
 
 fn shape_output(
@@ -940,20 +925,20 @@ fn shape_output(
 
     output.gradient_params = vec4<f32>(0.0);
     output.brush = vec4<u32>(0u);
-    let brush_rect = select(geometry.rect, slice_brush_rect(record), trapezoid);
     if (!SHAPE_SOLID & (record.brush != 0u)) {
         let brush = brush_at(record.brush - 1u);
-        let rect = brush_rect;
-        let canonicalize = geometry.canonicalize;
-        let params = brush.params * scale;
-        if (brush.kind == BRUSH_LINEAR) {
-            output.gradient_params = linear_gradient_line(params, rect, canonicalize);
-        } else {
-            // A radial gradient's centre and radius, or a sweep's centre.
-            let center = device_coordinates((rect.xy + params.xy).xyxy, canonicalize).xy;
-            let radius = select(0.0, max(params.z, 1.1920929e-7), brush.kind == BRUSH_RADIAL);
-            output.gradient_params = vec4<f32>(center, radius, 0.0);
-        }
+        let linear = brush.kind == BRUSH_LINEAR;
+        // The ends of a line, or a radial or sweep gradient's centre.
+        let points = gradient_points(
+            select(brush.params.xyxy, brush.params, linear),
+            geometry.canonicalize,
+        );
+        let radius = select(
+            0.0,
+            max(brush.params.z * scale, 1.1920929e-7),
+            brush.kind == BRUSH_RADIAL,
+        );
+        output.gradient_params = select(vec4<f32>(points.xy, radius, 0.0), points, linear);
         output.brush = vec4<u32>(
             brush.kind | (brush.stop_count << BRUSH_COUNT_SHIFT),
             brush.stop_start,
@@ -968,7 +953,7 @@ fn shape_output(
         output.stop_color3 = stops.color3;
     } else if (SHAPE_DITHER) {
         if ((record.flags & RECORD_VERTEX_GRADIENT) != 0u) {
-            output.color = vertex_gradient_color(record, brush_rect, geometry, position);
+            output.color = vertex_gradient_color(record, geometry.canonicalize, position);
         } else {
             output.world_pos = vec4<f32>(position, vec2<f32>(UNDITHERED));
         }
@@ -1223,24 +1208,21 @@ struct PathFill {
     // The brush, the flags, the placement and the instance.
     words: vec4<u32>,
     color: vec4<u32>,
-    brush_rect: vec4<u32>,
 }
 
 // The fill of the path that a side names: a row of the brush table, or in a
 // stored run the path's record, whose columns stand behind the brushes.
 fn path_fill(path: u32) -> PathFill {
     if (SHAPE_TIER == TIER_STORE) {
-        let columns = vec2<u32>(uniforms.record_columns);
-        let body = columns.x + path * 4u;
+        let body = u32(uniforms.bodies_start) + path * 4u;
         let words = brush_words[body + 2u];
         return PathFill(
             vec4<u32>(words.z, words.y, 0u, path),
             brush_words[body + 1u],
-            brush_words[columns.y + path * 2u],
         );
     }
     let row = path * 3u;
-    return PathFill(brush_words[row], brush_words[row + 1u], brush_words[row + 2u]);
+    return PathFill(brush_words[row], brush_words[row + 1u]);
 }
 
 // The slice between two sides.
@@ -1253,7 +1235,7 @@ fn path_slice(input: SliceSides) -> PathSlice {
     return PathSlice(
         ShapeRecord(
             vec4<f32>(0.0),
-            bitcast<vec4<f32>>(fill.brush_rect),
+            vec4<f32>(0.0),
             bitcast<vec4<f32>>(fill.color),
             0.0,
             fill.words.y | open | ends,
@@ -1379,13 +1361,7 @@ fn gradient_slice_vertex(record: ShapeRecord, vertex_idx: u32, instance: u32) ->
     let flat = flat_slice_vertex(record, vertex_idx, instance);
     let slice = flat.slice;
     if (SHAPE_DITHER & ((record.flags & RECORD_VERTEX_GRADIENT) != 0u)) {
-        let ramp = vertex_gradient_ramp(
-            record,
-            slice_brush_rect(record),
-            false,
-            placement.root_scale,
-            flat.position,
-        );
+        let ramp = vertex_gradient_ramp(record, false, flat.position);
         return GradientSliceOutput(
             slice.clip_position,
             ramp.first,

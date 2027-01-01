@@ -5,7 +5,7 @@ use cranpose_render_common::graph::{
 };
 use cranpose_ui_graphics::{
     ArcRecordArgs, BlendMode, Brush, Color, CommandRecording, DrawPlacement, DrawScope,
-    DrawScopeDefault, Point, Size, normalized_band,
+    DrawScopeDefault, Point, Rect, Size, normalized_band,
 };
 
 use crate::support;
@@ -83,7 +83,7 @@ fn large_arc_run(count: usize, phase: usize, scope_recorded: bool) -> LayerNode 
             scope.draw_annular_sector(brush, center, 1.0, 2.0, start, sweep);
         } else {
             let args = ArcRecordArgs {
-                brush: &brush,
+                brush: brush.in_scope(Rect::default()),
                 center,
                 radius: 2.0,
                 start_angle: start,
