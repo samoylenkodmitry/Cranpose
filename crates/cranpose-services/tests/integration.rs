@@ -25,6 +25,7 @@ mod media_captures_integration;
 mod media_foundation_integration;
 mod media_integration;
 mod media_support;
+mod microphone_permission_events;
 mod network_request_integration;
 mod notification_permission;
 mod opened_links_delivery;
