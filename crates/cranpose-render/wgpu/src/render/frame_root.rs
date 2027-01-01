@@ -7,6 +7,7 @@ use super::{FrameOutput, GpuRenderer, OutputMode};
 use crate::{
     frame::{Held, ImageContent},
     frame_packet::FramePacket,
+    frontend::PacketCoverage,
     offscreen::OffscreenTarget,
 };
 
@@ -191,6 +192,17 @@ fn copy_is_conversion(
     reason = "the frame's root in its file"
 )]
 impl GpuRenderer {
+    // A partial packet needs earlier pixels in the image or in the
+    // composition target. The synchronous presenter already has the image.
+    pub(crate) fn packet_coverage(&self, image: ImageContent) -> PacketCoverage {
+        match image {
+            ImageContent::Untracked => PacketCoverage::Whole,
+            ImageContent::Numbered(image) if image.holds_picture() => PacketCoverage::MayCull,
+            _ if self.composition_target.len() == 0 => PacketCoverage::Whole,
+            _ => PacketCoverage::MayCull,
+        }
+    }
+
     // Ends a frame that drew into `composition`, kept for the next ones, or
     // straight into its image. After `crate::idle_pool::IDLE_FRAMES` of the
     // latter the kept target goes.

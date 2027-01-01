@@ -15,9 +15,7 @@ use web_time::Instant;
 use crate::{
     collect::{LayerMotion, RetainedCollect, RetainedSkip, collect_overlay, collect_root},
     fill_budget::FreshFillLimit,
-    frame::{
-        Damage, DamageRects, DamageRectsPool, ImageContent, OwnedRects, PacketDamage, SharedRects,
-    },
+    frame::{Damage, DamageRects, DamageRectsPool, OwnedRects, PacketDamage, SharedRects},
     frame_packet::{
         CancelReason, FramePacket, MAX_FRAMES_IN_FLIGHT, PresentOutcome, RenderReturns,
     },
@@ -36,6 +34,12 @@ pub(crate) enum PacketFor {
     Window,
     // A capture at a scale of its own, drawn whole.
     Capture,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PacketCoverage {
+    Whole,
+    MayCull,
 }
 
 /// The producer side of a frame: owns the scene graph and the fonts the app
@@ -247,29 +251,19 @@ impl RendererFrontend {
 
     pub(crate) fn build_frame_packet_with_scale(
         &mut self,
-        (width, height, root_scale): (u32, u32, f32),
+        viewport: (u32, u32, f32),
         renderer_epoch: u64,
         surface_epoch: u64,
         purpose: PacketFor,
     ) -> Option<FramePacket> {
         self.scene.root_layer()?;
         let app_context = self.app_context.as_ref().and_then(Weak::upgrade);
-        match app_context {
-            Some(app_context) => app_context.enter(|| {
-                self.build_frame_packet_inner(
-                    (width, height, root_scale),
-                    renderer_epoch,
-                    surface_epoch,
-                    purpose,
-                )
-            }),
-            None => self.build_frame_packet_inner(
-                (width, height, root_scale),
-                renderer_epoch,
-                surface_epoch,
-                purpose,
-            ),
-        }
+        let mut build =
+            || self.build_frame_packet_inner(viewport, renderer_epoch, surface_epoch, purpose);
+        Some(match app_context {
+            Some(context) => context.enter(build),
+            None => build(),
+        })
     }
 
     fn build_frame_packet_inner(
@@ -278,7 +272,7 @@ impl RendererFrontend {
         renderer_epoch: u64,
         surface_epoch: u64,
         purpose: PacketFor,
-    ) -> Option<FramePacket> {
+    ) -> FramePacket {
         let build_start = timed_stage_start();
         let window = purpose == PacketFor::Window;
         let debug_toggles = cranpose_core::debug_toggles::debug_toggle_generation();
@@ -294,7 +288,6 @@ impl RendererFrontend {
                 debug_toggles,
             });
         }
-        self.scene.root_layer()?;
         let mut scenes = self.spare_scenes.pop().unwrap_or_default();
         let mut cull = (window && self.may_cull()).then(|| self.damage_pool.take());
         let mut overlay_damage = Damage::Full;
@@ -361,7 +354,7 @@ impl RendererFrontend {
                 );
             }
         }
-        Some(packet)
+        packet
     }
 
     // The overlays' scene for a frame at `root_scale` for `purpose`; writes
@@ -746,17 +739,16 @@ impl RendererFrontend {
     }
 
     // Takes the window packet at `width` by `height` and draws it with
-    // `draw` into `image`; a packet an image refused as culled past what it
-    // needs is built again with every draw and drawn again, as is one for a
-    // texture that keeps no frame. `None` when the scene has no root.
+    // `draw`. An image can still refuse a culled packet if it needs more
+    // draws than the producer predicted. The retry includes every draw.
     pub(crate) fn draw_window(
         &mut self,
         (width, height): (u32, u32),
         (renderer_epoch, surface_epoch): (u64, u64),
-        image: ImageContent,
+        coverage: PacketCoverage,
         mut draw: impl FnMut(FramePacket, &mut RenderReturns) -> Result<(), String>,
     ) -> Option<Result<PresentOutcome, String>> {
-        self.uncull_next |= image == ImageContent::Untracked;
+        self.uncull_next |= matches!(coverage, PacketCoverage::Whole);
         loop {
             let packet = self.take_packet(width, height, renderer_epoch, surface_epoch)?;
             let mut returns = RenderReturns::default();
@@ -780,18 +772,17 @@ impl RendererFrontend {
         renderer_epoch: u64,
         surface_epoch: u64,
     ) -> Option<FramePacket> {
-        self.scene.root_layer()?;
-        let version = self.scene.store().version();
-        if let Some(packet) = self.kept_packet.take() {
-            if packet.scene_update == version
+        if let Some(packet) = &self.kept_packet {
+            self.scene.root_layer()?;
+            if packet.scene_update == self.scene.store().version()
                 && packet.viewport == (width, height)
                 && (packet.renderer_epoch, packet.surface_epoch) == (renderer_epoch, surface_epoch)
                 && packet.root_scale.to_bits() == self.root_scale.to_bits()
                 && packet.transparent_background == self.transparent_background
             {
-                return Some(packet);
+                return self.kept_packet.take();
             }
-            self.recycle(packet);
+            self.recycle_kept_packet();
         }
         self.build_frame_packet(width, height, renderer_epoch, surface_epoch)
     }
@@ -902,16 +893,13 @@ impl RendererFrontend {
         if returns.needs_background_start {
             self.pending_background_work.set(true);
         }
-        let retry = returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole);
-        self.uncull_next |= retry;
+        if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
+            self.uncull_next = true;
+        }
         if let Some(mut scenes) = returns.scene
             && self.spare_scenes.len() < MAX_FRAMES_IN_FLIGHT
         {
-            if retry {
-                scenes.discard_for_retry();
-            } else {
-                scenes.clear();
-            }
+            scenes.clear();
             self.spare_scenes.push(scenes);
         }
     }

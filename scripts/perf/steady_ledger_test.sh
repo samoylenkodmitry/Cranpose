@@ -263,7 +263,13 @@ awk '$3 == "count" { print "screen", $4 }'
 exit 3
 LOCK
 chmod +x "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh"
-printf '#!/bin/sh\necho "device lost" >&2\nexit 17\n' > "$work_dir/fake-bin/valgrind"
+cat > "$work_dir/fake-bin/valgrind" <<'FAILURE'
+#!/bin/sh
+echo "thread 'main' panicked at steady_frames.rs:207:9:" >&2
+echo "device lost" >&2
+awk 'BEGIN { for (i = 1; i <= 30; i++) print "backtrace", i }' >&2
+exit 17
+FAILURE
 chmod +x "$work_dir/fake-bin/valgrind"
 mkdir -p "$work_dir/jobs-run/runs/base"
 actual=0

@@ -615,13 +615,14 @@ impl WgpuRenderer {
         }
         let epochs = (self.renderer_epoch, self.surface_epoch);
         let output = FrameOutput::display(texture, view, image);
+        let coverage = gpu_renderer.packet_coverage(image);
         let draw = |packet, returns: &mut RenderReturns| {
             apple_pool::drain_after(|| {
                 gpu_renderer.render(submit, (width, height), packet, epochs.1, returns, output)
             })
         };
         self.frontend
-            .draw_window((width, height), epochs, image, draw)
+            .draw_window((width, height), epochs, coverage, draw)
             .ok_or_else(|| WgpuRendererError::Wgpu("scene graph is missing".to_string()))?
             .map_err(WgpuRendererError::Wgpu)
     }

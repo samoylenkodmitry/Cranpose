@@ -100,7 +100,7 @@ readonly LAYOUTS=(
     "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
     "wall-t20-present steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --present-images=3"
     "wall-burst-present steady_frames steady_frames::steady_frames --scenario=wall --tier=8 --present-images=6 --force-full-repaint"
-    "wall-retry-present steady_frames steady_frames::steady_frames --scenario=wall --tier=16 --present-images=6 --force-full-repaint"
+    "wall-retry-present steady_frames steady_frames::steady_frames --scenario=wall --tier=12 --present-images=6 --force-full-repaint"
     "wall-large-text-present steady_frames steady_frames::steady_frames --scenario=wall --tier=12 --font-scale=1.6 --present-images=3"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "patchwork-t11-present steady_frames steady_frames::steady_frames --scenario=patchwork --tier=11 --chat=inline --present-images=3"
@@ -255,7 +255,9 @@ job() {
     trap 'rm -rf "$exe"' EXIT
     # The job directory can disappear before the workflow uploads its logs.
     trap 'echo "steady ledger: $side $row $kind failed" >&2
-          if [ -s "$out.$kind" ]; then tail -n 20 "$out.$kind" >&2; fi' ERR
+          if [ -s "$out.$kind" ]; then
+              grep -F -m 1 -A 2 "panicked at" "$out.$kind" >&2 || tail -n 20 "$out.$kind" >&2
+          fi' ERR
     cd "$exe"
     # A caller's PATH of another length moved the instructions by up to 0.1%.
     local clean=(env -i "PATH=/usr/bin:/bin" "HOME=$HOME") valgrind
