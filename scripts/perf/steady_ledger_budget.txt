@@ -341,6 +341,9 @@
 # resizes twice in 60 frames. Repeated bindings must not grow a tracker.
 # The 129 by 64 grid returns enough buffers to grow the mapping list twice
 # per frame. The mean includes the layer sort's temporary buffer.
+# The reversed-children rows come from one hosted A/B (run 53073865622) at the
+# commit that adds them on main 8f30a29ff; the spreads are those of
+# single-insert-kept-tail, a row of the same binary.
 wall-t20         malloc                       2.00       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -829,6 +832,12 @@ front-eight-parts  live                      0.00       0.00
 front-eight-parts  copied                 4801266          0
 front-eight-parts  realloc_bytes              240          0
 front-eight-parts  instructions        4582927.00       3.78
+reversed-children malloc                     15.00       0.00
+reversed-children  realloc                   7.00       0.00
+reversed-children  live                      0.00       0.00
+reversed-children  copied               134545672          0
+reversed-children  realloc_bytes            48768          0
+reversed-children  instructions       78455391.00       3.78
 equal-closures   malloc                     512.00       0.00
 equal-closures   realloc                      0.00       0.00
 equal-closures   live                         0.00       0.00
