@@ -365,7 +365,9 @@ pub use composition_api::*;
 /// Import common components with `use cranpose::liquid::prelude::*;`.
 pub use cranpose_liquid as liquid;
 #[cfg(feature = "media-backend")]
-pub use cranpose_media::{SoftwareMediaPlayer, path_from_uri, uri_for_path};
+pub use cranpose_media::{
+    SoftwareMediaPlayer, install_notification_clip, path_from_uri, uri_for_path,
+};
 /// Whether the host's current application theme is dark.
 pub use cranpose_services::isSystemInDarkTheme;
 pub use cranpose_services::*;
