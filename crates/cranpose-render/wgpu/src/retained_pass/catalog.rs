@@ -60,7 +60,6 @@ impl RetainedKeyBuilder {
             Some(anchor) => {
                 builder.mix_u64(1);
                 builder.mix_pair(anchor.origin.x.to_bits(), anchor.origin.y.to_bits());
-                builder.mix_u64(u64::from(anchor.device_pixel_step.to_bits()));
             }
             None => builder.mix_u64(0),
         }
