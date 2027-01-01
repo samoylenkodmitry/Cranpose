@@ -28,6 +28,8 @@ use graph_renderer::GraphRenderer;
 mod ledger_alloc;
 #[path = "support/movable_children.rs"]
 mod movable_children;
+#[path = "support/moving_rows.rs"]
+mod moving_rows;
 #[path = "support/observer_many_states.rs"]
 mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
@@ -117,6 +119,7 @@ enum BenchCase {
     RecycledParents,
     FreshNodes,
     TypeSamples,
+    MovingRows,
     EqualClosures,
     ChangedClosures,
     ObserverManyStates,
@@ -124,7 +127,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 24] = [
+    const NAMED: [(Self, &'static str); 25] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -145,6 +148,7 @@ impl BenchCase {
         (Self::RecycledParents, "recycled_parents"),
         (Self::FreshNodes, "fresh_nodes"),
         (Self::TypeSamples, "type_samples"),
+        (Self::MovingRows, "moving_rows"),
         (Self::EqualClosures, "equal_closures"),
         (Self::ChangedClosures, "changed_closures"),
         (Self::ObserverManyStates, "observer_many_states"),
@@ -779,6 +783,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::RecycledParents
         | BenchCase::FreshNodes
         | BenchCase::TypeSamples
+        | BenchCase::MovingRows
         | BenchCase::MovableChildren
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
@@ -832,6 +837,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::RecycledParents => ReplacedPageRoot(Rc::clone(step), Page::Parents),
         BenchCase::FreshNodes => ReplacedPageRoot(Rc::clone(step), Page::Children),
         BenchCase::TypeSamples => ReplacedPageRoot(Rc::clone(step), Page::Styles),
+        BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
         BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(step), Captures::Changed),
