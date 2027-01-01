@@ -272,8 +272,14 @@ Search terms: local notification, alert.
 
 Search terms: FCM, APNs, device token.
 
-- Start with: `request_push_registration`, `observe_push_payloads`.
+- Start with: `observe_push_token_changes`, `push_token`, `request_push_registration`, `observe_push_payloads`.
 - Build script: `Use::notifications()`.
+
+The host installs a `PushProvider` for its transport. The app subscribes before it
+reads the initial token. The host updates `current_token` and calls
+`publish_push_token_change()` after registration, replacement or revocation.
+The subscriber reads `push_token()` again. A registration change does not deliver
+a message or trigger a permission prompt.
 
 ### Keep working in the background
 
