@@ -8,12 +8,22 @@ SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hosted_packages.sh"
 work_dir="$(mktemp -d)"
 trap 'rm -r -- "$work_dir" 2>/dev/null || true' EXIT
 mkdir "$work_dir/bin"
+# A real timer can expire before apt-get starts on a busy runner. Pass
+# the deadline to the fake mirror so its reply needs no wall clock.
+cat > "$work_dir/bin/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+[[ "$1" == --kill-after=* ]] || exit 2
+export FAKE_MIRROR_LIMIT="$2"
+shift 2
+exec "$@"
+TIMEOUT
 # The mirrors that hang stand in $FAKE/hanging, one URL a line.
 cat > "$work_dir/bin/apt-get" <<'APT'
 #!/usr/bin/env bash
 echo "$1 $(cat "$CRANPOSE_MIRROR_LIST")" >> "$FAKE/mirror-reads"
-if grep -qxFf "$FAKE/hanging" "$CRANPOSE_MIRROR_LIST"; then
-    exec sleep 60
+if [[ "${FAKE_MIRROR_LIMIT:-}" == "$CRANPOSE_MIRROR_LIMIT_SECS" ]] &&
+    grep -qxFf "$FAKE/hanging" "$CRANPOSE_MIRROR_LIST"; then
+    exit 124
 fi
 for argument in "$@"; do
     case "$argument" in Dir::Cache::archives=*) touch "${argument#*=}/tool.deb" ;; esac
