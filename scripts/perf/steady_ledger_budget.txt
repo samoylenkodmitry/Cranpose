@@ -15,6 +15,7 @@
 # its wall of tiles on six ring meshes that turn and grow every frame,
 # `plain_fills` 240 bars without round corners whose heights change every frame,
 # `disc_edges` a piece of the edge of each of four discs 80,000 pixels wide,
+# `moving_bars` 24 progress bars with round ends that all move in every frame,
 # `wall` a clock above 96 tiles that hold still.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
