@@ -8,7 +8,8 @@ use smallvec::SmallVec;
 use crate::{
     font::{FontFamily, FontStyle, FontWeight},
     font_fallback::{ChainFace, FallbackChain, MissingGlyph, draws_plainly},
-    han_forms::{HanForms, may_write_han, takes_han_forms},
+    han_forms::{HanForms, takes_han_forms},
+    han_region::may_write_han,
     typeface::{FontFamilyKey, Typeface},
 };
 

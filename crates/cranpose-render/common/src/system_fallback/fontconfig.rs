@@ -10,9 +10,9 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use cranpose_text::Typeface;
+use cranpose_text::{HanRegion, Typeface};
 
-use super::{han_region::HanRegion, numbered_font::NumberedFont, system_library::SystemLibrary};
+use super::{numbered_font::NumberedFont, system_library::SystemLibrary};
 
 type Config = *mut c_void;
 type Pattern = *mut c_void;

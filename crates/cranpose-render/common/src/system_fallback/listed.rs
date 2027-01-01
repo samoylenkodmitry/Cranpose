@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use cranpose_text::Typeface;
+use cranpose_text::{HanRegion, Typeface};
 
-use super::{han_region::HanRegion, numbered_font::NumberedFont};
+use super::numbered_font::NumberedFont;
 
 // The first and the last character of a block.
 type Block = (u32, u32);

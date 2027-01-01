@@ -99,8 +99,6 @@ pub(super) fn faces_for(
         let languages = CString::new(language.unwrap_or_default()).unwrap_or_default();
         matcher.font_for(ch, &languages).open()
     });
-    let listed = matcher
-        .is_none()
-        .then(|| listed::faces_for(ch, language));
+    let listed = matcher.is_none().then(|| listed::faces_for(ch, language));
     named.into_iter().chain(listed.into_iter().flatten())
 }

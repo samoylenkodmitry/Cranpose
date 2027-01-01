@@ -32,6 +32,7 @@ mod glyph_ink;
 pub mod glyph_outline;
 mod glyph_scratch;
 mod han_forms;
+mod han_region;
 #[cfg(feature = "hyphenation")]
 mod hyphen_breaks;
 /// The hyphenation patterns of each language, for the languages an app names
@@ -124,6 +125,7 @@ pub use font_feature::{FontFeature, FontFeatureSettings, font_feature_settings};
 pub use font_hinting::FontHinting;
 pub use glyph_id::GlyphId;
 pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
+pub use han_region::HanRegion;
 #[cfg(feature = "hyphenation")]
 pub use hyphenator::{HyphenationDictionary, HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};

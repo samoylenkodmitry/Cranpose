@@ -19,8 +19,6 @@ mod android;
 mod apple;
 #[cfg(target_os = "linux")]
 mod fontconfig;
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-mod han_region;
 #[cfg(any(target_os = "android", target_os = "windows"))]
 mod listed;
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
