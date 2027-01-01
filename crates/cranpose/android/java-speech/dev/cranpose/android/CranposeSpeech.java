@@ -51,6 +51,7 @@ public final class CranposeSpeech {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static SpeechRecognizer activeRecognizer;
+    private static volatile Object currentRequest;
 
     private CranposeSpeech() {}
 
@@ -106,7 +107,12 @@ public final class CranposeSpeech {
         final boolean useOnDevice =
                 onDeviceAvailable && (onDeviceMode == ON_DEVICE_REQUIRE || onDeviceMode == ON_DEVICE_PREFER);
 
+        Object request = new Object();
+        currentRequest = request;
         MAIN.post(() -> {
+            if (currentRequest != request) {
+                return;
+            }
             destroyActive();
             SpeechRecognizer recognizer;
             try {
@@ -142,7 +148,7 @@ public final class CranposeSpeech {
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override
                 public void onReadyForSpeech(Bundle params) {
-                    if (activeRecognizer == recognizer) {
+                    if (currentRequest == request && activeRecognizer == recognizer) {
                         emit(EVENT_STARTED, ERR_OK, "");
                     }
                 }
@@ -161,7 +167,7 @@ public final class CranposeSpeech {
 
                 @Override
                 public void onError(int error) {
-                    if (activeRecognizer != recognizer) {
+                    if (currentRequest != request || activeRecognizer != recognizer) {
                         return;
                     }
                     destroyActive();
@@ -171,7 +177,7 @@ public final class CranposeSpeech {
 
                 @Override
                 public void onResults(Bundle results) {
-                    if (activeRecognizer != recognizer) {
+                    if (currentRequest != request || activeRecognizer != recognizer) {
                         return;
                     }
                     String text = extractFirstResult(results);
@@ -184,7 +190,7 @@ public final class CranposeSpeech {
 
                 @Override
                 public void onPartialResults(Bundle partial) {
-                    if (activeRecognizer != recognizer) {
+                    if (currentRequest != request || activeRecognizer != recognizer) {
                         return;
                     }
                     String text = extractFirstResult(partial);
@@ -198,6 +204,10 @@ public final class CranposeSpeech {
             });
 
             try {
+                if (currentRequest != request) {
+                    destroyActive();
+                    return;
+                }
                 recognizer.startListening(intent);
             } catch (RuntimeException ex) {
                 destroyActive();
@@ -209,23 +219,25 @@ public final class CranposeSpeech {
     }
 
     public static void cranposeSpeechStop(Activity activity) {
+        Object request = currentRequest;
         MAIN.post(() -> {
-            if (activeRecognizer != null) {
+            if (request != null && currentRequest == request && activeRecognizer != null) {
                 try {
                     activeRecognizer.stopListening();
-                } catch (RuntimeException ignored) {
-                    // Best effort graceful stop.
+                } catch (RuntimeException error) {
+                    destroyActive();
+                    emit(EVENT_ERROR, ERR_FAILED, messageOf(error));
+                    emit(EVENT_ENDED, ERR_OK, "");
                 }
             }
         });
     }
 
     public static void cranposeSpeechCancel(Activity activity) {
+        currentRequest = null;
         MAIN.post(() -> {
-            boolean hadActive = activeRecognizer != null;
-            destroyActive();
-            if (hadActive) {
-                emit(EVENT_ENDED, ERR_OK, "");
+            if (currentRequest == null) {
+                destroyActive();
             }
         });
     }

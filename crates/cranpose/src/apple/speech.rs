@@ -10,16 +10,13 @@
 
 use std::{
     ptr::NonNull,
-    sync::{
-        Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use block2::RcBlock;
 use cranpose_services::{
     SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechOnDevicePreference,
-    SpeechPartialMode, SpeechRequest, publish_speech_event, set_platform_speech,
+    SpeechPartialMode, SpeechRequest, SpeechSession, set_platform_speech,
 };
 use dispatch2::DispatchQueue;
 use objc2::{AnyThread, rc::Retained};
@@ -42,7 +39,7 @@ pub const SPEECH_RECOGNITION: Backend = Backend::new(|_| {
 });
 
 struct ActiveSession {
-    id: u64,
+    id: SpeechSession,
     engine: Retained<AVAudioEngine>,
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
     task: Retained<SFSpeechRecognitionTask>,
@@ -57,7 +54,6 @@ struct ActiveSession {
 unsafe impl Send for ActiveSession {}
 
 static ACTIVE: OnceLock<Mutex<Option<ActiveSession>>> = OnceLock::new();
-static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn active_slot() -> &'static Mutex<Option<ActiveSession>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
@@ -76,12 +72,15 @@ enum StopMode {
 fn teardown_session_on_main(session: ActiveSession, mode: StopMode) {
     // SAFETY: called on the main dispatch queue while `engine` and `task` are live.
     unsafe {
-        session.engine.inputNode().removeTapOnBus(0);
-        session.engine.stop();
-        session.request.endAudio();
+        if !session.finishing {
+            session.engine.inputNode().removeTapOnBus(0);
+            session.engine.stop();
+            session.request.endAudio();
+        }
         match mode {
             StopMode::Cancel => session.task.cancel(),
-            StopMode::Finish => session.task.finish(),
+            StopMode::Finish if !session.finishing => session.task.finish(),
+            StopMode::Finish => {}
         }
     }
     #[cfg(target_os = "ios")]
@@ -104,7 +103,7 @@ fn stop_audio_capture_on_main(session: &mut ActiveSession) {
     }
 }
 
-fn finish_session_by_id_on_main(session_id: u64, mode: StopMode) -> bool {
+fn finish_session_by_id_on_main(session_id: SpeechSession, mode: StopMode) -> bool {
     let taken = {
         let mut guard = lock_active();
         if guard.as_ref().is_some_and(|s| s.id == session_id) {
@@ -135,9 +134,9 @@ fn create_recognizer(locale: Option<&str>) -> Option<Retained<SFSpeechRecognizer
     }
 }
 
-fn fail_session_start(error: SpeechError) {
-    publish_speech_event(SpeechEvent::Error(error));
-    publish_speech_event(SpeechEvent::Ended);
+fn fail_session_start(session_id: SpeechSession, error: SpeechError) {
+    session_id.publish(SpeechEvent::Error(error));
+    session_id.publish(SpeechEvent::Ended);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,7 +237,7 @@ fn start_audio_capture(
     }
 }
 
-fn handle_result_error(session_id: u64, code: isize, desc: String) {
+fn handle_result_error(session_id: SpeechSession, code: isize, desc: String) {
     DispatchQueue::main().exec_async(move || {
         let was_finishing = lock_active()
             .as_ref()
@@ -251,15 +250,15 @@ fn handle_result_error(session_id: u64, code: isize, desc: String) {
                 } else {
                     SpeechError::Failed(desc)
                 };
-                publish_speech_event(SpeechEvent::Error(mapped));
+                session_id.publish(SpeechEvent::Error(mapped));
             }
-            publish_speech_event(SpeechEvent::Ended);
+            session_id.publish(SpeechEvent::Ended);
         }
     });
 }
 
 fn make_result_handler(
-    session_id: u64,
+    session_id: SpeechSession,
     partial_mode: SpeechPartialMode,
 ) -> RcBlock<dyn Fn(*mut SFSpeechRecognitionResult, *mut NSError)> {
     RcBlock::new(
@@ -278,9 +277,9 @@ fn make_result_handler(
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     if is_final {
-                        publish_speech_event(SpeechEvent::FinalTranscript(trimmed.to_owned()));
+                        session_id.publish(SpeechEvent::FinalTranscript(trimmed.to_owned()));
                     } else if partial_mode.reports_partial() {
-                        publish_speech_event(SpeechEvent::PartialTranscript(trimmed.to_owned()));
+                        session_id.publish(SpeechEvent::PartialTranscript(trimmed.to_owned()));
                     }
                 }
             }
@@ -294,7 +293,7 @@ fn make_result_handler(
             } else if is_final {
                 DispatchQueue::main().exec_async(move || {
                     if finish_session_by_id_on_main(session_id, StopMode::Finish) {
-                        publish_speech_event(SpeechEvent::Ended);
+                        session_id.publish(SpeechEvent::Ended);
                     }
                 });
             }
@@ -302,28 +301,39 @@ fn make_result_handler(
     )
 }
 
-fn begin_authorized_session_on_main(request: SpeechRequest) {
-    if let Some(prev) = lock_active().take() {
-        teardown_session_on_main(prev, StopMode::Cancel);
-        publish_speech_event(SpeechEvent::Ended);
+fn cancel_obsolete_capture_on_main() {
+    let obsolete = {
+        let mut active = lock_active();
+        active.take_if(|session| !session.id.is_current())
+    };
+    if let Some(session) = obsolete {
+        teardown_session_on_main(session, StopMode::Cancel);
     }
+}
 
+fn begin_authorized_session_on_main(session_id: SpeechSession, request: SpeechRequest) {
+    if !session_id.is_current() {
+        return;
+    }
+    cancel_obsolete_capture_on_main();
     let (recognizer, on_device_support) = match prepare_recognizer(&request) {
         Ok(pair) => pair,
         Err(error) => {
-            fail_session_start(error);
+            fail_session_start(session_id, error);
             return;
         }
     };
+    if !session_id.is_current() {
+        return;
+    }
     let (sf_request, engine, tap_block) = match start_audio_capture(&request, on_device_support) {
         Ok(capture) => capture,
         Err(error) => {
-            fail_session_start(error);
+            fail_session_start(session_id, error);
             return;
         }
     };
 
-    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     let result_block = make_result_handler(session_id, request.partial_results);
     // SAFETY: `sf_request` and `result_block` are retained in `ActiveSession`.
     let task =
@@ -339,7 +349,7 @@ fn begin_authorized_session_on_main(request: SpeechRequest) {
         _result_block: result_block,
         finishing: false,
     });
-    publish_speech_event(SpeechEvent::Started);
+    session_id.publish(SpeechEvent::Started);
 }
 
 struct AppleSpeech;
@@ -377,18 +387,19 @@ impl SpeechBackend for AppleSpeech {
                 return Err(SpeechError::PermissionDenied);
             }
             SFSpeechRecognizerAuthorizationStatus::NotDetermined => {
+                let session_id = SpeechSession::begin();
                 let owned = request.clone();
                 let handler =
                     RcBlock::new(move |new_status: SFSpeechRecognizerAuthorizationStatus| {
+                        if !session_id.is_current() {
+                            return;
+                        }
                         let req = owned.clone();
                         DispatchQueue::main().exec_async(move || {
                             if new_status == SFSpeechRecognizerAuthorizationStatus::Authorized {
-                                begin_authorized_session_on_main(req);
+                                begin_authorized_session_on_main(session_id, req);
                             } else {
-                                publish_speech_event(SpeechEvent::Error(
-                                    SpeechError::PermissionDenied,
-                                ));
-                                publish_speech_event(SpeechEvent::Ended);
+                                fail_session_start(session_id, SpeechError::PermissionDenied);
                             }
                         });
                     });
@@ -401,25 +412,30 @@ impl SpeechBackend for AppleSpeech {
         }
 
         let owned = request.clone();
-        DispatchQueue::main().exec_async(move || begin_authorized_session_on_main(owned));
+        let session_id = SpeechSession::begin();
+        DispatchQueue::main()
+            .exec_async(move || begin_authorized_session_on_main(session_id, owned));
         Ok(())
     }
 
     fn stop(&self) -> Result<(), SpeechError> {
-        DispatchQueue::main().exec_async(|| {
-            if let Some(session) = lock_active().as_mut() {
+        let Some(id) = SpeechSession::current() else {
+            return Ok(());
+        };
+        DispatchQueue::main().exec_async(move || {
+            let mut active = lock_active();
+            if let Some(session) = active.as_mut().filter(|s| s.id == id) {
                 stop_audio_capture_on_main(session);
+            } else {
+                // Stop during authorization must not turn into a later start.
+                drop(active);
+                id.publish(SpeechEvent::Ended);
             }
         });
         Ok(())
     }
 
     fn cancel(&self) {
-        DispatchQueue::main().exec_async(|| {
-            if let Some(session) = lock_active().take() {
-                teardown_session_on_main(session, StopMode::Cancel);
-                publish_speech_event(SpeechEvent::Ended);
-            }
-        });
+        DispatchQueue::main().exec_async(cancel_obsolete_capture_on_main);
     }
 }
