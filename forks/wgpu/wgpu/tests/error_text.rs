@@ -30,7 +30,7 @@ fn assert_prints(error: &wgpu::Error, release: &str, debug: &str) {
 #[test]
 fn a_shader_that_does_not_validate_tells_where_and_why() {
     let error = refused(|device| {
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let _ = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glow"),
             source: wgpu::ShaderSource::Wgsl("@vertex fn place() {}".into()),
         });
@@ -47,7 +47,7 @@ fn a_shader_that_does_not_validate_tells_where_and_why() {
 #[test]
 fn a_call_that_wgpu_refuses_tells_the_value_and_the_limit() {
     let error = refused(|device| {
-        device.create_texture(&wgpu::TextureDescriptor {
+        let _ = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
                 width: 1 << 20,

@@ -1057,6 +1057,13 @@ impl Device {
         assert!(self.queue.set(Arc::downgrade(queue)).is_ok());
     }
 
+    /// The last successful submission on this device, or the initial fence
+    /// value before the first submission.
+    #[inline]
+    pub fn last_submission_index(&self) -> crate::SubmissionIndex {
+        self.last_successful_submission_index.load(Ordering::Acquire)
+    }
+
     /// Check device for freeable resources and completed buffer mappings.
     pub fn poll(
         &self,
@@ -1122,9 +1129,7 @@ impl Device {
                 submission_index: Some(submission_index),
                 ..
             } => {
-                let last_successful_submission_index = self
-                    .last_successful_submission_index
-                    .load(Ordering::Acquire);
+                let last_successful_submission_index = self.last_submission_index();
 
                 if submission_index > last_successful_submission_index {
                     let result = Err(WaitIdleError::WrongSubmissionIndex(
@@ -1140,10 +1145,7 @@ impl Device {
             wgt::PollType::Wait {
                 submission_index: None,
                 ..
-            } => Some(
-                self.last_successful_submission_index
-                    .load(Ordering::Acquire),
-            ),
+            } => Some(self.last_submission_index()),
             wgt::PollType::Poll => None,
         };
 

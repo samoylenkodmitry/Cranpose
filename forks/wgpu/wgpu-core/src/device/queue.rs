@@ -301,10 +301,7 @@ impl Drop for Queue {
             }
         }
 
-        let last_successful_submission_index = self
-            .device
-            .last_successful_submission_index
-            .load(Ordering::Acquire);
+        let last_successful_submission_index = self.device.last_submission_index();
 
         let snatch_guard = self.device.snatchable_lock.read();
         let (submission_closures, mapping_closures, blas_compact_ready_closures, queue_empty) =

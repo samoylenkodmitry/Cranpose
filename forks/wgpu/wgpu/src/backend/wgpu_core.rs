@@ -300,6 +300,11 @@ impl CoreDevice {
         self.wgpu_device.is_valid()
     }
 
+    pub(crate) fn last_submission(&self) -> Option<crate::SubmissionIndex> {
+        let index = self.wgpu_device.last_submission_index();
+        (index != 0).then_some(crate::SubmissionIndex { index })
+    }
+
     /// Reads the links of the GL programs no submission read yet.
     pub fn read_program_links(&self) -> crate::ProgramLinks {
         let links = self.wgpu_device.read_program_links();

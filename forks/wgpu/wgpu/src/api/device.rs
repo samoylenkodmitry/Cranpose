@@ -287,6 +287,17 @@ impl Device {
         0
     }
 
+    /// Returns the latest successful submission for [`Self::poll`] without
+    /// submitting pending writes. Another thread may submit more work at any time.
+    /// Returns `None` before the first submission and on backends outside `wgpu-core`.
+    pub fn last_submission(&self) -> Option<crate::SubmissionIndex> {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.last_submission();
+        }
+        None
+    }
+
     /// Whether this device has not been lost or destroyed.
     ///
     /// Reads `wgpu-core`'s validity flag without locking or polling, so callers

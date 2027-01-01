@@ -104,6 +104,28 @@ fn contents(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
 }
 
 #[test]
+fn reading_the_last_submission_does_not_submit_pending_writes() {
+    let (device, queue, _) = noop_device();
+    let target = patterned(&device);
+    queue.write_buffer(&target, 0, &[42; SIZE as usize]);
+    assert!(device.last_submission().is_none());
+    queue
+        .submit([clearing(&device, &target)])
+        .expect("the clear runs");
+    let drawn = device.last_submission().expect("the image has a submission");
+    let slice = target.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |mapped| mapped.expect("the buffer maps"));
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(drawn),
+            timeout: None,
+        })
+        .expect("the clear finishes");
+    assert_eq!(&*slice.get_mapped_range().unwrap(), &[0; SIZE as usize]);
+    target.unmap();
+}
+
+#[test]
 fn canceled_read_reports_an_error_and_allows_the_next_read() {
     let (device, _queue, lost) = noop_device();
     let target = patterned(&device);

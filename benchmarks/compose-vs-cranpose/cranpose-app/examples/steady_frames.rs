@@ -49,13 +49,12 @@ struct PresentOptions {
 
 struct PresentSurface {
     images: Vec<(wgpu::Texture, wgpu::TextureView)>,
-    // The work submitted after each image was last drawn. A swapchain hands
+    // The last submission for each image. A swapchain hands
     // an image out again once the GPU is done with it, which bounds how far
     // the CPU runs ahead; drawing into textures does not, so the surface
     // waits for that work before it draws into the image again.
     drawn: Vec<Option<wgpu::SubmissionIndex>>,
     device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
     presented: usize,
     force_full_repaint: bool,
     print_stats: bool,
@@ -113,14 +112,13 @@ impl PresentSurface {
         renderer.init_gpu(GpuTarget::on_adapter(
             &adapter,
             Arc::clone(&device),
-            Arc::clone(&queue),
+            queue,
             format,
         ));
         Self {
             images,
             drawn: vec![None; count],
             device,
-            queue,
             presented: 0,
             force_full_repaint: options.force_full_repaint,
             print_stats: options.print_stats,
@@ -160,7 +158,7 @@ impl PresentSurface {
             }
             drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
         }
-        self.drawn[index] = self.queue.submit(std::iter::empty());
+        self.drawn[index] = self.device.last_submission();
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
         if self.print_stats
             && let Some(s) = shell.renderer().last_frame_stats()
