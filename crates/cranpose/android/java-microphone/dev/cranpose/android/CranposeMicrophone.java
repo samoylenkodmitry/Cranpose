@@ -1,9 +1,7 @@
 package dev.cranpose.android;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
 
@@ -30,20 +28,7 @@ public final class CranposeMicrophone {
      * prompt any more and only the application's settings can allow it.
      */
     public static int cranposeMicrophonePermission(Activity activity) {
-        if (activity.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED) {
-            return 1;
-        }
-        // After one refusal Android wants the reason shown before it asks
-        // again; once a refused permission no longer wants it, its prompt
-        // does not show. A prompt that is open or was closed unanswered
-        // leaves the permission not asked.
-        if (activity.shouldShowRequestPermissionRationale(PERMISSION)) {
-            return 2;
-        }
-        boolean refused = activity.getSharedPreferences(
-                        CranposeActivity.REFUSED_PERMISSIONS, Context.MODE_PRIVATE)
-                .getBoolean(PERMISSION, false);
-        return refused ? 3 : 0;
+        return CranposePermissionHistory.state(activity, PERMISSION);
     }
 
     /** Shows the system prompt. Called only on the application's explicit request. */

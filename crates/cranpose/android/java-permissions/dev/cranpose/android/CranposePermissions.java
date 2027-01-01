@@ -1,7 +1,6 @@
 package dev.cranpose.android;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.pm.PackageManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,31 +39,26 @@ public final class CranposePermissions {
         PackageManager packages = activity.getPackageManager();
         boolean defined = false;
         boolean askAgain = false;
-        boolean refusedBefore = false;
+        boolean unasked = false;
         for (String permission : alternatives.split("\n")) {
-            if (activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-                return 1;
-            }
             if (!isDefined(packages, permission)) {
                 continue;
             }
             defined = true;
-            // After one refusal Android wants the reason shown before it asks
-            // again; once a refused permission no longer wants it, its prompt
-            // does not show. A prompt that is open or was closed unanswered
-            // leaves the permission not asked.
-            askAgain |= activity.shouldShowRequestPermissionRationale(permission);
-            refusedBefore |= activity.getSharedPreferences(
-                            CranposeActivity.REFUSED_PERMISSIONS, Context.MODE_PRIVATE)
-                    .getBoolean(permission, false);
+            int state = CranposePermissionHistory.state(activity, permission);
+            if (state == CranposePermissionHistory.GRANTED) {
+                return state;
+            }
+            askAgain |= state == CranposePermissionHistory.DENIED;
+            unasked |= state == CranposePermissionHistory.NOT_ASKED;
         }
         if (!defined) {
-            return 1;
+            return CranposePermissionHistory.GRANTED;
         }
         if (askAgain) {
-            return 2;
+            return CranposePermissionHistory.DENIED;
         }
-        return refusedBefore ? 3 : 0;
+        return unasked ? CranposePermissionHistory.NOT_ASKED : CranposePermissionHistory.BLOCKED;
     }
 
     /**
