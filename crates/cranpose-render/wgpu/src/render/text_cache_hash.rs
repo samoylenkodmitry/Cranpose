@@ -5,7 +5,7 @@ use cranpose_ui_graphics::Rect;
 use super::hash_f32_for_cache;
 use crate::scene::TextDraw;
 
-pub(super) fn hash_text_raster_geometry_for_cache<H: Hasher>(
+pub(crate) fn hash_text_raster_geometry_for_cache<H: Hasher>(
     rect: Rect,
     static_text_motion: bool,
     state: &mut H,
@@ -20,7 +20,7 @@ pub(super) fn hash_text_raster_geometry_for_cache<H: Hasher>(
 }
 
 // A paragraph can reuse lines with the same paint across different layouts.
-pub(super) fn hash_text_draw_for_cache<H: Hasher>(
+pub(crate) fn hash_text_draw_for_cache<H: Hasher>(
     text_draw: &TextDraw,
     raster_rect: Rect,
     text_scale: f32,
@@ -37,7 +37,7 @@ pub(super) fn hash_text_draw_for_cache<H: Hasher>(
     paint
 }
 
-pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
+fn hash_text_gradient_phase_for_cache<H: Hasher>(
     text_draw: &TextDraw,
     raster_rect: Rect,
     state: &mut H,

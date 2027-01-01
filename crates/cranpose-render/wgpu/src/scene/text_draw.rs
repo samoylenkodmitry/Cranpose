@@ -421,16 +421,22 @@ impl TextDraw {
 
     #[inline]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
-        // Every packed color fits in 32 bits. A tagged paint can also
-        // carry an exact float color or a layer filter.
-        if let Some(extra) = &self.extra
-            && (extra.exact_color.is_some() || extra.layer_paint.paints())
-        {
-            state.write_u64(1 << 32);
-            self.color().render_hash().hash(state);
-            extra.layer_paint.hash(state);
+        // The two bits above RGBA mark the extra fields that follow it.
+        let packed = u64::from(self.color_rgba8_bits());
+        let Some(extra) = &self.extra else {
+            state.write_u64(packed);
+            return;
+        };
+        let painted = extra.layer_paint.paints();
+        let tag = u64::from(painted) << 32;
+        if let Some(exact) = extra.exact_color {
+            state.write_u64(tag | (1 << 33));
+            exact.render_hash().hash(state);
         } else {
-            state.write_u64(u64::from(u32::from_le_bytes(self.color_rgba8)));
+            state.write_u64(tag | packed);
+        }
+        if painted {
+            extra.layer_paint.hash(state);
         }
     }
 

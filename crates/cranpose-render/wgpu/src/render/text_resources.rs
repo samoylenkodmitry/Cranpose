@@ -934,17 +934,14 @@ impl TextResources {
             static_text_motion,
             &mut state,
         );
-        let mut cache_key = TextImageCacheKey(state.finish());
         // A part of the text rasterizes its glyphs from the text's corner.
-        let mut state = default_hash::new();
-        cache_key.0.hash(&mut state);
         (source_origin.x - source_raster_rect.x)
             .to_bits()
             .hash(&mut state);
         (source_origin.y - source_raster_rect.y)
             .to_bits()
             .hash(&mut state);
-        cache_key = TextImageCacheKey(state.finish());
+        let cache_key = TextImageCacheKey(state.finish());
         let image = if let Some(image) = self.image_cache.get(cache_key) {
             upload
                 .stats

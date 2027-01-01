@@ -11,8 +11,9 @@ use crate::{
     geometry::{snap_delta_for_anchor, snapped_anchor_device_origin},
     opaque_prefix::capture_solid_rect,
     render::{
-        LINE_KINDS, hash_f32_for_cache, hash_text_gradient_phase_for_cache, resolve_image_geometry,
-        shadow_draw_bounds, text_raster_geometry_for_draw,
+        LINE_KINDS, hash_f32_for_cache, hash_text_draw_for_cache,
+        hash_text_raster_geometry_for_cache, resolve_image_geometry, shadow_draw_bounds,
+        text_raster_geometry_for_draw,
     },
     rrect_shadow::{device_clip, device_shadow, rrect_shadow_bounds},
     scene::{
@@ -293,31 +294,21 @@ fn hash_text<H: Hasher>(text: &TextDraw, window: CaptureWindow, scale: f32, stat
         return;
     };
     1u8.hash(state);
-    static_text_motion.hash(state);
-    hash_f32_for_cache(raster_rect.width, state);
-    hash_f32_for_cache(raster_rect.height, state);
+    hash_text_raster_geometry_for_cache(raster_rect, static_text_motion, state);
     if static_text_motion {
         hash_f32_for_cache(raster_rect.x - window.x, state);
         hash_f32_for_cache(raster_rect.y - window.y, state);
     } else {
         hash_device_offset(logical_rect.x, origin.x, scale, state);
         hash_device_offset(logical_rect.y, origin.y, scale, state);
-        hash_f32_for_cache(raster_rect.x.fract(), state);
-        hash_f32_for_cache(raster_rect.y.fract(), state);
     }
-    hash_f32_for_cache(text_scale, state);
     let visible = match clip {
         Some(clip) => logical_rect.intersect(clip),
         None => Some(logical_rect),
     }
     .is_some_and(|rect| window.touches_logical(rect, 0.0, scale));
     visible.hash(state);
-    hash_text_gradient_phase_for_cache(text, raster_rect, state);
-    text.text_render_hash().hash(state);
-    text.hash_glyph_paint(state);
-    text.style_hash.hash(state);
-    text.layout.id().hash(state);
-    hash_f32_for_cache(text.font_size, state);
+    hash_text_draw_for_cache(text, raster_rect, text_scale, state);
     if static_text_motion && text.string().text().contains('\n') {
         hash_optional_rect(window.clipped_logical(clip, scale), origin, scale, state);
     } else {

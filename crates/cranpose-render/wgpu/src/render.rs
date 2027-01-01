@@ -1408,8 +1408,7 @@ pub(crate) use shape_pipeline::{
     LINE_KINDS, PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
     ShapeVariants, ViewportSnap, create_shape_pipeline,
 };
-pub(crate) use text_cache_hash::hash_text_gradient_phase_for_cache;
-use text_cache_hash::{hash_text_draw_for_cache, hash_text_raster_geometry_for_cache};
+pub(crate) use text_cache_hash::{hash_text_draw_for_cache, hash_text_raster_geometry_for_cache};
 use text_glyph_cache::{
     CachedGpuTextGlyphRun, GlyphRunBounds, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
     RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, log_text_atlas_fallback,
