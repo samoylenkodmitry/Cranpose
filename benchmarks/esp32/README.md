@@ -105,6 +105,14 @@ revision's mean, smallest and largest difference from the base.
 Builds go in a worktree for each board beside the checkout, as two
 worktrees of one commit build different code, and stay there by commit.
 
+The nightly compares main with the last release this way on both boards, with
+3 placements (`just perf-esp32-release`, `scripts/esp32/release_ab.py`). The
+two have hot-code lists and order files of their own. So main loses a screen
+when each of its readings lies above every reading of the release and the means
+lie further apart than the readings of either side. The night then writes the
+screens and both sides' times into the open issue with the label
+`perf-regression`, as it does for the Mate.
+
 The hot-code lists name functions. A change that renames, inlines or
 removes a listed function leaves its code in flash until the lists are
 made again, and the frame reads slower at fewer instructions. Compare such
