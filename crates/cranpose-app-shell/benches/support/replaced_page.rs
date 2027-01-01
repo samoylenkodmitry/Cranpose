@@ -11,7 +11,7 @@ use super::{ChurnPage, StepHandle};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
-    Parents,
+    Parents(usize),
     Children,
     Styles,
 }
@@ -24,8 +24,8 @@ pub(super) fn ReplacedPageRoot(handle: Rc<StepHandle>, contents: Page) {
         with_key(&page.get(), || match contents {
             // Four children need a list. Each page takes the parents of
             // an earlier page from the recycle pool.
-            Page::Parents => {
-                for _ in 0..256 {
+            Page::Parents(count) => {
+                for _ in 0..count {
                     Box(Modifier::empty(), BoxSpec::default(), || ChurnPage(4));
                 }
             }

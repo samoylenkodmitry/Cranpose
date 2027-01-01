@@ -116,9 +116,7 @@ enum BenchCase {
     FrontPart,
     FrontEightParts,
     ReversedChildren,
-    RecycledParents,
-    FreshNodes,
-    TypeSamples,
+    ReplacedPage(Page),
     MovingRows,
     EqualClosures,
     ChangedClosures,
@@ -127,7 +125,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 25] = [
+    const NAMED: [(Self, &'static str); 26] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -145,9 +143,13 @@ impl BenchCase {
         (Self::FrontPart, "front_part"),
         (Self::FrontEightParts, "front_eight_parts"),
         (Self::ReversedChildren, "reversed_children"),
-        (Self::RecycledParents, "recycled_parents"),
-        (Self::FreshNodes, "fresh_nodes"),
-        (Self::TypeSamples, "type_samples"),
+        (Self::ReplacedPage(Page::Parents(256)), "recycled_parents"),
+        (
+            Self::ReplacedPage(Page::Parents(2048)),
+            "recycled_parents_2k",
+        ),
+        (Self::ReplacedPage(Page::Children), "fresh_nodes"),
+        (Self::ReplacedPage(Page::Styles), "type_samples"),
         (Self::MovingRows, "moving_rows"),
         (Self::EqualClosures, "equal_closures"),
         (Self::ChangedClosures, "changed_closures"),
@@ -780,9 +782,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontPart
         | BenchCase::FrontEightParts
         | BenchCase::ReversedChildren
-        | BenchCase::RecycledParents
-        | BenchCase::FreshNodes
-        | BenchCase::TypeSamples
+        | BenchCase::ReplacedPage(_)
         | BenchCase::MovingRows
         | BenchCase::MovableChildren
         | BenchCase::EqualClosures
@@ -834,9 +834,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::FrontPart => FrontPartsRoot(Rc::clone(step), 1),
         BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(step), 8),
         BenchCase::ReversedChildren => ReversedChildrenRoot(Rc::clone(step)),
-        BenchCase::RecycledParents => ReplacedPageRoot(Rc::clone(step), Page::Parents),
-        BenchCase::FreshNodes => ReplacedPageRoot(Rc::clone(step), Page::Children),
-        BenchCase::TypeSamples => ReplacedPageRoot(Rc::clone(step), Page::Styles),
+        BenchCase::ReplacedPage(contents) => ReplacedPageRoot(Rc::clone(step), contents),
         BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
