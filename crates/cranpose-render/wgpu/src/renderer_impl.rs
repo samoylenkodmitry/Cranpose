@@ -448,6 +448,15 @@ impl Renderer for WgpuRenderer {
         }
     }
 
+    fn warmup_draws(&self) -> bool {
+        match &self.backend {
+            PresentBackend::Sync(sync) => sync.renderer.warmup_draws(),
+            #[cfg(not(target_arch = "wasm32"))]
+            PresentBackend::Threaded(handle) => handle.status().warmup_draws(),
+            PresentBackend::None => false,
+        }
+    }
+
     fn frame_warmup_due_in(&self) -> Option<std::time::Duration> {
         match &self.backend {
             PresentBackend::Sync(sync) => sync.renderer.warmup_due_in(),
@@ -459,14 +468,19 @@ impl Renderer for WgpuRenderer {
 
     fn awaits_pipelines(&self) -> bool {
         match &self.backend {
-            PresentBackend::Sync(sync) => sync.renderer.pipelines.awaits_pipelines(),
+            PresentBackend::Sync(sync) => {
+                sync.renderer.pipelines.awaits_pipelines()
+                    || sync.renderer.layer_cache.paintings.at_work()
+            }
             #[cfg(not(target_arch = "wasm32"))]
             PresentBackend::Threaded(handle) => {
                 let status = handle.status();
-                status
-                    .drew_placeholder
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    && status.landing_is(crate::pipeline_compiler::Landing::unsettled)
+                let loaded = |flag: &std::sync::atomic::AtomicBool| {
+                    flag.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                loaded(&status.paints)
+                    || loaded(&status.drew_placeholder)
+                        && status.landing_is(crate::pipeline_compiler::Landing::unsettled)
             }
             PresentBackend::None => false,
         }

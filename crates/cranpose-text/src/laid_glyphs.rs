@@ -1,5 +1,10 @@
 use std::{ops::Range, sync::Arc};
 
+#[cfg(all(
+    feature = "whole-advances",
+    not(any(target_arch = "wasm32", target_os = "espidf"))
+))]
+use crate::shaped_glyphs::BreakBefore;
 use crate::{
     glyph_id::GlyphId,
     index_range::widen,
@@ -8,7 +13,7 @@ use crate::{
 
 // Inline capacity for short runs (short labels or numbers) so they stay
 // inside `Arc<LayoutBody>` with no second `Arc<[PackedGlyph]>` allocation.
-const INLINE_GLYPHS: usize = 6;
+pub(crate) const INLINE_GLYPHS: usize = 6;
 
 // A layout's glyphs when at least one glyph draws off its pen.
 #[derive(Clone, Debug)]
@@ -36,7 +41,7 @@ pub(crate) enum Glyphs {
 }
 
 impl Glyphs {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Inline { len, .. } => usize::from(*len),
             Self::Packed { len, .. } => widen(*len),
@@ -44,7 +49,8 @@ impl Glyphs {
         }
     }
 
-    fn all(&self) -> RunGlyphs<'_> {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn all(&self) -> RunGlyphs<'_> {
         match self {
             Self::Inline {
                 glyphs,
@@ -106,8 +112,36 @@ fn takes_room(room: usize, count: usize) -> bool {
 pub(crate) struct CompactGlyph(u32);
 
 impl CompactGlyph {
-    const ZERO: Self = Self(0);
+    pub(crate) const ZERO: Self = Self(0);
     const ADVANCE_BITS: u32 = 0x7FFF << 16;
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) const fn advance_overflow_bits(advance: i32) -> u32 {
+        advance.cast_unsigned().wrapping_add(1 << 14)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn pack_plain_bits(id: u16, advance: i32, unsafe_flag: u32) -> Self {
+        Self(u32::from(id) | unsafe_flag | ((advance.cast_unsigned() << 16) & Self::ADVANCE_BITS))
+    }
+
+    #[cfg(all(
+        feature = "whole-advances",
+        not(any(target_arch = "wasm32", target_os = "espidf"))
+    ))]
+    #[inline]
+    pub(crate) fn try_pack_plain(id: u16, advance: i32, before: BreakBefore) -> Option<Self> {
+        if Self::advance_overflow_bits(advance) >> 15 != 0 {
+            return None;
+        }
+        let flag = match before {
+            BreakBefore::Safe => 0,
+            BreakBefore::Unsafe => 1 << 31,
+        };
+        Some(Self::pack_plain_bits(id, advance, flag))
+    }
 
     #[inline]
     pub(crate) fn id(self) -> GlyphId {
@@ -250,6 +284,21 @@ impl<'a> RunGlyphs<'a> {
         (0..self.len()).filter_map(move |index| self.get(index))
     }
 
+    pub(crate) fn matches_visual(self, other: Self, cluster_shift: i64) -> bool {
+        if cluster_shift == 0 {
+            return self == other;
+        }
+        let (Self::Packed(a), Self::Packed(b)) = (self, other) else {
+            return false;
+        };
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(x, y)| {
+                ((x.compact.0 ^ y.compact.0) & 0x7FFF_FFFF) == 0
+                    && i64::from(x.cluster) - i64::from(y.cluster) == cluster_shift
+            })
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn slice(self, range: Range<usize>) -> Self {
         match self {
             Self::Inline { glyphs, clusters } => Self::Inline {
@@ -260,9 +309,153 @@ impl<'a> RunGlyphs<'a> {
             Self::Full(glyphs) => Self::Full(&glyphs[range]),
         }
     }
+
+    // Pull iterator over compact glyph runs left to right without offsets or
+    // extra spacing; `None` for `Full` storage so callers fall back to `positions()`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn plain_glyphs(self, pen: f32, scale: f32) -> Option<PlainRunGlyphs<'a>> {
+        let storage = match self {
+            Self::Inline { glyphs, clusters } => {
+                let len = glyphs.len().min(clusters.len());
+                PlainStorage::Inline {
+                    glyphs: &glyphs[..len],
+                    clusters: &clusters[..len],
+                    index: 0,
+                }
+            }
+            Self::Packed(glyphs) => PlainStorage::Packed(glyphs.iter()),
+            Self::Full(_) => return None,
+        };
+        Some(PlainRunGlyphs {
+            storage,
+            pen: PlainPen::new(pen, scale),
+        })
+    }
+}
+
+enum PlainStorage<'a> {
+    Inline {
+        glyphs: &'a [CompactGlyph],
+        clusters: &'a [u8],
+        index: usize,
+    },
+    Packed(std::slice::Iter<'a, PackedGlyph>),
+}
+
+/// Pulls `(GlyphId, x)` pairs left to right across a plain glyph run with no
+/// per-glyph positioning offsets or extra spacing.
+pub struct PlainRunGlyphs<'a> {
+    storage: PlainStorage<'a>,
+    pen: PlainPen,
+}
+
+impl PlainRunGlyphs<'_> {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn next_with_cluster(&mut self) -> Option<(GlyphId, f32, u32)> {
+        let (id, advance, cluster) = match &mut self.storage {
+            PlainStorage::Inline {
+                glyphs,
+                clusters,
+                index,
+            } => {
+                let at = *index;
+                if at >= glyphs.len() {
+                    return None;
+                }
+                *index = at + 1;
+                let glyph = glyphs[at];
+                (glyph.id(), glyph.advance_units(), u32::from(clusters[at]))
+            }
+            PlainStorage::Packed(iter) => {
+                let glyph = *iter.next()?;
+                (glyph.id(), glyph.advance_units(), glyph.cluster())
+            }
+        };
+        Some((id, self.pen.step(advance, cluster), cluster))
+    }
+}
+
+impl Iterator for PlainRunGlyphs<'_> {
+    type Item = (GlyphId, f32);
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn next(&mut self) -> Option<Self::Item> {
+        let (id, x, _) = self.next_with_cluster()?;
+        Some((id, x))
+    }
+}
+
+// The pen along a run without offsets or spacing.
+struct PlainPen {
+    // Where the current cluster starts.
+    x: f32,
+    // Pixels per design unit.
+    scale: f32,
+    // Width accumulated in the current cluster (0.0 before the first glyph).
+    width: f32,
+    // Next glyph x inside a multi-glyph cluster (valid when bit 0 of `prev` is 1).
+    next: f32,
+    // `(cluster << 1) | multi_glyph_flag`; `u64::MAX` before the first glyph
+    // (`u64::MAX >> 1` exceeds every `u32` cluster).
+    prev: u64,
+}
+
+impl PlainPen {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn new(pen: f32, scale: f32) -> Self {
+        Self {
+            x: pen,
+            scale,
+            width: 0.0,
+            next: pen,
+            prev: u64::MAX,
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn step(&mut self, advance_units: i32, cluster: u32) -> f32 {
+        let step = (advance_units as f32) * self.scale;
+        let key = u64::from(cluster);
+        if (self.prev >> 1) != key {
+            self.x += self.width;
+            self.width = step;
+            self.prev = key << 1;
+            self.x
+        } else {
+            let at = if (self.prev & 1) == 0 {
+                self.prev |= 1;
+                self.x + self.width
+            } else {
+                self.next
+            };
+            self.next = at + step;
+            self.width += step;
+            at
+        }
+    }
 }
 
 impl LaidGlyphs {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_inline(
+        glyphs: [CompactGlyph; INLINE_GLYPHS],
+        clusters: [u8; INLINE_GLYPHS],
+        len: u8,
+    ) -> Self {
+        Self::Plain(Glyphs::Inline {
+            glyphs,
+            clusters,
+            len,
+        })
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self, Self::Plain(Glyphs::Packed { .. }))
+    }
+
     fn try_inline(shaped: &ShapedGlyphs) -> Option<Glyphs> {
         let len = u8::try_from(shaped.len()).ok()?;
         if shaped.len() > INLINE_GLYPHS {
@@ -372,14 +565,17 @@ impl LaidGlyphs {
     }
 
     // The glyphs of `range`.
+    #[inline]
     pub(crate) fn run(&self, range: Range<usize>) -> RunGlyphs<'_> {
         self.all().slice(range)
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn all(&self) -> RunGlyphs<'_> {
         self.glyphs().all()
     }
 
+    #[inline]
     fn offsets_slice(&self) -> Option<&[GlyphOffset]> {
         match self {
             Self::WithOffsets(offset_glyphs) => Some(&offset_glyphs.offsets),

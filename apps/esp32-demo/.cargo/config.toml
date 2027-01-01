@@ -12,6 +12,12 @@ build-std = ["std", "panic_abort"]
 # not have, and its gimli, addr2line and demangling took 70 KB of code. A
 # panic prints its message, and ESP-IDF prints the addresses to decode.
 build-std-features = []
+trim-paths = true
+
+# A panic names its source file. The full path of the checkout and of cargo's
+# registry took flash, and the image was larger in a longer folder.
+[profile.release]
+trim-paths = "object"
 
 [env]
 MCU = "esp32s3"

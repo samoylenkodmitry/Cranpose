@@ -8,9 +8,10 @@
 //! and no seam shows between slices.
 
 use crate::{
-    PathFillRule, Point, Rect,
-    float::{at_least, at_most},
+    PathFillRule, Point, Rect, SliceSide,
+    float::{at_least, at_most, finite_points},
     path_chains::{ChainSlicer, ChainSlicing},
+    slice_side::lay_sides,
 };
 
 /// One vertical slice of a filled path: the area between a top and a bottom
@@ -218,28 +219,29 @@ impl PathSlicer {
         }
     }
 
-    /// The fill of `contours`, each closed, under `fill_rule`, as slices
-    /// from left to right. `None` when a slice's side meets only part of
+    /// The fill of `contours`, each closed, under `fill_rule`, as the sides
+    /// of its slices from left to right. `None` when a slice's side meets only part of
     /// its neighbour's, as an upright edge inside the fill makes it, when a
     /// coordinate is not finite, or when the path has too many edges.
     pub(crate) fn slice<'a, I>(
         &mut self,
         contours: I,
         fill_rule: PathFillRule,
-    ) -> Option<&[Trapezoid]>
+        sides: &mut Vec<SliceSide>,
+    ) -> Option<()>
     where
         I: IntoIterator<Item = &'a [Point]>,
         I::IntoIter: Clone,
     {
         let filled = contours.into_iter().filter(|points| points.len() >= 3);
         if let (Some(points), None) = (filled.clone().next(), filled.clone().nth(1)) {
-            match self.slice_chains(points) {
-                ChainSlicing::Sliced => return Some(&self.slices),
+            match self.slice_chains(points, sides) {
+                ChainSlicing::Sliced => return Some(()),
                 ChainSlicing::Unsliceable => return None,
                 ChainSlicing::NotChains => {}
             }
         }
-        self.slice_by_sweep(filled, fill_rule)
+        self.slice_by_sweep(filled, fill_rule, sides)
     }
 
     // Slices any contours by a sweep over their edges from left to right. Out
@@ -250,7 +252,8 @@ impl PathSlicer {
         &mut self,
         contours: impl IntoIterator<Item = &'a [Point]>,
         fill_rule: PathFillRule,
-    ) -> Option<&[Trapezoid]> {
+        sides: &mut Vec<SliceSide>,
+    ) -> Option<()> {
         self.collect_edges(contours)?;
         self.slices.clear();
         self.active.clear();
@@ -288,25 +291,30 @@ impl PathSlicer {
                 event += 1;
             }
         }
-        Some(&self.slices)
+        lay_sides(sides, &self.slices);
+        Some(())
     }
 
     // Slices a single open stroke from its two sides, without closing them into
     // a contour. `None` when an upright line crosses the stroke more than
     // twice or it takes too many slices.
-    pub(crate) fn slice_sides(&mut self, a: &[Point], b: &[Point]) -> Option<&[Trapezoid]> {
-        let sliced = self.chains.slice_sides(a, b, &mut self.slices);
-        matches!(sliced, ChainSlicing::Sliced).then_some(&self.slices)
+    pub(crate) fn slice_sides(
+        &mut self,
+        a: &[Point],
+        b: &[Point],
+        sides: &mut Vec<SliceSide>,
+    ) -> Option<()> {
+        let sliced = self.chains.slice_sides(a, b, sides);
+        matches!(sliced, ChainSlicing::Sliced).then_some(())
     }
 
     /// Slices a contour that each upright line crosses at most twice, as a
     /// chart's area or a convex shape.
-    fn slice_chains(&mut self, points: &[Point]) -> ChainSlicing {
+    fn slice_chains(&mut self, points: &[Point], sides: &mut Vec<SliceSide>) -> ChainSlicing {
         match horizontal_extremes(points) {
-            Extremes::Found(leftmost, rightmost) => {
-                self.chains
-                    .slice_contour(points, leftmost, rightmost, &mut self.slices)
-            }
+            Extremes::Found(leftmost, rightmost) => self
+                .chains
+                .slice_contour(points, leftmost, rightmost, sides),
             Extremes::NotFinite => ChainSlicing::Unsliceable,
             Extremes::Upright => ChainSlicing::NotChains,
         }
@@ -422,17 +430,14 @@ enum Extremes {
     Upright,
 }
 
-/// The extremes of `points`, found in the pass that checks they are
-/// finite.
+/// The extremes of `points`.
 fn horizontal_extremes(points: &[Point]) -> Extremes {
     let Some(first) = points.first() else {
         return Extremes::Upright;
     };
     let (mut leftmost, mut rightmost) = (0, 0);
     let (mut left, mut right) = (first.x, first.x);
-    let mut finite = true;
     for (index, point) in points.iter().enumerate() {
-        finite &= point.x.is_finite() & point.y.is_finite();
         if point.x < left {
             (leftmost, left) = (index, point.x);
         }
@@ -440,7 +445,7 @@ fn horizontal_extremes(points: &[Point]) -> Extremes {
             (rightmost, right) = (index, point.x);
         }
     }
-    if !finite {
+    if !finite_points(points) {
         Extremes::NotFinite
     } else if leftmost == rightmost {
         Extremes::Upright

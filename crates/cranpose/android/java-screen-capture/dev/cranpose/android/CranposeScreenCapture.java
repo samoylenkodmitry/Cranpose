@@ -31,12 +31,14 @@ public final class CranposeScreenCapture {
     private static final int REQUEST_CODE = 0x5343;
     private static final int KIND_SCREENSHOT = 0;
     private static final int KIND_VIDEO = 1;
+    private static final int KIND_STREAM = 2;
 
     private static final int STATE_IDLE = 0;
     private static final int STATE_REQUESTING_PERMISSION = 1;
     private static final int STATE_CAPTURING_SCREENSHOT = 2;
     private static final int STATE_RECORDING = 3;
     private static final int STATE_FINALIZING = 4;
+    private static final int STATE_STREAMING = 5;
 
     private static final long SCREENSHOT_TIMEOUT_MS = 4000;
 
@@ -63,11 +65,15 @@ public final class CranposeScreenCapture {
     private static long recordingStartedNs;
     private static long recordingStartedMs;
     private static boolean screenshotDone;
+    private static byte[] streamRgbaBuf;
+    private static long lastStreamFrameNs;
 
     private static native void nativeOnState(int nextState);
     private static native void nativeOnScreenshotReady(String path);
     private static native void nativeOnRecordingReady(
             String path, long startedAtNs, long durationMs);
+    private static native void nativeOnStreamFrame(
+            int width, int height, byte[] rgba, long timestampNs);
     private static native void nativeOnFailed(int kind, String reason);
 
     private CranposeScreenCapture() {}
@@ -118,14 +124,24 @@ public final class CranposeScreenCapture {
 
     public static String cranposeStopScreenCapture(Context context) {
         Handler handler;
+        boolean wasStreaming;
         synchronized (LOCK) {
-            if (state != STATE_RECORDING) {
+            if (state == STATE_RECORDING) {
+                wasStreaming = false;
+                setStateLocked(STATE_FINALIZING);
+                handler = ensureWorkerLocked();
+            } else if (state == STATE_STREAMING) {
+                wasStreaming = true;
+                handler = ensureWorkerLocked();
+            } else {
                 return "not_recording";
             }
-            setStateLocked(STATE_FINALIZING);
-            handler = ensureWorkerLocked();
         }
-        handler.post(CranposeScreenCapture::finishRecordingOnWorker);
+        if (wasStreaming) {
+            handler.post(CranposeScreenCapture::teardownLockedSafe);
+        } else {
+            handler.post(CranposeScreenCapture::finishRecordingOnWorker);
+        }
         return null;
     }
 
@@ -221,6 +237,8 @@ public final class CranposeScreenCapture {
             int dpi = Math.max(160, ctx.getResources().getDisplayMetrics().densityDpi);
             if (kind == KIND_SCREENSHOT) {
                 startScreenshotOnWorker(ctx, mp, w, h, dpi, handler);
+            } else if (kind == KIND_STREAM) {
+                startStreamOnWorker(mp, w, h, dpi, fps, handler);
             } else {
                 startVideoOnWorker(ctx, mp, w, h, dpi, fps, bitrate, handler);
             }
@@ -321,6 +339,82 @@ public final class CranposeScreenCapture {
             padded.recycle();
         }
         return out.getAbsolutePath();
+    }
+
+    private static void startStreamOnWorker(
+            MediaProjection mp, int w, int h, int dpi, int fps, Handler handler) {
+        final long minIntervalNs = 1_000_000_000L / Math.max(1, Math.min(30, fps));
+        synchronized (LOCK) {
+            lastStreamFrameNs = 0L;
+            setStateLocked(STATE_STREAMING);
+        }
+        ImageReader reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+        synchronized (LOCK) {
+            imageReader = reader;
+        }
+        reader.setOnImageAvailableListener(r -> {
+            Image image = null;
+            try {
+                image = r.acquireLatestImage();
+                if (image == null) {
+                    return;
+                }
+                synchronized (LOCK) {
+                    if (state != STATE_STREAMING) {
+                        return;
+                    }
+                }
+                long nowNs = SystemClock.elapsedRealtimeNanos();
+                if (lastStreamFrameNs != 0L && nowNs - lastStreamFrameNs < minIntervalNs) {
+                    return;
+                }
+                lastStreamFrameNs = nowNs;
+                int width = image.getWidth();
+                int height = image.getHeight();
+                Image.Plane plane = image.getPlanes()[0];
+                ByteBuffer buf = plane.getBuffer();
+                int pixelStride = plane.getPixelStride();
+                int rowStride = plane.getRowStride();
+                int packedRow = width * 4;
+                int needed = packedRow * height;
+                if (streamRgbaBuf == null || streamRgbaBuf.length != needed) {
+                    streamRgbaBuf = new byte[needed];
+                }
+                if (pixelStride == 4 && rowStride == packedRow) {
+                    buf.rewind();
+                    buf.get(streamRgbaBuf, 0, needed);
+                } else {
+                    for (int y = 0; y < height; y++) {
+                        buf.position(y * rowStride);
+                        if (pixelStride == 4) {
+                            buf.get(streamRgbaBuf, y * packedRow, packedRow);
+                        } else {
+                            for (int x = 0; x < width; x++) {
+                                int off = y * rowStride + x * pixelStride;
+                                int dst = y * packedRow + x * 4;
+                                streamRgbaBuf[dst] = buf.get(off);
+                                streamRgbaBuf[dst + 1] = buf.get(off + 1);
+                                streamRgbaBuf[dst + 2] = buf.get(off + 2);
+                                streamRgbaBuf[dst + 3] = (byte) 0xFF;
+                            }
+                        }
+                    }
+                }
+                nativeOnStreamFrame(width, height, streamRgbaBuf, nowNs);
+            } catch (Exception ignored) {
+            } finally {
+                if (image != null) {
+                    image.close();
+                }
+            }
+        }, handler);
+        VirtualDisplay vd = mp.createVirtualDisplay(
+                "CranposeStream", w, h, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(), null, handler);
+        synchronized (LOCK) {
+            virtualDisplay = vd;
+        }
     }
 
     private static void startVideoOnWorker(
@@ -434,6 +528,8 @@ public final class CranposeScreenCapture {
                 setStateLocked(STATE_FINALIZING);
             }
             handler.post(CranposeScreenCapture::finishRecordingOnWorker);
+        } else if (current == STATE_STREAMING) {
+            teardownLockedSafe();
         } else if (current == STATE_CAPTURING_SCREENSHOT) {
             failAndReset(KIND_SCREENSHOT, "Screen capture session ended before a frame arrived.");
         }

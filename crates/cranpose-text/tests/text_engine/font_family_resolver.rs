@@ -115,6 +115,28 @@ fn a_family_without_the_style_still_draws() {
 }
 
 #[test]
+fn a_character_that_the_bold_lacks_comes_from_the_regular_of_its_family() {
+    let family = FontFamily::Named("Custom".into());
+    let face = |weight, font| {
+        let weight = FontWeight::new(weight);
+        Typeface::from_registered(&family, weight, FontStyle::Normal, bytes(font), &[])
+            .expect("the font reads")
+    };
+    let resolver = FontFamilyResolver::new([
+        typeface(DEJAVU),
+        face(700, NOTO_SANS_LATIN),
+        face(400, DEVANAGARI),
+    ]);
+    let mut weights = Vec::new();
+    let bold = request(&family, 700, FontStyle::Normal);
+    resolver.runs("a\u{915}", bold, None, |range, typeface| {
+        weights.push((range, typeface.weight().value()));
+    });
+
+    assert_eq!(weights, [(0..1, 700), (1..4, 400)]);
+}
+
+#[test]
 fn a_variable_font_matches_every_weight_on_its_axis() {
     let fixed = typeface(DEVANAGARI);
     let variable = typeface(DEVANAGARI_VF);
@@ -347,4 +369,26 @@ fn text_of_the_default_family_leaves_a_first_font_with_the_forms_of_another_lang
     // A family the text asks for draws all it has.
     let named = FontFamily::Named(HAN_SC.into());
     assert_eq!(family_in(&named, "ja"), [HAN_SC]);
+}
+
+#[test]
+fn missing_glyph_handler_runs_only_for_unmapped_characters() {
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<char>> = Mutex::new(Vec::new());
+    fn record(ch: char) {
+        SEEN.lock().expect("lock").push(ch);
+    }
+
+    SEEN.lock().expect("lock").clear();
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]).with_missing_glyph_handler(record);
+
+    assert!(!runs(&resolver, "Hello world", plain(&FontFamily::Default)).is_empty());
+    assert!(
+        SEEN.lock().expect("lock").is_empty(),
+        "covered Latin text must not invoke missing_glyph_handler"
+    );
+
+    assert!(!runs(&resolver, "A\u{1D400}B", plain(&FontFamily::Default)).is_empty());
+    assert_eq!(SEEN.lock().expect("lock").as_slice(), &['\u{1D400}']);
 }

@@ -6,8 +6,8 @@ use std::cell::Cell;
 use cranpose_core::NodeId;
 
 use super::layout_state::{
-    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_PLACED_BIT, STATE_RARE_CELLS_BIT,
-    STATE_Z_INDEX_PLACER_BIT, count_z_index_placer,
+    ChildPlacement, LayoutState, PLACEMENT_PASS_MASK, STATE_ORDINAL1_FILLS_NODE_BIT,
+    STATE_PLACED_BIT, STATE_RARE_CELLS_BIT, STATE_Z_INDEX_PLACER_BIT, count_z_index_placer,
 };
 use crate::{
     modifier::{
@@ -32,6 +32,15 @@ fn unpack_offset_q16(packed: u32) -> Point {
     Point { x, y }
 }
 
+// Coordinator geometry outcome and optional leaf z-index-placer clear passed
+// into `LayoutCells::commit_measured_geometry`.
+#[derive(Clone, Copy)]
+pub(crate) struct MeasuredGeometryCommit {
+    pub(crate) moved: bool,
+    pub(crate) ordinal_one_fills: bool,
+    pub(crate) clear_z_placer: bool,
+}
+
 // The size a node measured and where its parent placed it.
 // Common non-negative Q16 content offsets with zero z_index stay inline in
 // 24 B; negative/fractional offsets or nonzero z_index spill to the thread's
@@ -42,7 +51,9 @@ pub(crate) struct LayoutCells {
     position: Cell<Point>,
     content_offset_q16: Cell<u32>,
     // Bit 31: placed, bit 30: places_children_with_z_index,
-    // bit 29: has rare (offset, z_index) entry, bits 0..29: cleared_in_pass.
+    // bit 29: has rare (offset, z_index) entry,
+    // bit 28: coordinator ordinal 1 fills the node's own stored size,
+    // bits 0..28: cleared_in_pass.
     state: Cell<u32>,
 }
 
@@ -71,11 +82,12 @@ impl LayoutCells {
     }
 
     #[inline]
-    fn has_rare(&self) -> bool {
+    pub(crate) fn has_rare(&self) -> bool {
         (self.state.get() & STATE_RARE_CELLS_BIT) != 0
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn rare_values(&self) -> (Point, f32) {
         let key = self.table_key();
         thread_state::with(|state| {
@@ -119,7 +131,25 @@ impl LayoutCells {
             position: self.position.get(),
             content_offset: self.content_offset(),
             z_index: self.z_index(),
-            state: self.state.get() & !STATE_RARE_CELLS_BIT,
+            state: self.state.get() & !(STATE_RARE_CELLS_BIT | STATE_ORDINAL1_FILLS_NODE_BIT),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn ordinal_one_fills_size(&self, node_size: Size) -> bool {
+        if (self.state.get() & STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            return false;
+        }
+        let stored = self.size.get();
+        stored.width.to_bits() == node_size.width.to_bits()
+            && stored.height.to_bits() == node_size.height.to_bits()
+    }
+
+    #[inline]
+    pub(crate) fn clear_ordinal_one_fills_node(&self) {
+        let current = self.state.get();
+        if (current & STATE_ORDINAL1_FILLS_NODE_BIT) != 0 {
+            self.state.set(current & !STATE_ORDINAL1_FILLS_NODE_BIT);
         }
     }
 
@@ -173,6 +203,7 @@ impl LayoutCells {
             if let Some(packed) = pack_offset_q16(offset) {
                 if prev_packed != packed {
                     self.content_offset_q16.set(packed);
+                    self.clear_ordinal_one_fills_node();
                     self.note_semantics_change(node_id);
                 }
                 return;
@@ -191,6 +222,7 @@ impl LayoutCells {
         };
         if prev_offset != offset {
             self.store_offset_and_z(offset, z_index);
+            self.clear_ordinal_one_fills_node();
             self.note_semantics_change(node_id);
         }
     }
@@ -207,26 +239,67 @@ impl LayoutCells {
     #[inline]
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {
         if self.size.get() != size {
+            self.size.set(size);
+            self.clear_ordinal_one_fills_node();
             if let Some(id) = node_id {
                 self.note_geometry_change(id, context);
+                context.semantics_layout.record(id);
             }
-            self.size.set(size);
-            self.note_semantics_change(node_id);
         }
     }
 
+    // Commits the measured size, coordinator geometry flags, and optional leaf
+    // z-index-placer clear in one `state` read and at most one `state` write.
+    #[inline]
+    pub(crate) fn commit_measured_geometry(
+        &self,
+        node_id: NodeId,
+        prev_size: Size,
+        size: Size,
+        commit: MeasuredGeometryCommit,
+        context: &AppContext,
+    ) {
+        let mut current = self.state.get();
+        if commit.clear_z_placer && (current & STATE_Z_INDEX_PLACER_BIT) != 0 {
+            self.update_places_children_with_z_index(current, false);
+            current &= !STATE_Z_INDEX_PLACER_BIT;
+        }
+        let next = if commit.ordinal_one_fills {
+            current | STATE_ORDINAL1_FILLS_NODE_BIT
+        } else {
+            current & !STATE_ORDINAL1_FILLS_NODE_BIT
+        };
+        if next != current {
+            self.state.set(next);
+        }
+        if prev_size != size {
+            self.size.set(size);
+            context.note_geometry_scene_node(node_id);
+            context.semantics_layout.record(node_id);
+        } else if commit.moved {
+            context.note_geometry_scene_node(node_id);
+        }
+    }
+
+    #[inline]
     pub(crate) fn set_places_children_with_z_index(&self, places: bool) {
         let current = self.state.get();
         let was = (current & STATE_Z_INDEX_PLACER_BIT) != 0;
         if was != places {
-            let next = if places {
-                current | STATE_Z_INDEX_PLACER_BIT
-            } else {
-                current & !STATE_Z_INDEX_PLACER_BIT
-            };
-            self.state.set(next);
-            count_z_index_placer(places);
+            self.update_places_children_with_z_index(current, places);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn update_places_children_with_z_index(&self, current: u32, places: bool) {
+        let next = if places {
+            current | STATE_Z_INDEX_PLACER_BIT
+        } else {
+            current & !STATE_Z_INDEX_PLACER_BIT
+        };
+        self.state.set(next);
+        count_z_index_placer(places);
     }
 
     // Makes the cells those of a node layout has not reached yet.
@@ -283,6 +356,7 @@ impl LayoutCells {
     // apart, with `placer`, the node whose placement put the node there, so
     // the scene can keep what it drew for the node. Both changes go to the
     // semantics log of `context` too.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn place(
         &self,
         node_id: Option<NodeId>,
@@ -291,19 +365,82 @@ impl LayoutCells {
         context: &AppContext,
     ) {
         let current = self.state.get();
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.position.set(position);
+            self.state.set(current | STATE_PLACED_BIT);
+            if let Some(id) = node_id {
+                context.semantics_layout.record(id);
+                self.note_geometry_change(id, context);
+            }
+            return;
+        }
+        self.place_existing(current, node_id, position, placer, context);
+    }
+
+    // Places known child `node_id` under `placer` with z-index 0 without
+    // wrapping or unwrapping `Option<NodeId>` on the fast path.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn place_child_zero_z(
+        &self,
+        node_id: NodeId,
+        position: Point,
+        placer: NodeId,
+        context: &AppContext,
+    ) {
+        let current = self.state.get();
+        if (current & !STATE_ORDINAL1_FILLS_NODE_BIT) == 0 {
+            self.position.set(position);
+            self.state.set(current | STATE_PLACED_BIT);
+            context.semantics_layout.record(node_id);
+            self.note_geometry_change(node_id, context);
+            return;
+        }
+        self.place_existing_zero_z(current, Some(node_id), position, Some(placer), context);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_existing_zero_z(
+        &self,
+        current: u32,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) {
+        self.place_existing(current, node_id, position, placer, context);
+        if self.has_rare() {
+            self.set_z_index(node_id, 0.0);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_existing(
+        &self,
+        current: u32,
+        node_id: Option<NodeId>,
+        position: Point,
+        placer: Option<NodeId>,
+        context: &AppContext,
+    ) {
         let was_placed = (current & STATE_PLACED_BIT) != 0;
         // A node the running pass cleared while it was placed changes
         // nothing the scene draws by being placed again, and its clear
         // noted it to the semantics log in this pass.
-        let newly_placed = !was_placed
-            && !context
-                .placement_pass()
-                .restore(current & PLACEMENT_PASS_MASK);
+        let newly_placed = if was_placed {
+            false
+        } else {
+            let cleared_in = current & PLACEMENT_PASS_MASK;
+            cleared_in == 0 || !context.placement_pass().restore(cleared_in)
+        };
         let moved = self.position.replace(position) != position;
         if !moved && was_placed {
             return;
         }
-        self.state.set(current | STATE_PLACED_BIT);
+        if !was_placed {
+            self.state.set(current | STATE_PLACED_BIT);
+        }
         if let Some(id) = node_id {
             if newly_placed {
                 context.semantics_layout.record(id);
@@ -326,7 +463,10 @@ impl LayoutCells {
         }
         let pass = context.placement_pass().clear(node_id);
         self.state.set(
-            (current & (STATE_Z_INDEX_PLACER_BIT | STATE_RARE_CELLS_BIT))
+            (current
+                & (STATE_Z_INDEX_PLACER_BIT
+                    | STATE_RARE_CELLS_BIT
+                    | STATE_ORDINAL1_FILLS_NODE_BIT))
                 | (pass & PLACEMENT_PASS_MASK),
         );
         self.note_semantics_change(node_id);

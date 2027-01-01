@@ -8,6 +8,36 @@
 //! should be nested within some other container that provides additional
 //! state tracking, like [`InnerCommandEncoder`].
 
+// The command loop mentions every encoder. On WebGL a page should link
+// one of these only when it records the command. Trace replay can supply
+// any command without recording it first.
+#[cfg(webgl)]
+macro_rules! link_on_record {
+    ($(#[$attr:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $result:ty $body:block) => {
+        $vis fn $name($($arg: $ty),*) -> $result {
+            $name::encoder()($($arg),*)
+        }
+
+        pub(super) mod $name {
+            use super::*;
+
+            type Encode = fn($($ty),*) -> $result;
+            static ENCODER: wgpu_sync::OnceRef<'static, Encode> = wgpu_sync::OnceRef::new();
+
+            pub(in crate::command) fn link() {
+                $(#[$attr])*
+                fn encode($($arg: $ty),*) -> $result $body
+                static FUNCTION: Encode = encode;
+                ENCODER.get_or_init(|| &FUNCTION);
+            }
+
+            pub(super) fn encoder() -> Encode {
+                *ENCODER.get().expect("recording links the encoder")
+            }
+        }
+    };
+}
+
 mod allocator;
 mod bind;
 mod bundle;
@@ -19,6 +49,7 @@ mod encoder;
 mod encoder_command;
 mod memory_init;
 mod pass;
+mod pass_lists;
 mod query;
 mod ray_tracing;
 mod ray_tracing_pass;
@@ -29,10 +60,19 @@ mod timestamp_writes;
 mod transfer;
 mod transition_resources;
 
-use alloc::{borrow::ToOwned as _, boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{
+    borrow::{Cow, ToOwned as _},
+    boxed::Box,
+    string::String,
+    sync::Arc,
+    vec::Vec,
+};
 use core::convert::Infallible;
 use core::mem::{self, ManuallyDrop};
 use core::{ops, panic};
+
+use arrayvec::ArrayVec;
+use smallvec::SmallVec;
 
 #[cfg(feature = "serde")]
 pub(crate) use self::encoder_command::serde_object_reference_struct;
@@ -86,6 +126,7 @@ pub(crate) use self::{
 };
 
 pub(crate) use allocator::CommandAllocator;
+pub(crate) use pass_lists::PassLists;
 
 /// cbindgen:ignore
 pub use self::{
@@ -116,7 +157,7 @@ use wgt::error::{ErrorType, WebGpuError};
 use thiserror::Error;
 
 pub(crate) struct EncoderErrorState {
-    error: CommandEncoderError,
+    error: EncoderError,
 
     #[cfg(feature = "trace")]
     trace_commands: Option<Vec<Command<PointerReferences>>>,
@@ -131,7 +172,7 @@ pub(crate) struct EncoderErrorState {
 /// these cases there may be commands that could be saved to the trace, but if
 /// the application is that confused about using encoders, it's not clear
 /// whether it's worth the effort to try and preserve the commands.
-fn make_error_state<E: Into<CommandEncoderError>>(error: E) -> CommandEncoderStatus {
+fn make_error_state<E: Into<EncoderError>>(error: E) -> CommandEncoderStatus {
     CommandEncoderStatus::Error(EncoderErrorState {
         error: error.into(),
 
@@ -158,9 +199,10 @@ pub(crate) enum CommandEncoderStatus {
     /// when `locked` is true.
     ///
     /// Storing the lock bit inline lets pass begin/end toggle the lock in place
-    /// without moving `CommandBufferMutable`.
+    /// without moving `CommandBufferMutable`. It stays in one block from the
+    /// first command to the end of the submission (Cranpose fork).
     Recording {
-        inner: CommandBufferMutable,
+        inner: Box<CommandBufferMutable>,
         locked: bool,
     },
 
@@ -178,7 +220,7 @@ pub(crate) enum CommandEncoderStatus {
     /// See <https://www.w3.org/TR/webgpu/#encoder-state-ended>
     ///
     /// [`Queue::submit`]: crate::device::queue::Queue::submit
-    Finished(CommandBufferMutable),
+    Finished(Box<CommandBufferMutable>),
 
     /// The command encoder is invalid.
     ///
@@ -198,6 +240,50 @@ impl CommandEncoderStatus {
             panic!("encoder should be in the recording state");
         };
         cmd_buf_data.commands.extend(commands);
+    }
+
+    /// Ends the recording and returns its commands, for another encoder.
+    fn take_commands(&mut self) -> Result<Vec<Command<ArcReferences>>, EncoderError> {
+        match self {
+            Self::Recording {
+                inner,
+                locked: false,
+            } => {
+                let ahead = mem::take(&mut inner.commands_ahead);
+                let commands = joined(ahead, mem::take(&mut inner.commands));
+                *self = Self::Consumed;
+                Ok(commands)
+            }
+            Self::Recording { locked: true, .. } => {
+                *self = make_error_state(EncoderStateError::Locked);
+                Err(EncoderStateError::Locked.into())
+            }
+            Self::Consumed | Self::Finished(_) => Err(EncoderStateError::Ended.into()),
+            Self::Error(state) => Err(state.error.clone()),
+        }
+    }
+
+    /// Records `first` ahead of the commands recorded so far.
+    fn insert_first(&mut self, first: Result<Vec<Command<ArcReferences>>, EncoderError>) {
+        match (self, first) {
+            (
+                Self::Recording {
+                    inner,
+                    locked: false,
+                },
+                Ok(commands),
+            ) => {
+                let ahead = mem::take(&mut inner.commands_ahead);
+                inner.commands_ahead = joined(commands, ahead);
+            }
+            (Self::Error(_), _) => {}
+            (status, Err(error)) => {
+                status.invalidate(error);
+            }
+            (status, Ok(_)) => {
+                status.invalidate(EncoderStateError::Locked);
+            }
+        }
     }
 
     /// Push a command provided by a closure onto the encoder.
@@ -246,7 +332,7 @@ impl CommandEncoderStatus {
             }
             // Encoder is ended. Invalidate the encoder, do not record anything,
             // and return an immediate validation error.
-            Self::Finished(_) => Err(self.invalidate(EncoderStateError::Ended)),
+            Self::Finished(_) => Err(self.refuse(EncoderStateError::Ended)),
             Self::Consumed => Err(EncoderStateError::Ended),
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
@@ -269,7 +355,7 @@ impl CommandEncoderStatus {
     /// [ves]: https://www.w3.org/TR/webgpu/#abstract-opdef-validate-the-encoder-state
     fn with_buffer<
         F: FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-        E: Clone + Into<CommandEncoderError>,
+        E: Into<EncoderError>,
     >(
         &mut self,
         api: EncodingApi,
@@ -292,7 +378,7 @@ impl CommandEncoderStatus {
             }
             // Encoder is ended. Invalidate the encoder, do not record anything,
             // and return an immediate validation error.
-            Self::Finished(_) => Err(self.invalidate(EncoderStateError::Ended)),
+            Self::Finished(_) => Err(self.refuse(EncoderStateError::Ended)),
             Self::Consumed => Err(EncoderStateError::Ended),
             // Encoder is already invalid. Do not record anything, but do not
             // return an immediate validation error.
@@ -342,7 +428,7 @@ impl CommandEncoderStatus {
                 *locked = true;
                 Ok(())
             }
-            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Locked)),
+            Self::Recording { .. } => Err(self.refuse(EncoderStateError::Locked)),
             Self::Finished(_) | Self::Consumed => {
                 // Attempting to open a pass on a finished encoder raises a
                 // validation error but does not invalidate the encoder. This is
@@ -367,7 +453,7 @@ impl CommandEncoderStatus {
                 *locked = false;
                 Ok(())
             }
-            Self::Recording { .. } => Err(self.invalidate(EncoderStateError::Unlocked)),
+            Self::Recording { .. } => Err(self.refuse(EncoderStateError::Unlocked)),
             Self::Finished(_) | Self::Consumed => Err(EncoderStateError::Ended),
             Self::Error(_) => {
                 // Encoder is already invalid. The error will be reported by
@@ -415,13 +501,24 @@ impl CommandEncoderStatus {
     ///
     /// Since we do not track the state of an invalid encoder, it is not
     /// necessary to unlock an encoder that has been invalidated.
+    fn invalidate(&mut self, err: impl Into<EncoderError>) {
+        self.invalidate_with(err.into());
+    }
+
+    /// Invalidates the encoder with a state error, and returns that error to be
+    /// raised at once.
+    fn refuse(&mut self, err: EncoderStateError) -> EncoderStateError {
+        self.invalidate(err.clone());
+        err
+    }
+
     fn release_anv_clear_tickets(&mut self) {
         if let Self::Recording { inner: data, .. } | Self::Finished(data) = self {
             data.release_anv_clear_tickets();
         }
     }
 
-    fn invalidate<E: Clone + Into<CommandEncoderError>>(&mut self, err: E) -> E {
+    fn invalidate_with(&mut self, error: EncoderError) {
         self.release_anv_clear_tickets();
         #[cfg(feature = "trace")]
         let trace_commands = match self {
@@ -429,22 +526,20 @@ impl CommandEncoderStatus {
                 inner: cmd_buf_data,
                 locked: false,
             } => Some(
-                mem::take(&mut cmd_buf_data.commands)
-                    .into_iter()
+                cmd_buf_data
+                    .take_commands()
                     .map(crate::device::trace::IntoTrace::into_trace)
                     .collect(),
             ),
             _ => None,
         };
 
-        let enc_err = err.clone().into();
-        api_log!("Invalidating command encoder: {enc_err:?}");
+        api_log!("Invalidating command encoder: {error:?}");
         *self = Self::Error(EncoderErrorState {
-            error: enc_err,
+            error,
             #[cfg(feature = "trace")]
             trace_commands,
         });
-        err
     }
 }
 
@@ -471,7 +566,7 @@ impl<'a> RecordingGuard<'a> {
 
     fn record<
         F: FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-        E: Clone + Into<CommandEncoderError>,
+        E: Into<EncoderError>,
     >(
         mut self,
         f: F,
@@ -588,6 +683,14 @@ impl EncodingApi {
     }
 }
 
+/// The room for the command buffers of an encoder: one before a pass, the pass
+/// and one after it for the few passes of a frame (Cranpose fork).
+const COMMAND_BUFFERS: usize = 8;
+
+/// The room on the stack for the barriers before a pass or a submission
+/// (Cranpose fork).
+pub(crate) const BARRIERS: usize = 4;
+
 /// A raw [`CommandEncoder`][rce], and the raw [`CommandBuffer`][rcb]s built from it.
 ///
 /// Each wgpu-core [`CommandBuffer`] owns an instance of this type, which is
@@ -624,7 +727,7 @@ pub(crate) struct InnerCommandEncoder {
     ///
     /// [CE::ra]: hal::CommandEncoder::reset_all
     /// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
-    pub(crate) list: Vec<Box<dyn hal::DynCommandBuffer>>,
+    pub(crate) list: SmallVec<[Box<dyn hal::DynCommandBuffer>; COMMAND_BUFFERS]>,
 
     pub(crate) device: Arc<Device>,
 
@@ -636,6 +739,11 @@ pub(crate) struct InnerCommandEncoder {
     /// [`wgpu_hal::CommandEncoder`]: hal::CommandEncoder
     pub(crate) is_open: bool,
 
+    /// Open command buffers of `raw` that wait while it records another one:
+    /// the last commands before a pass, or the pass itself while the
+    /// transitions before it are recorded. Each comes after all of `list`.
+    pub(crate) aside: ArrayVec<Box<dyn hal::DynCommandBuffer>, 1>,
+
     /// Tracks which API is being used to encode commands.
     ///
     /// Mixing the wgpu encoding API with access to the raw hal encoder via
@@ -643,7 +751,7 @@ pub(crate) struct InnerCommandEncoder {
     /// in order to detect and reject invalid usage.
     pub(crate) api: EncodingApi,
 
-    pub(crate) label: String,
+    pub(crate) label: Cow<'static, str>,
 }
 
 impl InnerCommandEncoder {
@@ -760,7 +868,7 @@ impl InnerCommandEncoder {
     /// On return, the underlying hal encoder is closed.
     ///
     /// [l]: InnerCommandEncoder::list
-    fn close_if_open(&mut self) -> Result<(), DeviceError> {
+    pub(crate) fn close_if_open(&mut self) -> Result<(), DeviceError> {
         if self.is_open {
             self.is_open = false;
             let cmd_buf =
@@ -778,7 +886,7 @@ impl InnerCommandEncoder {
     /// In both cases, returns a reference to the raw encoder.
     fn open_if_closed(&mut self) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
         if !self.is_open {
-            let hal_label = hal_label(Some(self.label.as_str()), self.device.instance_flags);
+            let hal_label = hal_label(Some(&*self.label), self.device.instance_flags);
             unsafe { self.raw.begin_encoding(hal_label) }
                 .map_err(|e| self.device.handle_hal_error(e))?;
             self.is_open = true;
@@ -792,13 +900,68 @@ impl InnerCommandEncoder {
     /// The underlying hal encoder is put in the "recording" state.
     pub(crate) fn open(&mut self) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
         if !self.is_open {
-            let hal_label = hal_label(Some(self.label.as_str()), self.device.instance_flags);
+            let hal_label = hal_label(Some(&*self.label), self.device.instance_flags);
             unsafe { self.raw.begin_encoding(hal_label) }
                 .map_err(|e| self.device.handle_hal_error(e))?;
             self.is_open = true;
         }
 
         Ok(self.raw.as_mut())
+    }
+
+    /// Ends the recording into the open command buffer, if any, for another one
+    /// to follow it. A backend that records several at once keeps it open for
+    /// the transitions of a pass, or for more commands after them.
+    pub(crate) fn put_aside(&mut self) -> Result<(), DeviceError> {
+        if self.is_open && self.raw.sets_aside() {
+            self.is_open = false;
+            self.aside.push(unsafe { self.raw.set_aside() });
+        }
+        self.close_if_open()
+    }
+
+    /// Records on in the command buffer put aside, if any. Otherwise the
+    /// encoder stays closed.
+    pub(crate) fn take_up(&mut self) {
+        assert!(!self.is_open);
+        if let Some(buffer) = self.aside.pop() {
+            unsafe { self.raw.take_up(buffer) };
+            self.is_open = true;
+        }
+    }
+
+    /// Opens the command buffer for what has to run before the open one, a
+    /// pass: the one put aside before it, or a new one.
+    fn open_before(
+        &mut self,
+        label: Option<&str>,
+    ) -> Result<&mut dyn hal::DynCommandEncoder, DeviceError> {
+        assert!(self.is_open);
+        if !self.raw.sets_aside() {
+            self.close()?;
+            return self.open_pass(label);
+        }
+        if let Some(before) = self.aside.last_mut() {
+            unsafe { self.raw.swap_aside(before.as_mut()) };
+            return Ok(self.raw.as_mut());
+        }
+        self.aside.push(unsafe { self.raw.set_aside() });
+        self.is_open = false;
+        self.open_pass(label)
+    }
+
+    /// Closes the command buffer of [`Self::open_before`]. The one after it is
+    /// open again where the backend records several at once.
+    fn close_before(&mut self) -> Result<(), DeviceError> {
+        if !self.raw.sets_aside() {
+            return self.close_and_swap();
+        }
+        let mut before = self.aside.pop().expect("the pass waits aside");
+        unsafe { self.raw.swap_aside(before.as_mut()) };
+        unsafe { self.raw.end_aside(before.as_mut()) }
+            .map_err(|e| self.device.handle_hal_error(e))?;
+        self.list.push(before);
+        Ok(())
     }
 
     /// Begin recording a new command buffer for a render or compute pass, with
@@ -836,29 +999,20 @@ impl InnerCommandEncoder {
 
 impl Drop for InnerCommandEncoder {
     fn drop(&mut self) {
-        if self.is_open {
-            unsafe { self.raw.discard_encoding() };
+        while self.is_open || !self.aside.is_empty() {
+            if self.is_open {
+                unsafe { self.raw.discard_encoding() };
+                self.is_open = false;
+            }
+            self.take_up();
         }
         unsafe {
-            self.raw.reset_all(mem::take(&mut self.list));
+            self.raw.reset_all(&mut self.list.drain(..));
         }
         // SAFETY: We are in the Drop impl and we don't use self.raw anymore after this point.
         let raw = unsafe { ManuallyDrop::take(&mut self.raw) };
         self.device.command_allocator.release_encoder(raw);
     }
-}
-
-/// Look at the documentation for [`CommandBufferMutable`] for an explanation of
-/// the fields in this struct. This is the "built" counterpart to that type.
-pub(crate) struct BakedCommands {
-    pub(crate) encoder: InnerCommandEncoder,
-    pub(crate) trackers: Tracker,
-    pub(crate) temp_resources: Vec<TempResource>,
-    pub(crate) indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
-    buffer_memory_init_actions: Vec<BufferInitTrackerAction>,
-    texture_memory_actions: CommandBufferTextureMemoryActions,
-    pub(crate) query_set_writes: query::QuerySetWrites,
-    pub(crate) deferred_query_set_resolves: Vec<query::DeferredQuerySetResolve>,
 }
 
 /// The mutable state of a [`CommandBuffer`].
@@ -882,10 +1036,13 @@ pub struct CommandBufferMutable {
     texture_memory_actions: CommandBufferTextureMemoryActions,
 
     as_actions: Vec<AsAction>,
-    temp_resources: Vec<TempResource>,
+    pub(crate) temp_resources: Vec<TempResource>,
 
     indirect_draw_validation_resources: crate::indirect_validation::DrawResources,
 
+    /// Commands of other encoders that run ahead of `commands`. They have a list
+    /// of their own, so a frame moves neither list to join them.
+    commands_ahead: Vec<Command<ArcReferences>>,
     pub(crate) commands: Vec<Command<ArcReferences>>,
 
     /// If tracing, `command_encoder_finish` replaces the `Arc`s in `commands`
@@ -904,9 +1061,25 @@ pub struct CommandBufferMutable {
     submission_claimed: bool,
 }
 
+type ArcCommands = alloc::vec::IntoIter<ArcCommand>;
+
+fn joined(mut first: Vec<ArcCommand>, mut last: Vec<ArcCommand>) -> Vec<ArcCommand> {
+    if first.is_empty() {
+        return last;
+    }
+    first.append(&mut last);
+    first
+}
+
 impl CommandBufferMutable {
+    /// Takes the recorded commands in the order in which they run.
+    fn take_commands(&mut self) -> core::iter::Chain<ArcCommands, ArcCommands> {
+        let ahead = mem::take(&mut self.commands_ahead);
+        ahead.into_iter().chain(mem::take(&mut self.commands))
+    }
+
     fn release_anv_clear_tickets(&mut self) {
-        for command in &mut self.commands {
+        for command in self.commands_ahead.iter_mut().chain(&mut self.commands) {
             if let ArcCommand::RunRenderPass {
                 anv_clear_ticket, ..
             } = command
@@ -923,25 +1096,21 @@ impl CommandBufferMutable {
 }
 
 impl CommandBufferMutable {
-    pub(crate) fn into_baked_commands(self) -> BakedCommands {
-        BakedCommands {
-            encoder: self.encoder,
-            trackers: self.trackers,
-            temp_resources: self.temp_resources,
-            indirect_draw_validation_resources: self.indirect_draw_validation_resources,
-            buffer_memory_init_actions: self.buffer_memory_init_actions,
-            texture_memory_actions: self.texture_memory_actions,
-            query_set_writes: self.query_set_writes,
-            deferred_query_set_resolves: self.deferred_query_set_resolves,
-        }
+    /// Lets go of what only the submission needed. The rest lives until the GPU
+    /// has run the commands.
+    pub(crate) fn shed_submitted(&mut self) {
+        self.buffer_memory_init_actions = Vec::new();
+        self.texture_memory_actions = Default::default();
+        self.as_actions = Vec::new();
+        self.query_set_writes = Default::default();
+        self.deferred_query_set_resolves = Vec::new();
     }
 }
 
 /// A buffer of commands to be submitted to the GPU for execution.
 ///
-/// Once a command buffer is submitted to the queue, its contents are taken
-/// to construct a [`BakedCommands`], whose contents eventually become the
-/// property of the submission queue.
+/// Once a command buffer is submitted to the queue, its [`CommandBufferMutable`]
+/// is taken and becomes the property of the submission queue.
 pub struct CommandBuffer {
     pub(crate) device: Arc<Device>,
     /// The `label` from the descriptor used to create the resource.
@@ -972,14 +1141,15 @@ impl CommandEncoder {
             data: Mutex::new(
                 rank::COMMAND_BUFFER_DATA,
                 CommandEncoderStatus::Recording {
-                    inner: CommandBufferMutable {
+                    inner: Box::new(CommandBufferMutable {
                         encoder: InnerCommandEncoder {
                             raw: ManuallyDrop::new(encoder),
-                            list: Vec::new(),
+                            list: SmallVec::new(),
                             device: device.clone(),
                             is_open: false,
+                            aside: ArrayVec::new(),
                             api: EncodingApi::Undecided,
-                            label: label.to_string(),
+                            label: label.to_string().into(),
                         },
                         trackers: Tracker::new(
                             device.ordered_buffer_usages,
@@ -991,6 +1161,7 @@ impl CommandEncoder {
                         temp_resources: Default::default(),
                         indirect_draw_validation_resources:
                             crate::indirect_validation::DrawResources::new(device.clone()),
+                        commands_ahead: Vec::new(),
                         commands: Vec::new(),
                         query_set_writes: Default::default(),
                         deferred_query_set_resolves: Default::default(),
@@ -1001,7 +1172,7 @@ impl CommandEncoder {
                         } else {
                             None
                         },
-                    },
+                    }),
                     locked: false,
                 },
             ),
@@ -1131,13 +1302,13 @@ impl CommandEncoder {
         let buffer_barriers = base
             .buffers
             .drain_transitions(snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
         let (transitions, textures) = base.textures.drain_transitions(snatch_guard);
         let texture_barriers = transitions
             .into_iter()
             .enumerate()
             .map(|(i, p)| p.into_hal(textures[i].unwrap().raw()))
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         unsafe {
             raw.transition_buffers(&buffer_barriers);
@@ -1156,12 +1327,12 @@ impl CommandEncoder {
         let buffer_barriers = base
             .buffers
             .set_from_tracker_and_drain_transitions(&head.buffers, snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         let texture_barriers = base
             .textures
             .set_from_tracker_and_drain_transitions(&head.textures, snatch_guard)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; BARRIERS]>>();
 
         unsafe {
             raw.transition_buffers(&buffer_barriers);
@@ -1185,16 +1356,18 @@ impl CommandEncoder {
         if cmd_buf_data.encoder.api == EncodingApi::Raw {
             // Should have panicked on the first call that switched APIs,
             // but lets be sure.
+            assert!(cmd_buf_data.commands_ahead.is_empty());
             assert!(cmd_buf_data.commands.is_empty());
         }
 
-        let commands = mem::take(&mut cmd_buf_data.commands);
 
         #[cfg(feature = "trace")]
         if device.trace.lock().is_some() {
             cmd_buf_data.trace_commands = Some(
-                commands
+                cmd_buf_data
+                    .commands_ahead
                     .iter()
+                    .chain(&cmd_buf_data.commands)
                     .map(crate::device::trace::IntoTrace::to_trace)
                     .collect(),
             );
@@ -1202,7 +1375,7 @@ impl CommandEncoder {
 
         struct CommandTicketGuard<'a> {
             device: &'a Device,
-            commands: alloc::vec::IntoIter<ArcCommand>,
+            commands: core::iter::Chain<ArcCommands, ArcCommands>,
         }
         impl Drop for CommandTicketGuard<'_> {
             fn drop(&mut self) {
@@ -1220,7 +1393,7 @@ impl CommandEncoder {
 
         let mut command_guard = CommandTicketGuard {
             device,
-            commands: commands.into_iter(),
+            commands: cmd_buf_data.take_commands(),
         };
         while let Some(command) = command_guard.commands.next() {
             if matches!(
@@ -1293,7 +1466,7 @@ impl CommandEncoder {
                             "Begin encoding compute pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
-                        let res = compute::encode_recorded_pass(&mut state, pass, timestamp_writes);
+                        let res = compute::encode_compute_pass(&mut state, pass, timestamp_writes);
                         match res.as_ref() {
                             Err(err) => {
                                 api_log!("Finished encoding compute pass ({err:?})")
@@ -1448,8 +1621,9 @@ impl CommandEncoder {
             ))?;
         }
 
-        // Close the encoder, unless it was closed already by a render or compute pass.
-        cmd_buf_data.encoder.close_if_open()?;
+        // Close the encoder, unless it was closed already by a render or compute pass
+        // or its last command buffer stays open for the end of a submission.
+        cmd_buf_data.encoder.put_aside()?;
 
         // Note: if we want to stop tracking the swapchain texture view,
         // this is the place to do it.
@@ -1462,7 +1636,7 @@ impl CommandEncoder {
     fn finish_inner(
         self: &Arc<Self>,
         desc: &wgt::CommandBufferDescriptor<Label>,
-    ) -> (Arc<CommandBuffer>, Option<CommandEncoderError>) {
+    ) -> (Arc<CommandBuffer>, Option<EncoderError>) {
         profiling::scope!("CommandEncoder::finish");
 
         let status = self.data.lock().finish();
@@ -1472,7 +1646,7 @@ impl CommandEncoder {
                 match Self::encode_commands(&self.device, &mut cmd_buf_data) {
                     Ok(()) => Ok(cmd_buf_data),
                     Err(error) => Err(EncoderErrorState {
-                        error,
+                        error: error.into(),
                         #[cfg(feature = "trace")]
                         trace_commands: mem::take(&mut cmd_buf_data.trace_commands),
                     }),
@@ -1502,7 +1676,7 @@ impl CommandEncoder {
                     });
                 }
 
-                if error.is_destroyed_error() {
+                if matches!(&error, EncoderError::First(first) if first.is_destroyed_error()) {
                     // Errors related to destroyed resources are not reported until the
                     // command buffer is submitted.
                     (make_error_state(error), None)
@@ -1521,6 +1695,13 @@ impl CommandEncoder {
         });
 
         (cmd_buf, error)
+    }
+
+    /// Ends `first` and records its commands ahead of the commands that this
+    /// encoder holds, so both go to the GPU in one command buffer.
+    pub fn record_first(&self, first: &Self) {
+        let commands = first.data.lock().take_commands();
+        self.data.lock().insert_first(commands);
     }
 
     pub fn finish(
@@ -1544,6 +1725,16 @@ impl CommandBuffer {
     /// entrypoints provide.
     #[doc(hidden)]
     pub fn from_trace(device: &Arc<Device>, commands: Vec<Command<ArcReferences>>) -> Arc<Self> {
+        #[cfg(webgl)]
+        {
+            clear::clear_buffer::link();
+            clear::clear_texture_cmd::link();
+            compute::encode_compute_pass::link();
+            query::resolve_query_set::link();
+            render::execute_bundle::link();
+            transfer::copy_buffer_to_texture::link();
+            transition_resources::transition_resources::link();
+        }
         let encoder = device.create_command_encoder(&wgt::CommandEncoderDescriptor { label: None });
         let mut cmd_enc_status = encoder.data.lock();
         cmd_enc_status.replay(commands);
@@ -1564,7 +1755,7 @@ impl CommandBuffer {
     pub(crate) fn validate_for_submission<E>(
         &self,
         validate: impl FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
-    ) -> Result<Result<(), E>, CommandEncoderError> {
+    ) -> Result<Result<(), E>, EncoderError> {
         use CommandEncoderStatus as St;
         let mut status = self.data.lock();
         match &mut *status {
@@ -1588,14 +1779,14 @@ impl CommandBuffer {
 
     /// Takes the buffer that [`Self::validate_for_submission`] claimed for
     /// this submission, to be processed, and leaves it submitted.
-    pub(crate) fn take_claimed(&self) -> BakedCommands {
+    pub(crate) fn take_claimed(&self) -> Box<CommandBufferMutable> {
         use CommandEncoderStatus as St;
         let taken = mem::replace(
             &mut *self.data.lock(),
             make_error_state(EncoderStateError::Submitted),
         );
         match taken {
-            St::Finished(data) => data.into_baked_commands(),
+            St::Finished(data) => data,
             _ => unreachable!("a claimed buffer stays finished until its submission takes it"),
         }
     }
@@ -1704,8 +1895,8 @@ impl<C: Clone, E: Clone> BasePass<C, E> {
     /// `parent` member of the `ComputePass` or `RenderPass` containing the pass
     /// is taken.
     fn take(&mut self) -> Result<BasePass<C, Infallible>, E> {
-        match self.error.as_ref() {
-            Some(err) => Err(err.clone()),
+        match self.error.take() {
+            Some(err) => Err(err),
             None => Ok(BasePass {
                 label: self.label.clone(),
                 error: None,
@@ -1832,8 +2023,7 @@ impl WebGpuError for EncoderStateError {
     }
 }
 
-#[macro_rules_attribute::apply(error_debug!)]
-#[derive(Clone, Error)]
+#[derive(Clone, Debug, Error)]
 #[non_exhaustive]
 pub enum CommandEncoderError {
     #[error(transparent)]
@@ -1856,6 +2046,7 @@ pub enum CommandEncoderError {
     Clear(#[from] ClearError),
     #[error(transparent)]
     Query(#[from] QueryError),
+    #[cfg(feature = "ray-tracing")]
     #[error(transparent)]
     BuildAccelerationStructure(#[from] BuildAccelerationStructureError),
     #[error(transparent)]
@@ -1864,8 +2055,35 @@ pub enum CommandEncoderError {
     ComputePass(#[from] ComputePassError),
     #[error(transparent)]
     RenderPass(#[from] RenderPassError),
+    #[cfg(feature = "ray-tracing")]
     #[error(transparent)]
     RayTracingPass(#[from] RayTracingPassError),
+}
+
+// Without the `ray-tracing` feature no device has a feature that these need, so
+// the errors' texts and copies stay out of the build.
+#[cfg(not(feature = "ray-tracing"))]
+impl From<BuildAccelerationStructureError> for CommandEncoderError {
+    fn from(err: BuildAccelerationStructureError) -> Self {
+        match err {
+            BuildAccelerationStructureError::Device(e) => Self::Device(e),
+            BuildAccelerationStructureError::EncoderState(e) => Self::State(e),
+            BuildAccelerationStructureError::MissingFeatures(e) => Self::MissingFeatures(e),
+            _ => MissingFeatures(wgt::Features::EXPERIMENTAL_RAY_QUERY).into(),
+        }
+    }
+}
+
+#[cfg(not(feature = "ray-tracing"))]
+impl From<RayTracingPassError> for CommandEncoderError {
+    fn from(err: RayTracingPassError) -> Self {
+        match *err.inner {
+            RayTracingPassErrorInner::Device(e) => Self::Device(e),
+            RayTracingPassErrorInner::EncoderState(e) => Self::State(e),
+            RayTracingPassErrorInner::MissingFeatures(e) => Self::MissingFeatures(e),
+            _ => MissingFeatures(wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES).into(),
+        }
+    }
 }
 
 impl From<InvalidOrDestroyedResourceError> for CommandEncoderError {
@@ -1873,6 +2091,36 @@ impl From<InvalidOrDestroyedResourceError> for CommandEncoderError {
         match err {
             InvalidOrDestroyedResourceError::InvalidResource(e) => Self::InvalidResource(e),
             InvalidOrDestroyedResourceError::DestroyedResource(e) => Self::DestroyedResource(e),
+        }
+    }
+}
+
+/// The first error of an encoder. The encoder's `finish` reports it, and the
+/// submission of its command buffer reports it again.
+#[derive(Clone, Debug, Error)]
+pub enum EncoderError {
+    /// Every encoder that ends or that a pass locks holds one, so it takes no
+    /// block of its own.
+    #[error(transparent)]
+    State(EncoderStateError),
+    #[error(transparent)]
+    First(Arc<CommandEncoderError>),
+}
+
+impl<E: Into<CommandEncoderError>> From<E> for EncoderError {
+    fn from(error: E) -> Self {
+        match error.into() {
+            CommandEncoderError::State(state) => Self::State(state),
+            error => Self::First(Arc::new(error)),
+        }
+    }
+}
+
+impl WebGpuError for EncoderError {
+    fn webgpu_error_type(&self) -> ErrorType {
+        match self {
+            Self::State(state) => state.webgpu_error_type(),
+            Self::First(error) => error.webgpu_error_type(),
         }
     }
 }
@@ -1915,11 +2163,13 @@ impl WebGpuError for CommandEncoderError {
             Self::Transfer(e) => e.webgpu_error_type(),
             Self::Clear(e) => e.webgpu_error_type(),
             Self::Query(e) => e.webgpu_error_type(),
+            #[cfg(feature = "ray-tracing")]
             Self::BuildAccelerationStructure(e) => e.webgpu_error_type(),
             Self::TransitionResources(e) => e.webgpu_error_type(),
             Self::ResourceUsage(e) => e.webgpu_error_type(),
             Self::ComputePass(e) => e.webgpu_error_type(),
             Self::RenderPass(e) => e.webgpu_error_type(),
+            #[cfg(feature = "ray-tracing")]
             Self::RayTracingPass(e) => e.webgpu_error_type(),
         }
     }

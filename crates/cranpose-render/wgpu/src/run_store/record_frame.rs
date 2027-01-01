@@ -22,7 +22,7 @@ const RECORD_FRAMED: u32 = 1 << 25;
 // The band class of a framed record's draw: a strip of four quads. A quad of
 // the same draw leaves its later vertices on its last corner, so it draws
 // as before.
-const FRAME_CLASS: u8 = 2;
+pub(super) const FRAME_CLASS: u8 = 2;
 const STROKE_KIND_BIT: u8 = 1 << FRAGMENT_KIND_STROKE;
 // The least pixels of a stroke's hole that repay its frame. On a Mali-G31 the
 // frame costs 1,500 cycles more than the quad: its vertices, and the pixels

@@ -100,6 +100,24 @@ export async function checkImeFocus({send, until, evaluate, report, url}) {
     await until(`!!document.querySelector('[aria-label="Passphrase"]')`);
     assert.equal(await evaluate(`document.querySelector('[aria-label="Passphrase"]').value`),
         "robot-secret-value", "an unfocused native password editor must reflect its application value");
+    // Whether the application takes a paste of 'text' with a picture and 'html'.
+    const pastes = (text, html) => evaluate(`(() => {
+        const copied = new DataTransfer();
+        copied.setData('text/plain', ${JSON.stringify(text)});
+        if (${JSON.stringify(html)}) copied.setData('text/html', ${JSON.stringify(html)});
+        copied.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'photo.png', {type: 'image/png'}));
+        const paste = new ClipboardEvent('paste', {clipboardData: copied, bubbles: true, cancelable: true});
+        document.querySelector('[aria-label="Notes"]').dispatchEvent(paste);
+        return paste.defaultPrevented;
+    })()`);
+    await evaluate(`document.querySelector('[aria-label="Notes"]').focus()`);
+    assert.equal(await pastes("2 cells", "<td>2 cells</td>"), false,
+        "the browser pastes text that was copied with a picture of itself");
+    assert.equal(await pastes("photo.png", ""), true, "the application takes a copied file");
+    await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Pasted: photo.png')`);
+    assert.equal(await evaluate(`document.querySelector('[aria-label="Notes"]').value`), "initial",
+        "the name of a copied file stays out of the field");
+    report.push("a copied file reaches the application and copied text the focused field");
     await evaluate(`document.querySelector('[aria-label="Notes"]').focus()`);
     await send("Input.dispatchKeyEvent", {type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9});
     await send("Input.dispatchKeyEvent", {type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9});

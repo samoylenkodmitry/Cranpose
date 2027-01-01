@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
-use cranpose_render_wgpu::pipelines_created;
+use cranpose_render_wgpu::{CompileHoldGuard, pipelines_created, pipelines_created_off_frame};
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, DrawScope, DrawScopeDefault,
     DrawStyle, GraphicsLayer, LayerShape, Path, Point, Rect, RoundedCornerShape, Size, Stroke,
@@ -85,7 +85,8 @@ fn first_frame_after(records: &[u8]) -> (u64, Vec<u8>) {
     first_frame_after_at(records, (WIDTH, HEIGHT))
 }
 
-/// [`first_frame_after`] for a launch whose target is `viewport` pixels.
+/// [`first_frame_after`] for a launch whose target is `viewport` logical
+/// pixels.
 fn first_frame_after_at(records: &[u8], viewport: (u32, u32)) -> (u64, Vec<u8>) {
     let mut renderer = support::LockedRenderer::beside_locked().expect("a later renderer");
     renderer.build_first_screen_pipelines(records, viewport);
@@ -98,6 +99,23 @@ fn first_frame_after_at(records: &[u8], viewport: (u32, u32)) -> (u64, Vec<u8>) 
     let built = pipelines_created();
     let frame = support::capture_graph(&mut renderer, &screen(), WIDTH, HEIGHT);
     (pipelines_created() - built, frame.pixels)
+}
+
+// Draws `graph` until two frames in a row ask for no further pipeline. A frame
+// that draws everything may still ask for some that draw the same picture
+// faster. The frame that finds them built lets the next one draw with them.
+fn draw_until_nothing_new(renderer: &mut support::LockedRenderer, graph: &LayerNode) {
+    let mut quiet_frames = 0;
+    while quiet_frames < 2 {
+        let built = pipelines_created_off_frame();
+        support::capture_graph_settled(renderer, graph, WIDTH, HEIGHT);
+        support::wait_for_background_compiler_idle();
+        quiet_frames = if pipelines_created_off_frame() == built {
+            quiet_frames + 1
+        } else {
+            0
+        };
+    }
 }
 
 #[test]
@@ -151,7 +169,7 @@ fn bytes_that_open_no_first_screen_build_nothing() {
     };
     let built = pipelines_created();
     renderer.build_first_screen_pipelines(b"no first screen", (WIDTH, HEIGHT));
-    renderer.build_first_screen_pipelines(b"CPF2", (WIDTH, HEIGHT));
+    renderer.build_first_screen_pipelines(b"CPF3", (WIDTH, HEIGHT));
     assert_eq!(pipelines_created(), built);
 }
 
@@ -187,6 +205,118 @@ fn a_launch_builds_the_first_screen_recorded_nearest_its_size() {
         first_frame_after_at(&records, (WIDTH * 3, HEIGHT * 3)).0 > 0,
         "a launch nearer the large size builds the gradient's set instead"
     );
+}
+
+// A computer under load draws a first screen in parts, some of them more than two
+// seconds after its first frame. A run that records it waits for them all.
+#[test]
+fn a_recorded_first_screen_lasts_until_it_draws_with_nothing_new() {
+    const PART: Duration = Duration::from_millis(1500);
+    let Ok(mut recorded) = support::headless_renderer() else {
+        return;
+    };
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
+    recorded.settle_first_screen();
+    support::capture_graph(
+        &mut recorded,
+        &gradient_screen(WIDTH, HEIGHT),
+        WIDTH,
+        HEIGHT,
+    );
+    clock.advance(PART);
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(PART);
+    assert!(
+        recorded.first_screen_pipelines().is_none(),
+        "the first screen ends although its last part came late"
+    );
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(PART);
+    let records = recorded
+        .first_screen_pipelines()
+        .expect("a frame that draws with nothing new holds the first screen no longer");
+    assert_eq!(
+        first_frame_after(&records).0,
+        0,
+        "a launch builds the late part ahead of its first frame"
+    );
+}
+
+// A computer without a GPU may take longer for one frame than a first screen
+// lasts. A run that records it waits for what that frame left out.
+#[test]
+fn a_recorded_first_screen_outlasts_a_slow_frame_that_left_draws_out() {
+    const SLOW_FRAME: Duration = Duration::from_secs(5);
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("slow-recording-run.bin");
+    let Ok(mut recorded) = support::LockedRenderer::beside_locked_compiling_in_background() else {
+        return;
+    };
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
+    recorded.settle_first_screen();
+    let hold = CompileHoldGuard::install();
+    support::capture_graph(&mut recorded, &screen(), WIDTH, HEIGHT);
+    clock.advance(SLOW_FRAME);
+    assert!(
+        recorded.first_screen_pipelines().is_none(),
+        "the first screen ends although its frame left draws out"
+    );
+    drop(hold);
+    draw_until_nothing_new(&mut recorded, &screen());
+    clock.advance(SLOW_FRAME);
+    let records = recorded
+        .first_screen_pipelines()
+        .expect("a frame that draws everything lets the first screen end");
+    assert_eq!(
+        first_frame_after(&records).0,
+        0,
+        "a launch builds what the slow frame left out ahead of its first frame"
+    );
+}
+
+// A phone and a desktop window can have as many device pixels: the launch
+// builds the set drawn at its own logical size.
+#[test]
+fn a_launch_picks_the_first_screen_by_its_logical_size() {
+    const DENSITY: u32 = 4;
+    let Ok(mut dense) = support::headless_renderer() else {
+        return;
+    };
+    let backend = dense
+        .try_device()
+        .expect("GPU initialized")
+        .adapter_info()
+        .backend;
+    let mut wide = support::LockedRenderer::beside_locked().expect("a second renderer");
+    let device = (WIDTH * DENSITY, HEIGHT * DENSITY);
+    support::capture_graph_with_scale(&mut dense, &screen(), device.0, device.1, DENSITY as f32);
+    let gradient = gradient_screen(device.0, device.1);
+    support::capture_graph(&mut wide, &gradient, device.0, device.1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let [dense, wide] =
+        [dense, wide].map(|renderer| renderer.first_screen_pipelines().expect("the screen ended"));
+
+    let picks = |records: &[u8], drawn: &[u8], viewport| {
+        cranpose_render_wgpu::WgpuRenderer::first_screen_pipelines_covered(
+            records, drawn, backend, viewport,
+        )
+    };
+    for records in [[&dense[..], &wide].concat(), [&wide[..], &dense].concat()] {
+        for (viewport, own, other) in [((WIDTH, HEIGHT), &dense, &wide), (device, &wide, &dense)] {
+            assert!(
+                picks(&records, own, viewport),
+                "a launch at {viewport:?} logical pixels builds the screen drawn there"
+            );
+            assert!(
+                !picks(&records, other, viewport),
+                "a launch at {viewport:?} logical pixels builds no other screen"
+            );
+        }
+    }
 }
 
 fn liquid_glass_screen() -> LayerNode {

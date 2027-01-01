@@ -80,13 +80,13 @@ pub struct AppContext {
     last_fling_velocity_bits: Cell<u32>,
     scroll_motion_contexts: crate::scroll::ScrollMotionContextStore,
     lazy_prefetch: crate::lazy_prefetch::LazyPrefetchState,
-    layout_node_registry: crate::widgets::nodes::LayoutNodeRegistryState,
+    pub(crate) layout_node_registry: crate::widgets::nodes::LayoutNodeRegistryState,
     pointer_dispatch: crate::dirty_node_queue::DirtyNodeQueue,
     mouse_input: crate::mouse_input::MouseInputQueue,
     pointer_claim: Cell<Option<PointerClaim>>,
     focus_dispatch: crate::focus_dispatch::FocusInvalidationState,
     modal: crate::modal::ModalState,
-    modal_nodes: crate::modal_nodes::ModalNodes,
+    pub(crate) modal_nodes: crate::modal_nodes::ModalNodes,
     pub(crate) semantics_layout: crate::semantics_layout_log::SemanticsLayoutLog,
     hosted_popups: crate::widgets::popup::HostedPopupRegistries,
     pub(crate) semantics_dispatch: crate::dirty_node_queue::DirtyNodeQueue,
@@ -209,6 +209,11 @@ impl AppContext {
 
     pub(crate) fn id(&self) -> AppContextId {
         self.id
+    }
+
+    #[inline]
+    pub(crate) fn note_render_invalidation(&self) {
+        self.state.render_invalidated.set(true);
     }
 
     pub(crate) fn mouse_input(&self) -> &crate::mouse_input::MouseInputQueue {
@@ -555,15 +560,8 @@ pub(crate) fn enter_app_context_by_id<R>(id: AppContextId, f: impl FnOnce() -> R
 }
 
 pub(crate) fn current_app_context() -> Option<Rc<AppContext>> {
-    crate::thread_state::try_with(|state| {
-        if let Some(last) = state.app_context_stack.borrow().last()
-            && let Some(context) = last.upgrade()
-        {
-            return Some(context);
-        }
-        display_scale::prune_app_context_stack(state)
-    })
-    .flatten()
+    crate::thread_state::try_with(|state| state.app_context_stack.borrow().last().cloned())
+        .flatten()
 }
 
 #[doc(hidden)]
@@ -571,15 +569,11 @@ pub fn has_current_app_context() -> bool {
     current_app_context().is_some()
 }
 
-pub(crate) fn require_current_app_context(operation: &str) -> Rc<AppContext> {
-    if let Some(context) = current_app_context() {
-        return context;
-    }
-    require_current_app_context_without_scope(operation)
-}
+pub(crate) use display_scale::require_current_app_context_without_scope;
 
-fn require_current_app_context_without_scope(operation: &str) -> Rc<AppContext> {
-    panic!("{operation} requires an active AppContext")
+pub(crate) fn require_current_app_context(operation: &str) -> Rc<AppContext> {
+    display_scale::active_app_context_fast()
+        .unwrap_or_else(|| require_current_app_context_without_scope(operation))
 }
 
 fn with_render_state<R>(f: impl FnOnce(&RenderState) -> R) -> R {
@@ -659,16 +653,6 @@ pub(crate) fn layout_frame_arena_placement_scratch_count() -> usize {
         .layout_frame_arena
         .borrow()
         .available_placement_scratch_count()
-}
-
-/// Runs `f` on the current app context's layout node registry and returns
-/// that context's id.
-pub(crate) fn with_current_layout_node_registry(
-    f: impl FnOnce(&crate::widgets::nodes::LayoutNodeRegistryState),
-) -> AppContextId {
-    let context = require_current_app_context("layout node registry access");
-    f(&context.layout_node_registry);
-    context.id
 }
 
 pub(crate) fn with_layout_node_registry<R>(

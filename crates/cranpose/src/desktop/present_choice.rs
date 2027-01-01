@@ -41,6 +41,9 @@ const LEAVE_THREAD_AT: f64 = 0.75;
 // startup frames and sparse updates stay inline.
 const LAUNCH_TAKE_DWELL: Duration = Duration::from_millis(200);
 const MIN_LAUNCH_FRAMES: u32 = 8;
+// Consecutive back-to-back over-budget frames past Frame 0 that prove a
+// launch saturates the display inline without waiting out `LAUNCH_TAKE_DWELL`.
+const LAUNCH_HEAVY_STREAK: u32 = 4;
 // How long a mode stays after a move or a cancelled move before weighing
 // another change, so a switch's own first frames and work near either share
 // decide nothing.
@@ -53,8 +56,70 @@ const WORK_WEIGHT: f64 = 1.0 / 16.0;
 
 #[derive(Clone, Copy)]
 enum Dwell {
-    Launch { since: Option<Instant> },
-    Settled { since: Instant },
+    Launch {
+        since: Option<Instant>,
+        last: Option<Instant>,
+        heavy_streak: u32,
+    },
+    Settled {
+        since: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DwellVerdict {
+    Wait,
+    Settled,
+    FastLaunchTake,
+}
+
+impl Dwell {
+    fn step(
+        &mut self,
+        (work, now): (Duration, Instant),
+        interval: Duration,
+        frames: u32,
+        heading: PresentMode,
+    ) -> DwellVerdict {
+        let over_budget = work.as_secs_f64() > interval.as_secs_f64() * TAKE_THREAD_AT;
+        match self {
+            Self::Launch {
+                since: Some(since),
+                last,
+                heavy_streak,
+            } => {
+                let max_gap = work.saturating_add(interval.saturating_mul(2));
+                let back_to_back =
+                    last.is_none_or(|prev| now.saturating_duration_since(prev) <= max_gap);
+                *heavy_streak = if !over_budget {
+                    0
+                } else if *heavy_streak == 0 || back_to_back {
+                    heavy_streak.saturating_add(1)
+                } else {
+                    1
+                };
+                *last = Some(now);
+                if heading == PresentMode::Inline && *heavy_streak >= LAUNCH_HEAVY_STREAK {
+                    return DwellVerdict::FastLaunchTake;
+                }
+                if frames >= MIN_LAUNCH_FRAMES
+                    && now.saturating_duration_since(*since) >= LAUNCH_TAKE_DWELL
+                {
+                    DwellVerdict::Settled
+                } else {
+                    DwellVerdict::Wait
+                }
+            }
+            Self::Launch { since: None, .. } => DwellVerdict::Wait,
+            Self::Settled { since } => {
+                if now.saturating_duration_since(*since) >= SWITCH_DWELL {
+                    DwellVerdict::Settled
+                } else {
+                    DwellVerdict::Wait
+                }
+            }
+        }
+    }
 }
 
 pub(super) struct PresentChoice {
@@ -80,7 +145,11 @@ impl PresentChoice {
             policy,
             work_ms: 0.0,
             frames: 0,
-            dwell: Dwell::Launch { since: None },
+            dwell: Dwell::Launch {
+                since: None,
+                last: None,
+                heavy_streak: 0,
+            },
         }
     }
 
@@ -112,8 +181,12 @@ impl PresentChoice {
         }
         // Frame 0 carries first-launch composition, shader and atlas setup;
         // anchor the launch clock here and exclude it from steady work.
-        if matches!(self.dwell, Dwell::Launch { since: None }) {
-            self.dwell = Dwell::Launch { since: Some(now) };
+        if matches!(self.dwell, Dwell::Launch { since: None, .. }) {
+            self.dwell = Dwell::Launch {
+                since: Some(now),
+                last: Some(now),
+                heavy_streak: 0,
+            };
             return None;
         }
         let interval_ms = interval.as_secs_f64() * 1000.0;
@@ -124,29 +197,27 @@ impl PresentChoice {
             self.work_ms + (sample_ms - self.work_ms) * WORK_WEIGHT
         };
         self.frames = self.frames.saturating_add(1);
-        let settled = match self.dwell {
-            Dwell::Launch { since: Some(since) } => {
-                self.frames >= MIN_LAUNCH_FRAMES
-                    && now.saturating_duration_since(since) >= LAUNCH_TAKE_DWELL
-            }
-            Dwell::Launch { since: None } => false,
-            Dwell::Settled { since } => now.saturating_duration_since(since) >= SWITCH_DWELL,
-        };
-        if !settled {
-            return None;
-        }
-        let next = match heading {
-            PresentMode::Inline if self.work_ms > interval_ms * TAKE_THREAD_AT => {
+        let verdict = self.dwell.step((work, now), interval, self.frames, heading);
+        let next = match (verdict, heading) {
+            (DwellVerdict::FastLaunchTake, PresentMode::Inline) => PresentMode::Thread,
+            (DwellVerdict::Settled, PresentMode::Inline)
+                if self.work_ms > interval_ms * TAKE_THREAD_AT =>
+            {
                 PresentMode::Thread
             }
-            PresentMode::Thread if self.work_ms < interval_ms * LEAVE_THREAD_AT => {
+            (DwellVerdict::Settled, PresentMode::Thread)
+                if self.work_ms < interval_ms * LEAVE_THREAD_AT =>
+            {
                 PresentMode::Inline
             }
             _ => return None,
         };
+        let reported_ms = match verdict {
+            DwellVerdict::FastLaunchTake => self.work_ms.max(sample_ms),
+            DwellVerdict::Settled | DwellVerdict::Wait => self.work_ms,
+        };
         log::info!(
-            "[present-thread] work {:.2} ms a frame, display interval {interval_ms:.2} ms: {next:?}",
-            self.work_ms
+            "[present-thread] work {reported_ms:.2} ms a frame, display interval {interval_ms:.2} ms: {next:?}",
         );
         Some(next)
     }

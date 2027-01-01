@@ -7,8 +7,10 @@ use cranpose_core::{MutableState, mutableStateOf, remember, with_key};
 use cranpose_macros::composable;
 use cranpose_ui::{
     Alignment, Indication, Modifier, SemanticsWidgetRole, Size, UiString, VerticalAlignment,
+    rememberScrollState,
     text::FontWeight,
     widgets::{Box, BoxSpec, Column, ColumnSpec, FlowRow, FlowSpec, Row, RowSpec, Spacer, Text},
+    window_insets,
 };
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Point, Rect, Stroke};
 
@@ -35,6 +37,7 @@ const BUTTON: f32 = 44.0;
 // strokes 2.2 thick with round ends.
 const CROSS: &str = "M12 10.3L19.42 2.88A1.2 1.2 0 0 1 21.12 4.58L13.7 12L21.12 19.42A1.2 1.2 0 0 1 19.42 21.12L12 13.7L4.58 21.12A1.2 1.2 0 0 1 2.88 19.42L10.3 12L2.88 4.58A1.2 1.2 0 0 1 4.58 2.88z";
 const LABEL_GAP: f32 = 5.4;
+const TAB_GAP: f32 = 15.0;
 // The dark panel's labels take this share of the secondary label's opacity.
 const DARK_LABEL: f32 = 0.63;
 const FIELD_GAP: f32 = 16.0;
@@ -84,16 +87,21 @@ impl LiquidColorPickerState {
         self.swatches.get().to_vec()
     }
 
-    /// Shows `swatches` in the row at the bottom.
+    /// Shows `swatches` in the row at the bottom. Colors with the same hex code
+    /// and opacity are one swatch, the first of them.
     pub fn set_swatches(&self, swatches: impl IntoIterator<Item = Color>) {
-        self.swatches.set(swatches.into_iter().collect());
+        let mut row: Vec<Color> = Vec::new();
+        for color in swatches {
+            if !row.iter().any(|&swatch| levels(swatch) == levels(color)) {
+                row.push(color);
+            }
+        }
+        self.swatches.set(row.into());
     }
 
     fn add(&self, color: Color) {
         let swatches = self.swatches.get_non_reactive();
-        if !swatches.contains(&color) {
-            self.set_swatches(swatches.iter().copied().chain([color]));
-        }
+        self.set_swatches(swatches.iter().copied().chain([color]));
     }
 
     fn remove(&self, color: Color) {
@@ -178,23 +186,45 @@ pub fn LiquidColorPickerSheet(
         };
         let spec = spec.clone();
         let closing = closing.clone();
+        let line = Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(MARGIN, 0.0);
         Column(
-            Modifier::empty()
-                .fill_max_width()
-                .padding_symmetric(MARGIN, 0.0),
+            Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
             move || {
                 let closing = closing.clone();
-                Header(spec.title.clone(), Rc::new(move || closing.hide()));
-                Pages(picker.clone());
-                if spec.supports_opacity {
-                    Spacer(Modifier::empty().height(SLIDER_GAP));
-                    LabeledSlider(UiString::Opacity.resolve(), picker.opacity());
-                }
-                Spacer(Modifier::empty().height(21.7));
-                Swatches(picker.clone());
+                let (title, page) = (spec.title.clone(), picker.state.page);
+                Column(line.clone(), ColumnSpec::default(), move || {
+                    let closing = closing.clone();
+                    Header(title.clone(), Rc::new(move || closing.hide()));
+                    Tabs(page);
+                });
+                Controls(line.clone(), picker.clone(), spec.supports_opacity);
             },
         );
+    });
+}
+
+// All below the tabs. It scrolls in a window that is too low for it.
+#[composable(no_skip)]
+fn Controls(line: Modifier, picker: Picker, has_opacity: bool) {
+    let scroll = rememberScrollState!(0.0);
+    // The home indicator of iOS leaves this room below the swatches.
+    let low = (MARGIN - window_insets().combined().bottom).max(0.0);
+    let modifier = Modifier::empty()
+        .weight_with_fill(1.0, false)
+        .vertical_scroll(scroll, false)
+        .then(line)
+        .padding_each(0.0, TAB_GAP, 0.0, low);
+    Column(modifier, ColumnSpec::default(), move || {
+        PageControls(picker.clone());
+        if has_opacity {
+            Spacer(Modifier::empty().height(SLIDER_GAP));
+            LabeledSlider(UiString::Opacity.resolve(), picker.opacity());
+        }
+        Spacer(Modifier::empty().height(21.7));
+        Swatches(picker.clone());
     });
 }
 
@@ -293,10 +323,8 @@ impl Channel {
     }
 }
 
-// The line with the pages and the page below it.
-#[composable(no_skip)]
-fn Pages(picker: Picker) {
-    let page = picker.state.page;
+#[composable]
+fn Tabs(page: MutableState<Page>) {
     let shown = PAGES
         .iter()
         .position(|&(candidate, _)| candidate == page.get())
@@ -311,8 +339,11 @@ fn Pages(picker: Picker) {
             }
         },
     );
-    Spacer(Modifier::empty().height(15.0));
-    let page = PAGES[shown].0;
+}
+
+#[composable(no_skip)]
+fn PageControls(picker: Picker) {
+    let page = picker.state.page.get();
     Box(
         Modifier::empty()
             .fill_max_width()

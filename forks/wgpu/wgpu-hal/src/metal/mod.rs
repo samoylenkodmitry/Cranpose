@@ -60,13 +60,13 @@ use objc2::{
 use objc2_foundation::{ns_string, NSString};
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBinaryArchive, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandQueue,
-    MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode, MTLDepthClipMode,
-    MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType, MTLLanguageVersion, MTLLibrary,
-    MTLPrimitiveType, MTLReadWriteTextureTier, MTLRenderCommandEncoder, MTLRenderPipelineState,
-    MTLRenderStages, MTLResidencySet, MTLResource, MTLResourceUsage, MTLSamplerState,
-    MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType, MTLTriangleFillMode, MTLWinding,
+    MTLBinaryArchive, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer,
+    MTLCullMode, MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
+    MTLLanguageVersion, MTLLibrary, MTLOrigin, MTLPrimitiveType, MTLReadWriteTextureTier,
+    MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResidencySet, MTLResource,
+    MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
+    MTLTriangleFillMode, MTLWinding,
 };
 use objc2_quartz_core::CAMetalLayer;
 use wgpu_sync::{atomic, Condvar, Mutex, OnceCell, RwLock};
@@ -930,6 +930,36 @@ impl crate::Queue for Queue {
             }
         });
         Ok(())
+    }
+
+    unsafe fn copy_presented(&self, surface: &Surface, from: u64, to: &SurfaceTexture) -> bool {
+        let Some(from) = surface.presented_texture(from) else {
+            return false;
+        };
+        let to = &to.texture.raw;
+        let size = |texture: &ProtocolObject<dyn MTLTexture>| MTLSize {
+            width: texture.width(),
+            height: texture.height(),
+            depth: 1,
+        };
+        if size(&from) != size(to) || from.pixelFormat() != to.pixelFormat() {
+            return false;
+        }
+        autoreleasepool(|_| {
+            // Committed at once, as in `present`.
+            let command_buffer = self.shared.raw.commandBuffer().unwrap();
+            command_buffer.setLabel(Some(ns_string!("(wgpu internal) Copy Presented Image")));
+            let encoder = command_buffer.blitCommandEncoder().unwrap();
+            let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+            unsafe {
+                encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    &from, 0, 0, origin, size(&from), to, 0, 0, origin,
+                );
+            }
+            encoder.endEncoding();
+            command_buffer.commit();
+        });
+        true
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {

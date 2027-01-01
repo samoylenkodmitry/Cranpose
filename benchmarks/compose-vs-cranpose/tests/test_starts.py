@@ -52,8 +52,10 @@ class Launcher(measure.Device):
     def __init__(self, answer):
         super().__init__('serial')
         self.answer = answer
+        self.commands = []
 
     def shell(self, *args, timeout=120, check=True):
+        self.commands.append(args)
         if args[:2] == ('sh', '-c') and 'am start' in args[2]:
             # The device's clock, read in the same shell right before the start.
             return '1000.0 2000.0\n' + self.answer
@@ -68,6 +70,13 @@ class LaunchTest(unittest.TestCase):
         with patch.object(measure.time, 'sleep'):
             launched = measure.launch(Launcher(TIMED_OUT), 'maui', 'gauntlet')
         self.assertEqual(launched, ({'WaitTime': 10061, 'uptime_s': 1000.0}, 4321))
+
+    def test_the_device_has_no_write_pending_when_an_app_starts(self):
+        phone = Launcher(TIMED_OUT)
+        with patch.object(measure.time, 'sleep'):
+            measure.launch(phone, 'maui', 'gauntlet')
+        start = next(index for index, command in enumerate(phone.commands) if 'am start' in ' '.join(command))
+        self.assertEqual(phone.commands[start - 1], ('sync',), 'nothing comes between the sync and the start')
 
     def test_a_start_the_system_refused_fails(self):
         with patch.object(measure.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'launch failed'):
@@ -123,7 +132,7 @@ class StartsApartTest(unittest.TestCase):
 
         args = SimpleNamespace(max_pairs=4, load='heavy', extra='', output=Path('results'))
         with patch.object(ab.AppTarget, 'reset', reset), patch.object(ab, 'measure_run', measure_run):
-            scenario = ab.compare_scenario(None, 'gauntlet', ['cranpose-release', 'cranpose'], args)
+            scenario = ab.compare_scenario(None, 'gauntlet', ['cranpose-release', 'cranpose'], args, False)
         self.assertEqual(events[:6], [('reset', 'cranpose-release'), ('first', 'cranpose-release'),
                                       ('second', 'cranpose-release'), ('reset', 'cranpose'),
                                       ('first', 'cranpose'), ('second', 'cranpose')])

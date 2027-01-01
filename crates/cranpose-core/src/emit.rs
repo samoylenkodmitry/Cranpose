@@ -1,21 +1,67 @@
-use std::any::TypeId;
-
-use smallvec::SmallVec;
-
+#[cfg(target_arch = "wasm32")]
+use crate::recycled_node::take_once;
 use crate::{
-    Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
-    PassCommands, RecyclableEmit, RecyclableShell, debug_scope_label, join_made_children,
-    memory_applier::EmittedNode, slot::NodeSlotUpdate,
+    Applier, ApplierGuard, ChildPlace, Command, Composer, DirtyBubble, MemoryApplier, MutableState,
+    Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, PassCommands, RecyclableShell,
+    composer::ParentStack, debug_scope_label, join_made_children, memory_applier::EmittedNode,
+    recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
+enum BorrowedApplier<'a> {
+    Memory(ApplierGuard<'a, MemoryApplier>),
+    Generic(ApplierGuard<'a, dyn Applier>),
+}
+
+#[derive(Clone, Copy)]
 enum ReusedParent {
     Attached(Option<NodeId>),
     WithoutFrame(Option<NodeId>),
 }
 
+fn noop_on_reuse<N>(_: (), _: &mut N) {}
+
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
+    #[inline]
+    pub(crate) fn parent_stack(&self) -> std::cell::RefMut<'_, ParentStack> {
+        self.core.parent_stack.borrow_mut()
+    }
+
+    #[inline]
+    pub(crate) fn borrow_applier(&self) -> ApplierGuard<'_, dyn Applier> {
+        self.core.applier.borrow_dyn()
+    }
+
+    #[inline]
+    fn borrow_applier_fast(&self) -> BorrowedApplier<'_> {
+        if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            BorrowedApplier::Memory(memory_host.borrow_typed())
+        } else {
+            BorrowedApplier::Generic(self.borrow_applier())
+        }
+    }
+
+    pub(crate) fn clear_parent_stack(&self) {
+        self.parent_stack().clear();
+        self.core.made_parent.set(None);
+    }
+
+    #[inline]
+    pub(crate) fn current_parent_hint(&self) -> Option<NodeId> {
+        if let Some(parent) = self.core.made_parent.get() {
+            return Some(parent);
+        }
+        self.current_parent_hint_slow()
+    }
+
+    fn current_parent_hint_slow(&self) -> Option<NodeId> {
+        let stack = self.core.parent_stack.borrow();
+        let stack_hint = stack
+            .top()
+            .and_then(|frame| (!frame.synthetic_root).then_some(frame.id));
+        stack_hint.or_else(|| self.core.recompose_parent_hint.get())
+    }
+
     fn planned_node_parent(&self, id: NodeId) -> Option<NodeId> {
         if let Some(parent) = self.current_parent_hint().filter(|parent| *parent != id) {
             return Some(parent);
@@ -41,10 +87,8 @@ impl Composer {
     pub fn use_state<T: Clone + 'static>(&self, init: impl FnOnce() -> T) -> MutableState<T> {
         let source = crate::caller_location_key();
         let runtime = self.runtime_handle();
-        let state = self.with_slot_session_mut(|slots| {
-            slots.remember(source, || {
-                OwnedMutableState::with_runtime(init(), runtime.clone())
-            })
+        let state = self.remember_at(source, || {
+            OwnedMutableState::with_runtime(init(), runtime.clone())
         });
         state.with(OwnedMutableState::handle)
     }
@@ -55,44 +99,70 @@ impl Composer {
         })
     }
 
-    fn emit_node_with<N: Node + 'static, S, R>(
+    #[inline]
+    fn try_reuse_slot<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
         state: S,
-        insert_node: impl FnOnce(S, &mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
         on_reuse: impl FnOnce(S, &mut N) -> R,
-    ) -> (NodeId, R) {
+    ) -> Result<(NodeId, R), S> {
+        match self.peek_node_for_emit(source, 0) {
+            Some(found) => self.try_reuse_emitted_node::<N, S, R>(source, found, state, on_reuse),
+            None => Err(state),
+        }
+    }
+
+    #[inline(never)]
+    fn try_reuse_emitted_node<N: Node + 'static, S, R>(
+        &self,
+        source: crate::Key,
+        mut found: crate::slot::FoundNodeRecord,
+        state: S,
+        on_reuse: impl FnOnce(S, &mut N) -> R,
+    ) -> Result<(NodeId, R), S> {
         let mut skip = 0;
         loop {
-            let Some(found) =
-                self.with_slot_session_mut(|slots| slots.peek_node_record_by_source(source, skip))
-            else {
-                return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
-                    insert_node(state, applier, mount_parent)
-                });
-            };
             let id = found.id;
             let stale_root = self.stale_root_parent_id();
-            let mut applier = self.borrow_applier();
-            if let Some(root_parent) = stale_root
-                && applier.get_ref(root_parent).is_err()
-            {
-                self.pop_stale_root_parent();
-            }
-            let node = if let Some(memory) = applier.as_memory_applier_mut() {
-                memory
-                    .typed_mut_with_generation::<N>(id)
-                    .and_then(|(node, generation)| (generation == found.generation).then_some(node))
-            } else if applier.node_generation(id) == found.generation {
-                applier
-                    .get_mut(id)
-                    .ok()
-                    .and_then(|node| node.as_any_mut().downcast_mut::<N>())
-            } else {
-                None
+            let mut applier = self.borrow_applier_fast();
+            let node = match &mut applier {
+                BorrowedApplier::Memory(memory) => {
+                    if let Some(root_parent) = stale_root
+                        && memory.get_ref(root_parent).is_err()
+                    {
+                        self.pop_stale_root_parent();
+                    }
+                    memory
+                        .typed_mut_with_generation::<N>(id)
+                        .and_then(|(node, generation)| {
+                            (generation == found.generation).then_some(node)
+                        })
+                }
+                BorrowedApplier::Generic(generic) => {
+                    let generic = &mut **generic;
+                    if let Some(root_parent) = stale_root
+                        && generic.get_ref(root_parent).is_err()
+                    {
+                        self.pop_stale_root_parent();
+                    }
+                    if let Some(memory) = generic.as_memory_applier_mut() {
+                        memory
+                            .typed_mut_with_generation::<N>(id)
+                            .and_then(|(node, generation)| {
+                                (generation == found.generation).then_some(node)
+                            })
+                    } else {
+                        reuse_in_generic_applier::<N>(generic, id, found.generation)
+                    }
+                }
             };
             let Some(node) = node else {
+                drop(applier);
                 skip += 1;
+                let Some(next) = self.peek_node_for_retry(source, found, skip) else {
+                    return Err(state);
+                };
+                found = next;
                 continue;
             };
             if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
@@ -101,39 +171,92 @@ impl Composer {
             let parent = self.attach_reused_node(id, node);
             let result = on_reuse(state, node);
             drop(applier);
-            let parent_id = match parent {
-                ReusedParent::Attached(parent_id) => parent_id,
-                ReusedParent::WithoutFrame(existing_parent) => {
-                    self.attach_reused_without_parent_frame(id, existing_parent)
-                }
-            };
-            let recorded = self
-                .with_slot_session_mut(|slots| slots.adopt_node_record(found, parent_id, source));
-            self.finish_adopted_slot_record(id, found.generation, recorded);
-            return (id, result);
+            if !matches!(
+                parent,
+                ReusedParent::Attached(parent_id) if found.matches_attached_parent(parent_id)
+            ) {
+                self.finish_reused_node(found, parent, source);
+            }
+            return Ok((id, result));
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn peek_node_for_retry(
+        &self,
+        source: crate::Key,
+        previous: crate::slot::FoundNodeRecord,
+        skip: usize,
+    ) -> Option<crate::slot::FoundNodeRecord> {
+        self.with_slot_session_mut(|slots| {
+            if previous.in_place {
+                slots.rewind_node_cursor();
+            }
+            slots.peek_node_for_emit(source, skip)
+        })
+    }
+
+    #[inline(never)]
+    fn finish_reused_node(
+        &self,
+        found: crate::slot::FoundNodeRecord,
+        parent: ReusedParent,
+        source: crate::Key,
+    ) {
+        let id = found.id;
+        let parent_id = match parent {
+            ReusedParent::Attached(parent_id) => parent_id,
+            ReusedParent::WithoutFrame(existing_parent) => {
+                self.attach_reused_without_parent_frame(id, existing_parent)
+            }
+        };
+        if found.matches_attached_parent(parent_id) {
+            return;
+        }
+        let recorded = self.with_slot_session_mut(|slots| {
+            if found.in_place {
+                slots.rewind_node_cursor();
+            }
+            slots.adopt_node_record(found, parent_id, source)
+        });
+        self.finish_adopted_slot_record(id, found.generation, recorded);
     }
 
     #[inline]
     fn stale_root_parent_id(&self) -> Option<NodeId> {
         let root = self.core.root.get()?;
-        let top = self.parent_stack().last().map(|frame| frame.id)?;
+        let top = self.parent_stack().top().map(|frame| frame.id)?;
         (top == root).then_some(root)
     }
 
     #[cold]
     #[inline(never)]
     fn pop_stale_root_parent(&self) {
-        self.parent_stack().pop();
+        let mut stack = self.parent_stack();
+        stack.pop();
+        self.core.made_parent.set(stack.top_made_parent());
         self.set_root(None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     fn attach_reused_node<N: Node + 'static>(&self, id: NodeId, node: &mut N) -> ReusedParent {
+        self.attach_reused_node_impl(id, node)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn attach_reused_node(&self, id: NodeId, node: &mut dyn Node) -> ReusedParent {
+        self.attach_reused_node_impl(id, node)
+    }
+
+    #[inline]
+    fn attach_reused_node_impl<N: Node + ?Sized>(&self, id: NodeId, node: &mut N) -> ReusedParent {
         let mut parent_stack = self.parent_stack();
-        if let Some(frame) = parent_stack.last_mut() {
-            let parent_id = frame.id;
-            let synthetic_root = frame.synthetic_root;
+        if let Some(mut top) = parent_stack.top_mut() {
+            let parent_id = top.frame.id;
+            let synthetic_root = top.frame.synthetic_root;
             if parent_id == id {
                 drop(parent_stack);
                 return ReusedParent::Attached(
@@ -144,17 +267,11 @@ impl Composer {
                         .or_else(|| node.parent()),
                 );
             }
-            if frame.attach_mode == ParentAttachMode::Made {
-                frame.attach_mode = ParentAttachMode::DeferredSync;
-            }
-            let attach_mode = frame.attach_mode;
-            let attached_before = frame.previous.get(frame.new_children.len()) == Some(&id);
-            if matches!(attach_mode, ParentAttachMode::DeferredSync) {
-                frame.new_children.push(id);
-            }
+            let joined = top.join_kept_child(id);
+            self.core.made_parent.set(None);
             drop(parent_stack);
 
-            if attached_before {
+            if joined.attached_before {
                 debug_assert!(
                     node.parent().is_none_or(|p| p == parent_id),
                     "a parent's previous child must name no other parent"
@@ -162,7 +279,7 @@ impl Composer {
             } else {
                 node.set_parent_for_bubbling(parent_id);
             }
-            if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
+            if joined.attach_mode == ParentAttachMode::ImmediateAppend {
                 self.queue_command(Command::AttachChild {
                     parent_id,
                     child_id: id,
@@ -179,9 +296,21 @@ impl Composer {
             );
         }
         drop(parent_stack);
-        ReusedParent::WithoutFrame(node.parent())
+        let existing_parent = node.parent();
+        if self.core.moved_depth.get() == 0
+            && let Some(parent_hint) = self.core.recompose_parent_hint.get()
+            && existing_parent == Some(parent_hint)
+            && parent_hint != id
+            && self.core.subcompose_stack.borrow().is_empty()
+        {
+            self.core.recompose_place.set(ChildPlace::After(id));
+            return ReusedParent::Attached(Some(parent_hint));
+        }
+        ReusedParent::WithoutFrame(existing_parent)
     }
 
+    #[cold]
+    #[inline(never)]
     fn attach_reused_without_parent_frame(
         &self,
         id: NodeId,
@@ -243,17 +372,26 @@ impl Composer {
         expected_generation: u32,
         recorded: NodeSlotUpdate,
     ) {
+        if let NodeSlotUpdate::Reused {
+            id: recorded_id,
+            generation,
+        } = recorded
+        {
+            debug_assert_eq!(recorded_id, id, "adopted slot must keep node id");
+            debug_assert_eq!(
+                generation, expected_generation,
+                "adopted slot must keep node generation"
+            );
+            return;
+        }
+        self.report_unexpected_adopted_slot(id, recorded);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_unexpected_adopted_slot(&self, id: NodeId, recorded: NodeSlotUpdate) {
         match recorded {
-            NodeSlotUpdate::Reused {
-                id: recorded_id,
-                generation,
-            } => {
-                debug_assert_eq!(recorded_id, id, "adopted slot must keep node id");
-                debug_assert_eq!(
-                    generation, expected_generation,
-                    "adopted slot must keep node generation"
-                );
-            }
+            NodeSlotUpdate::Reused { .. } => {}
             NodeSlotUpdate::Inserted { .. } => {
                 log::warn!(
                     target: "cranpose::compose::emit",
@@ -285,32 +423,82 @@ impl Composer {
         );
     }
 
-    // Makes the node `make_node` gives and records it at `source`. Out of
-    // line: a composition that reuses its nodes never runs it, and the emit
-    // of every node stays small.
     #[inline]
-    fn made_parent_hint(&self) -> Option<NodeId> {
-        let parent_stack = self.core.parent_stack.borrow();
-        parent_stack
-            .last()
-            .filter(|frame| frame.attach_mode == ParentAttachMode::Made)
-            .map(|frame| frame.id)
+    fn made_parent_for_emit(&self) -> Option<NodeId> {
+        (!log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace))
+            .then(|| self.core.made_parent.get())
+            .flatten()
+    }
+
+    // Makes the node `init` gives and records it at `source`. Out of line: a
+    // composition that reuses its nodes never runs it, and the emit of every
+    // node stays small.
+    #[inline(never)]
+    fn emit_new_node<N: Node + 'static>(
+        &self,
+        source: crate::Key,
+        init: impl FnOnce() -> N,
+    ) -> NodeId {
+        let made_parent = self.made_parent_for_emit();
+        let emitted = if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            memory_host.borrow_typed().create_typed(init, made_parent)
+        } else {
+            self.emit_new_node_generic(init, made_parent)
+        };
+        self.finish_emit_new_node(source, emitted, std::any::type_name::<N>())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn emit_new_node_generic<N: Node + 'static>(
+        &self,
+        init: impl FnOnce() -> N,
+        mount_parent: Option<NodeId>,
+    ) -> EmittedNode {
+        let mut applier = self.borrow_applier();
+        if let Some(memory) = applier.as_memory_applier_mut() {
+            memory.create_typed(init, mount_parent)
+        } else {
+            let id = applier.create(Box::new(init()));
+            EmittedNode {
+                id,
+                generation: applier.node_generation(id),
+                mounted_under: None,
+            }
+        }
     }
 
     #[inline(never)]
-    fn emit_new_node<N: Node + 'static, R>(
+    fn emit_new_recyclable<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
-        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
     ) -> (NodeId, R) {
-        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
-        let made_parent = (!trace_enabled).then(|| self.made_parent_hint()).flatten();
-        let (emitted, result) = {
-            let mut applier = self.borrow_applier();
-            insert_node(&mut *applier, made_parent)
+        let made_parent = self.made_parent_for_emit();
+        let (emitted, result) = if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            memory_host
+                .borrow_typed()
+                .emit_recyclable_typed(state, init, on_new, made_parent)
+        } else {
+            self.emit_new_recyclable_generic(state, init, on_new, made_parent)
         };
         let id = self.finish_emit_new_node(source, emitted, std::any::type_name::<N>());
         (id, result)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn emit_new_recyclable_generic<N: Node + 'static, S, R>(
+        &self,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+        mount_parent: Option<NodeId>,
+    ) -> (EmittedNode, R) {
+        let mut applier = self.borrow_applier();
+        emit_recyclable_into_applier::<N, S, R>(&mut *applier, mount_parent, state, init, on_new)
     }
 
     #[inline(never)]
@@ -321,48 +509,52 @@ impl Composer {
         type_name: &'static str,
     ) -> NodeId {
         let (id, generation) = (emitted.id, emitted.generation);
-        let parent_id = if let Some(parent) = emitted.mounted_under {
-            let mut parent_stack = self.parent_stack();
-            let attached = parent_stack
-                .last_mut()
-                .filter(|frame| frame.id == parent && frame.attach_mode == ParentAttachMode::Made)
-                .map(|frame| {
-                    frame.last_made = Some(id);
-                    frame.new_children.push(id);
-                    frame.id
-                });
-            drop(parent_stack);
-            if attached.is_some() {
-                Some(parent)
-            } else {
-                self.mount_made_node(id);
-                self.planned_node_parent(id)
-            }
+        let parent_id = if let Some(parent) = emitted.mounted_under
+            && self.parent_stack().record_made_child(parent, id)
+        {
+            Some(parent)
         } else {
-            if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
-                let (scope_id, scope_label) = self.trace_scope();
-                log::trace!(
-                    target: "cranpose::compose::emit",
-                    "creating node #{id} (gen={generation}) as {type_name} [scope_id={scope_id} scope_label={scope_label:?}]",
-                );
-            }
-            self.mount_made_node(id);
-            self.planned_node_parent(id)
+            self.finish_unmounted_new_node(emitted, type_name)
         };
-        let recorded = self.with_slot_session_mut(|slots| {
-            slots.record_node_with_parent(id, generation, parent_id, source)
-        });
+        if let Some(other) =
+            self.record_new_node_with_parent_in_slots(id, generation, parent_id, source)
+        {
+            self.finish_non_inserted_slot_record(id, generation, *other);
+        }
+        id
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_unmounted_new_node(
+        &self,
+        emitted: EmittedNode,
+        type_name: &'static str,
+    ) -> Option<NodeId> {
+        let (id, generation) = (emitted.id, emitted.generation);
+        if emitted.mounted_under.is_none()
+            && log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace)
+        {
+            let (scope_id, scope_label) = self.trace_scope();
+            log::trace!(
+                target: "cranpose::compose::emit",
+                "creating node #{id} (gen={generation}) as {type_name} [scope_id={scope_id} scope_label={scope_label:?}]",
+            );
+        }
+        self.mount_made_node(id);
+        self.planned_node_parent(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_non_inserted_slot_record(
+        &self,
+        id: NodeId,
+        generation: u32,
+        recorded: NodeSlotUpdate,
+    ) {
         match recorded {
-            NodeSlotUpdate::Inserted {
-                id: recorded_id,
-                generation: recorded_generation,
-            } => {
-                debug_assert_eq!(recorded_id, id, "inserted slot must record emitted node id");
-                debug_assert_eq!(
-                    recorded_generation, generation,
-                    "inserted slot must record emitted generation"
-                );
-            }
+            NodeSlotUpdate::Inserted { .. } => {}
             NodeSlotUpdate::Replaced {
                 old_id,
                 old_generation,
@@ -383,7 +575,6 @@ impl Composer {
                 );
             }
         }
-        id
     }
 
     // Mounts node `id`, which the pass just made, under the frame it is made
@@ -393,13 +584,13 @@ impl Composer {
         let made_parent = {
             let mut parent_stack = self.parent_stack();
             parent_stack
-                .last_mut()
-                .filter(|frame| frame.id != id)
-                .and_then(|frame| {
-                    frame.last_made = Some(id);
-                    (frame.attach_mode == ParentAttachMode::Made).then(|| {
-                        frame.new_children.push(id);
-                        frame.id
+                .top_mut()
+                .filter(|top| top.frame.id != id)
+                .and_then(|mut top| {
+                    top.frame.last_made = Some(id);
+                    (top.frame.attach_mode == ParentAttachMode::Made).then(|| {
+                        top.join_made_child(id);
+                        top.frame.id
                     })
                 })
         };
@@ -425,25 +616,37 @@ impl Composer {
     #[track_caller]
     pub fn emit_node<N: Node + 'static>(&self, init: impl FnOnce() -> N) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_with::<N, _, ()>(
-            source,
-            init,
-            |init, applier, mount_parent| {
-                let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
-                    memory.create_typed(init, mount_parent)
-                } else {
-                    let id = applier.create(Box::new(init()));
-                    EmittedNode {
-                        id,
-                        generation: applier.node_generation(id),
-                        mounted_under: None,
-                    }
-                };
-                (emitted, ())
-            },
-            |_, _| {},
-        )
-        .0
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.emit_node_inner::<N>(source, init)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut init = Some(init);
+            self.emit_node_dyn::<N>(source, &mut || take_once(&mut init)())
+        }
+    }
+
+    #[inline]
+    fn emit_node_inner<N: Node + 'static>(
+        &self,
+        source: crate::Key,
+        init: impl FnOnce() -> N,
+    ) -> NodeId {
+        match self.try_reuse_slot::<N, (), ()>(source, (), noop_on_reuse::<N> as fn((), &mut N)) {
+            Ok((id, ())) => id,
+            Err(()) => self.emit_new_node::<N>(source, init),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn emit_node_dyn<N: Node + 'static>(
+        &self,
+        source: crate::Key,
+        init: &mut dyn FnMut() -> N,
+    ) -> NodeId {
+        self.emit_node_inner::<N>(source, init)
     }
 
     /// Emits a node of type `N` as `emit_node` does, reusing a pooled node when one exists. With
@@ -456,29 +659,35 @@ impl Composer {
         reset: impl FnOnce(&mut N, RecyclableShell),
     ) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, |node, emit| {
-            if let RecyclableEmit::New(shell) = emit {
-                reset(node, shell);
-            }
-        })
+        self.emit_recyclable_inner(
+            source,
+            (),
+            |()| init(),
+            |(), node, shell| reset(node, shell),
+            noop_on_reuse::<N> as fn((), &mut N),
+        )
         .0
     }
 
-    /// Emits a recyclable node of type `N` and runs `configure` on it under the same applier
-    /// borrow: [`RecyclableEmit::Reused`] updates an existing node in place without a second
-    /// lookup, while [`RecyclableEmit::New`] initializes a fresh or pooled shell.
+    /// Emits a recyclable node of type `N` and runs either `on_reuse` or `on_new` on it under the
+    /// same applier borrow, passing `state` to whichever branch runs: `on_reuse` updates an
+    /// existing node in place without a second lookup, while `on_new` initializes a fresh or
+    /// pooled shell created by `init` when the pool is empty.
     ///
-    /// Because `configure` holds an active mutable reference directly into the applier's storage,
-    /// it cannot compose or reenter the applier (doing so panics); callers that need follow-up
-    /// composition or applier work should return an action `R` and run it after this call returns.
+    /// Because `on_new` and `on_reuse` hold an active mutable reference directly into the
+    /// applier's storage, they cannot compose or reenter the applier (doing so panics); callers
+    /// that need follow-up composition or applier work should return an action `R` and run it
+    /// after this call returns.
     #[track_caller]
-    pub fn emit_recyclable_node_with<N: Node + 'static, R>(
+    pub fn emit_recyclable_node_with<N: Node + 'static, S, R>(
         &self,
-        init: impl FnOnce() -> N,
-        configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+        on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, configure)
+        self.emit_recyclable_inner(source, state, init, on_new, on_reuse)
     }
 
     /// Stores a virtual node ([`Node::is_virtual`]) directly in the applier's typed storage when
@@ -492,28 +701,19 @@ impl Composer {
         self.create_virtual_node(Box::new(init()))
     }
 
-    fn emit_recyclable_at<N: Node + 'static, R>(
+    #[inline]
+    fn emit_recyclable_inner<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
-        init: impl FnOnce() -> N,
-        configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+        on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
-        self.emit_node_with::<N, _, R>(
-            source,
-            (init, configure),
-            |(init, configure), applier, mount_parent| {
-                let mut outcome = None;
-                let emitted =
-                    emit_recyclable_into_applier(applier, mount_parent, init, |node, shell| {
-                        outcome = Some(configure(node, RecyclableEmit::New(shell)));
-                    });
-                (
-                    emitted,
-                    outcome.expect("new node configure produced result"),
-                )
-            },
-            |(_, configure), node| configure(node, RecyclableEmit::Reused),
-        )
+        match self.try_reuse_slot::<N, S, R>(source, state, on_reuse) {
+            Ok(reused) => reused,
+            Err(state) => self.emit_new_recyclable::<N, S, R>(source, state, init, on_new),
+        }
     }
 
     pub(crate) fn attach_to_parent(&self, id: NodeId) {
@@ -525,36 +725,27 @@ impl Composer {
 
     fn attach_to_current_parent(&self, id: NodeId) -> bool {
         let mut parent_stack = self.parent_stack();
-        if let Some(parent_id) = parent_stack.last().map(|frame| frame.id) {
+        if let Some(mut top) = parent_stack.top_mut() {
+            let parent_id = top.frame.id;
             let stale_root_parent = self.core.root.get() == Some(parent_id) && {
                 let mut applier = self.borrow_applier();
                 applier.get_mut(parent_id).is_err()
             };
             if stale_root_parent {
                 parent_stack.pop();
+                self.core.made_parent.set(parent_stack.top_made_parent());
                 self.set_root(None);
             } else {
-                let Some(frame) = parent_stack.last_mut() else {
-                    return false;
-                };
                 if parent_id == id {
                     return true;
                 }
-                // A node the pass did not make joins a frame the pass made:
-                // the frame syncs its children as a kept node's frame does.
-                if frame.attach_mode == ParentAttachMode::Made {
-                    frame.attach_mode = ParentAttachMode::DeferredSync;
-                }
-                let attach_mode = frame.attach_mode;
-                // A child where the parent held it before is already attached
-                // to the parent: its node needs no visit.
-                let attached_before = frame.previous.get(frame.new_children.len()) == Some(&id);
-                if matches!(attach_mode, ParentAttachMode::DeferredSync) {
-                    frame.new_children.push(id);
-                }
+                let joined = top.join_kept_child(id);
+                self.core.made_parent.set(None);
                 drop(parent_stack);
 
-                if attached_before {
+                // A child where the parent held it before is already attached
+                // to the parent: its node needs no visit.
+                if joined.attached_before {
                     debug_assert!(
                         self.borrow_applier()
                             .get_mut(id)
@@ -567,7 +758,7 @@ impl Composer {
                         child_node.set_parent_for_bubbling(parent_id);
                     }
                 }
-                if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
+                if joined.attach_mode == ParentAttachMode::ImmediateAppend {
                     self.queue_command(Command::AttachChild {
                         parent_id,
                         child_id: id,
@@ -597,6 +788,9 @@ impl Composer {
         id: NodeId,
         f: impl FnOnce(&mut N) -> R,
     ) -> Result<R, NodeError> {
+        if let Some(memory_host) = self.core.memory_applier.as_deref() {
+            return memory_host.borrow_typed().with_node(id, f);
+        }
         let mut applier = self.borrow_applier();
         if let Some(memory) = applier.as_memory_applier_mut() {
             return memory.with_node(id, f);
@@ -615,46 +809,26 @@ impl Composer {
     /// Makes the node `id` the parent of the nodes emitted next. Each call needs a matching
     /// `pop_parent`.
     pub fn push_parent(&self, id: NodeId) {
-        let made = self
-            .parent_stack()
-            .last_mut()
-            .is_some_and(|frame| frame.last_made.take() == Some(id));
-        if made {
-            self.parent_stack().push(ParentFrame {
-                id,
-                previous: SmallVec::new(),
-                new_children: ChildList::new(),
-                attach_mode: ParentAttachMode::Made,
-                synthetic_root: false,
-                last_made: None,
-            });
+        if self.parent_stack().try_push_made(id) {
+            self.core.made_parent.set(Some(id));
             return;
         }
-        let in_subcompose = !self.core.subcompose_stack.borrow().is_empty();
+        self.push_parent_slow(id);
+    }
 
-        let previous = self.get_node_children(id);
-        let attach_mode = if in_subcompose || !previous.is_empty() {
+    #[inline(never)]
+    fn push_parent_slow(&self, id: NodeId) {
+        let mut lent = self.parent_stack().lend_children();
+        if let Ok(node) = self.borrow_applier().get_ref(id) {
+            node.for_each_child(&mut |child| lent.hold(child));
+        }
+        let attach_mode = if !self.core.subcompose_stack.borrow().is_empty() || lent.holds_any() {
             ParentAttachMode::DeferredSync
         } else {
             ParentAttachMode::ImmediateAppend
         };
-        // A pass mostly composes as many children as the node held: a list
-        // past its inline room takes their room at once and does not grow
-        // child by child.
-        let new_children = if previous.len() > CHILD_LIST_INLINE {
-            ChildList::with_capacity(previous.len())
-        } else {
-            ChildList::new()
-        };
-
-        self.parent_stack().push(ParentFrame {
-            id,
-            previous,
-            new_children,
-            attach_mode,
-            synthetic_root: false,
-            last_made: None,
-        });
+        self.parent_stack().push_holding(id, attach_mode, lent);
+        self.core.made_parent.set(None);
     }
 
     /// Composes nothing under node `id`, which holds children when
@@ -672,48 +846,75 @@ impl Composer {
     /// Closes the parent opened by the matching `push_parent` and sets that node's children to the
     /// nodes emitted since.
     pub fn pop_parent(&self) {
-        let frame_opt = {
-            let mut stack = self.parent_stack();
-            stack.pop()
-        };
-        if let Some(frame) = frame_opt {
-            let ParentFrame {
-                id,
-                previous,
-                new_children,
-                attach_mode,
-                synthetic_root: _synthetic_root,
-                last_made: _,
-            } = frame;
-
-            log::trace!(target: "cranpose::compose::parent", "pop_parent: node #{id}");
-            log::trace!(
-                target: "cranpose::compose::parent",
-                "previous children: {previous:?}"
-            );
-            log::trace!(
-                target: "cranpose::compose::parent",
-                "new children: {new_children:?}"
-            );
-            match attach_mode {
-                ParentAttachMode::Made => {
-                    join_made_children(&mut *self.borrow_applier(), id, &new_children);
+        let parents = self.parent_stack();
+        if let Some((id, composed)) = self.settle_top_parent(&parents) {
+            match self.core.memory_applier.as_deref() {
+                Some(memory) => {
+                    memory.borrow_typed().join_made_children(id, composed);
                 }
-                ParentAttachMode::DeferredSync => {
-                    // Children composed as the parent held them need no sync
-                    // of their list, only the parent's settling. An empty
-                    // list still syncs: it removes what the parent took
-                    // since, as a subcomposition's slot host may.
-                    let kept = !previous.is_empty() && new_children == previous;
-                    let expected_children = (!kept).then_some(new_children);
-                    self.queue_command(Command::SyncChildren {
-                        parent_id: id,
-                        expected_children,
-                    });
-                }
-                ParentAttachMode::ImmediateAppend => {}
+                None => self.join_children_untyped(id, composed),
             }
         }
+        self.leave_top_parent(parents);
+    }
+
+    /// Closes the parent opened by the matching `push_parent` for a known node
+    /// type `N`, joining freshly made children directly into its typed slab.
+    pub fn pop_parent_typed<N: Node + 'static>(&self) {
+        let Some(memory) = self.core.memory_applier.as_deref() else {
+            return self.pop_parent();
+        };
+        let parents = self.parent_stack();
+        if let Some((id, composed)) = self.settle_top_parent(&parents) {
+            memory
+                .borrow_typed()
+                .join_made_children_typed::<N>(id, composed);
+        }
+        self.leave_top_parent(parents);
+    }
+
+    // A made parent on top comes back with the children it has yet to join.
+    #[inline]
+    fn settle_top_parent<'a>(&self, parents: &'a ParentStack) -> Option<(NodeId, &'a [NodeId])> {
+        let (top, held, composed) = parents.top_with_children()?;
+        let id = top.id;
+        if log::log_enabled!(target: "cranpose::compose::parent", log::Level::Trace) {
+            self.trace_pop_parent(id, held, composed);
+        }
+        match top.attach_mode {
+            ParentAttachMode::Made if !composed.is_empty() => return Some((id, composed)),
+            ParentAttachMode::DeferredSync => self.pop_deferred_parent(id, held, composed),
+            ParentAttachMode::Made | ParentAttachMode::ImmediateAppend => {}
+        }
+        None
+    }
+
+    #[inline]
+    fn leave_top_parent(&self, mut parents: std::cell::RefMut<'_, ParentStack>) {
+        parents.pop();
+        self.core.made_parent.set(parents.top_made_parent());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn join_children_untyped(&self, id: NodeId, composed: &[NodeId]) {
+        join_made_children(&mut *self.borrow_applier(), id, composed);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn trace_pop_parent(&self, id: NodeId, held: &[NodeId], composed: &[NodeId]) {
+        log::trace!(
+            target: "cranpose::compose::parent",
+            "pop_parent: node #{id}, held {held:?}, composed {composed:?}"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_deferred_parent(&self, id: NodeId, held: &[NodeId], composed: &[NodeId]) {
+        let kept = !held.is_empty() && composed == held;
+        self.queue_child_sync(id, (!kept).then_some(composed));
     }
 
     pub(crate) fn take_commands(&self) -> PassCommands {
@@ -777,49 +978,18 @@ impl Composer {
     }
 }
 
-fn emit_recyclable_into_applier<N: Node + 'static>(
+#[cold]
+#[inline(never)]
+fn reuse_in_generic_applier<N: Node + 'static>(
     applier: &mut dyn Applier,
-    mount_parent: Option<NodeId>,
-    init: impl FnOnce() -> N,
-    reset: impl FnOnce(&mut N, RecyclableShell),
-) -> EmittedNode {
-    if let Some(memory) = applier.as_memory_applier_mut() {
-        return memory.emit_recyclable_typed(init, reset, mount_parent);
+    id: NodeId,
+    generation: u32,
+) -> Option<&mut N> {
+    if applier.node_generation(id) != generation {
+        return None;
     }
-    let key = TypeId::of::<N>();
-    if let Some(mut recycled) = applier.take_recycled_node(key) {
-        if let Some(typed) = recycled.node_mut().as_any_mut().downcast_mut::<N>() {
-            reset(typed, RecyclableShell::Pooled);
-            let (stable_id, node, origin) = recycled.into_parts();
-            let insertion = applier.insert_recycled_node_or_create(stable_id, node);
-            if let Some(error) = insertion.fallback_error.as_ref() {
-                log::warn!(
-                    target: "cranpose::compose::emit",
-                    "discarding stale recycled stable id #{stable_id}: {error}",
-                );
-            }
-            applier.set_recycled_node_origin(insertion.id, origin);
-            return EmittedNode {
-                id: insertion.id,
-                generation: applier.node_generation(insertion.id),
-                mounted_under: None,
-            };
-        }
-        log::warn!(
-            target: "cranpose::compose::emit",
-            "discarding recycled node shell with mismatched type for {}",
-            std::any::type_name::<N>(),
-        );
-    }
-
-    // The box comes first, so `init` can make the node in it.
-    let mut node = Box::write(Box::new_uninit(), init());
-    applier.record_fresh_recyclable_creation(key);
-    reset(&mut node, RecyclableShell::Fresh);
-    let id = applier.create(node);
-    EmittedNode {
-        id,
-        generation: applier.node_generation(id),
-        mounted_under: None,
-    }
+    applier
+        .get_mut(id)
+        .ok()
+        .and_then(|node| node.as_any_mut().downcast_mut::<N>())
 }

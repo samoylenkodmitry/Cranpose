@@ -19,6 +19,7 @@ use cranpose_foundation::{
 use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
 use cranpose_ui::{
     LayoutTree, PlatformTextInputHandler, SemanticsTree, pointer_icon_session::PointerIconState,
+    selection_press::SelectionPress,
 };
 use cranpose_ui_graphics::{Point, PointerIcon, Size};
 use web_time::Instant;
@@ -29,6 +30,11 @@ use crate::{
     shell_frame::DevOverlay, shell_input::extra_pointers::IndependentPointers,
 };
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "external drag routing in its own module"
+)]
+mod external_drag;
 mod text_input_routes;
 pub(crate) use text_input_routes::{TextInputRouter, TextInputRoutes};
 
@@ -58,6 +64,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) viewport: (f32, f32),
     pub(crate) buffer_size: (u32, u32),
     pub(crate) layout_tree: Option<LayoutTree>,
+    // The layer moves of the scene when `layout_tree` was built.
+    layout_tree_moves: u64,
     pub(crate) semantics_tree: Option<SemanticsTree>,
     /// A layout pass ran since `semantics_tree` was brought up to date, so
     /// its bounds may be out of date though no node marked its semantics.
@@ -100,6 +108,8 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) buttons_pressed: PointerButtons,
     pub(crate) pointer_source: PointerSource,
     pub(crate) hit_path_tracker: HitPathTracker,
+    // The press that runs, while it can still end a text selection.
+    pub(crate) selection_press: Option<SelectionPress>,
     pub(crate) hovered_nodes: Vec<NodeId>,
     pub(crate) hovered_source: PointerSource,
     pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
@@ -129,6 +139,7 @@ impl<R: Renderer> RootSurface<R> {
             viewport,
             buffer_size,
             layout_tree: None,
+            layout_tree_moves: 0,
             semantics_tree: None,
             semantics_moved: false,
             seen_layer_moves: 0,
@@ -151,6 +162,7 @@ impl<R: Renderer> RootSurface<R> {
             buttons_pressed: PointerButtons::NONE,
             pointer_source: PointerSource::Unknown,
             hit_path_tracker: HitPathTracker::new(),
+            selection_press: None,
             hovered_nodes: Vec::new(),
             hovered_source: PointerSource::Unknown,
             wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle::default(),
@@ -303,11 +315,19 @@ impl<R: Renderer> RootSurface<R> {
     }
 
     pub(crate) fn needs_redraw_in_context(&self, app: &ShellApp) -> bool {
+        self.is_stale_in_context(app) || self.renderer_warmup_due(app)
+    }
+
+    pub(crate) fn owes_new_pixels_in_context(&self, app: &ShellApp) -> bool {
+        self.is_stale_in_context(app)
+            || (self.renderer_warmup_due(app) && self.renderer.warmup_draws())
+    }
+
+    fn is_stale_in_context(&self, app: &ShellApp) -> bool {
         app.has_stale_work_in_context()
             || app.composition.should_recompose()
             || self.is_dirty
             || self.scene_dirty
-            || self.renderer_warmup_due(app)
     }
 
     pub(crate) fn compute_frame_schedule(
@@ -344,12 +364,16 @@ impl<R: Renderer> RootSurface<R> {
     }
 
     pub(crate) fn layout_tree_in_context(&mut self, app: &mut ShellApp) -> Option<&LayoutTree> {
-        if self.layout_tree.is_none() {
+        // The boxes of the tree lie where the layers draw them, and an animated
+        // layer moves without the layout pass that would drop the tree.
+        let moves = self.renderer.scene().layer_moves();
+        if self.layout_tree.is_none() || self.layout_tree_moves != moves {
             let root = self.root_node(app)?;
             let applier = app.composition.applier_handle();
             match cranpose_ui::build_layout_tree_from_applier(&applier, root) {
                 Ok(layout_tree) => {
                     self.layout_tree = layout_tree;
+                    self.layout_tree_moves = moves;
                 }
                 Err(err) => {
                     log::debug!("failed to build layout snapshot: {err}");
@@ -513,8 +537,7 @@ where
     /// The primary surface's viewport is the composition root's constraints.
     /// A window surface's viewport is what its renderer draws into; the
     /// window root lays out to the size its descriptor reports, which the
-    /// platform keeps equal to this. The next update lays out and renders;
-    /// [`AppShell::set_viewport`] additionally runs that frame at once.
+    /// platform keeps equal to this. The next update lays out and renders.
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.surface_mut().viewport = (width, height);
         match self.id() {

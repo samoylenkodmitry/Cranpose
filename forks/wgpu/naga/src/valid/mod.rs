@@ -451,7 +451,8 @@ enum TraceRayVertexReturnState {
     VertexReturn,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ConstantError {
     #[error("Initializer must be a const-expression")]
@@ -462,7 +463,8 @@ pub enum ConstantError {
     NonConstructibleType,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum OverrideError {
     #[error("Override name and ID are missing")]
@@ -488,7 +490,8 @@ pub enum OverrideError {
     },
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ValidationError {
     #[error(transparent)]

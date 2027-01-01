@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{ModifierNodeSlices, Point, Size, widgets::LayoutState};
+use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
 
 use super::{
     DrawTarget, GraphChanges, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
@@ -34,15 +34,24 @@ use crate::{
     },
 };
 
+// Whether a translate step pairs the children of a container with the
+// records that it holds of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildPairing {
+    Needed,
+    // The update says that the children stay as they are.
+    Spared,
+}
+
 pub(super) fn translate_tracking_hits(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    layer: RecordId,
+    (layer, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> Option<GraphChanges> {
     let held = holds_hit_geometry(store.layer(layer));
-    try_translate_scrolled_layer(applier, store, layer, dirty_nodes, ancestors)
+    try_translate_scrolled_layer(applier, store, (layer, pairing), dirty_nodes, ancestors)
         .then(|| GraphChanges::hits(held || holds_hit_geometry(store.layer(layer))))
 }
 
@@ -69,7 +78,7 @@ struct WrapperChain {
 fn prepare_translate_layer(
     applier: &MemoryApplier,
     store: &mut SceneStore,
-    (container, wrapping): (RecordId, Wrapping),
+    (container, wrapping, pairing): (RecordId, Wrapping, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
     data: &SnapshotNodeData<'_>,
@@ -98,7 +107,7 @@ fn prepare_translate_layer(
         store,
         container,
         &layout_state,
-        modifier_slices,
+        modifier_slices.general(),
         inherited,
         wrapping,
     )?;
@@ -106,6 +115,7 @@ fn prepare_translate_layer(
         layout_state: &layout_state,
         modifier_slices,
         fresh_children: *fresh_children,
+        pairing,
         ancestors,
     };
     prepare_mixed_branch(
@@ -122,7 +132,7 @@ fn prepare_translate_layer(
 fn try_translate_scrolled_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -134,19 +144,20 @@ fn try_translate_scrolled_layer(
             applier,
             store,
             node_id,
-            container,
+            (container, pairing),
             dirty_nodes,
             ancestors,
         );
     }
-    try_translate_wrapped_layer(applier, store, node_id, container, dirty_nodes, ancestors)
+    let target = (container, pairing);
+    try_translate_wrapped_layer(applier, store, node_id, target, dirty_nodes, ancestors)
 }
 
 fn try_translate_bare_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -160,7 +171,7 @@ fn try_translate_bare_layer(
             match prepare_translate_layer(
                 applier,
                 store,
-                (container, Wrapping::Bare),
+                (container, Wrapping::Bare, pairing),
                 dirty_nodes,
                 ancestors,
                 &data,
@@ -229,7 +240,7 @@ fn try_translate_wrapped_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     node_id: NodeId,
-    container: RecordId,
+    (container, pairing): (RecordId, ChildPairing),
     dirty_nodes: &mut DirtyNodes,
     ancestors: TranslateAncestorContext<'_>,
 ) -> bool {
@@ -262,7 +273,7 @@ fn try_translate_wrapped_layer(
                 let slices_write = prepare_translate_layer(
                     applier,
                     store,
-                    (inner, Wrapping::Wrapped),
+                    (inner, Wrapping::Wrapped, pairing),
                     dirty_nodes,
                     ancestors,
                     &data,
@@ -384,7 +395,7 @@ pub(super) fn translated_container(
     store: &mut SceneStore,
     container: RecordId,
     layout_state: &LayoutState,
-    modifier_slices: &ModifierNodeSlices,
+    modifier_slices: Option<&ModifierNodeSlices>,
     inherited: Inherited,
     wrapping: Wrapping,
 ) -> Option<TranslatedContainer> {
@@ -396,23 +407,27 @@ pub(super) fn translated_container(
     if !layout_state.is_placed() {
         return None;
     }
-    let translated_content_context = modifier_slices.translated_content_context();
-    if (modifier_slices.has_outer_wrapper() && wrapping == Wrapping::Bare)
+    let translated_content_context =
+        modifier_slices.is_some_and(ModifierNodeSlices::translated_content_context);
+    let has_outer_wrapper = modifier_slices.is_some_and(ModifierNodeSlices::has_outer_wrapper);
+    if (has_outer_wrapper && wrapping == Wrapping::Bare)
         || translated_content_context != layer.translated_content_context()
     {
         return None;
     }
-    if modifier_slices.clip_to_bounds() != layer.clip_to_bounds() {
+    let clip_to_bounds = modifier_slices.is_some_and(ModifierNodeSlices::clip_to_bounds);
+    if clip_to_bounds != layer.clip_to_bounds() {
         return None;
     }
     // A resized container keeps its children: only its bounds and the clip
     // shaped to them follow its size. Any other change to its graphics layer
     // may change what its children inherit.
-    let current = shaped_graphics_layer(modifier_slices, layer.local_bounds());
+    let current =
+        modifier_slices.and_then(|slices| shaped_graphics_layer(slices, layer.local_bounds()));
     if !graphics_layers_read_alike(store.graphics_layer(container), current.as_deref()) {
         return None;
     }
-    let own_motion = if modifier_slices.motion_context_animated() {
+    let own_motion = if modifier_slices.is_some_and(ModifierNodeSlices::motion_context_animated) {
         MotionState::Animated
     } else {
         MotionState::Settled
@@ -423,11 +438,14 @@ pub(super) fn translated_container(
         MotionState::Settled
     };
     store.set_motion_context(container, own_motion, inherited_motion);
-    let (local_bounds, node_bounds) = layer_and_node_bounds(modifier_slices, layout_state.size());
+    let (local_bounds, node_bounds) = match modifier_slices {
+        None => (Rect::from_size(layout_state.size()), None),
+        Some(slices) => layer_and_node_bounds(slices, layout_state.size()),
+    };
     let resized = local_bounds != store.layer(container).local_bounds();
     let mut changed = false;
     if resized {
-        let shaped = shaped_graphics_layer(modifier_slices, local_bounds);
+        let shaped = modifier_slices.and_then(|slices| shaped_graphics_layer(slices, local_bounds));
         changed = store
             .write_graphics_layer(container, shaped.as_deref())
             .changed();
@@ -551,12 +569,10 @@ pub(super) fn write_own_content_around_children(
     store: &mut SceneStore,
     container: RecordId,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
-    modifier_slices: &ModifierNodeSlices,
+    modifier_slices: &super::SlicesView<'_>,
     size: Size,
 ) -> usize {
-    if modifier_slices.draw_commands()[modifier_slices.outer_draw_command_count()..].is_empty()
-        && !modifier_slices.has_text()
-    {
+    if !modifier_slices.has_inner_draws() && !modifier_slices.has_text() {
         return 0;
     }
     let kept = list.len();
@@ -602,7 +618,7 @@ pub(super) fn apply_translated_container_placement(
 // child that enters or takes its text again may, with slices the store has
 // not seen.
 fn reads_window_origin(
-    slices: &ModifierNodeSlices,
+    slices: &super::SlicesView<'_>,
     container: LayerRef<'_>,
     scratch: &TranslateChildrenScratch,
 ) -> bool {
@@ -620,7 +636,7 @@ fn publish_translated_geometry(
     container: RecordId,
     scratch: &TranslateChildrenScratch,
     layout_state: &LayoutState,
-    slices: &ModifierNodeSlices,
+    slices: &super::SlicesView<'_>,
     parent_abs: ParentOrigin<'_>,
     target: &mut TranslateGeometry,
 ) {
@@ -632,7 +648,7 @@ fn publish_translated_geometry(
     };
     target.publish_and_store(
         layout_state,
-        slices,
+        slices.general(),
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,
@@ -651,7 +667,21 @@ pub(super) struct TranslateInputs<'a, 's> {
     pub(super) layout_state: &'a LayoutState,
     pub(super) modifier_slices: &'a super::SlicesView<'s>,
     pub(super) fresh_children: super::SnapshotChildren<'a>,
+    pub(super) pairing: ChildPairing,
     pub(super) ancestors: TranslateAncestorContext<'a>,
+}
+
+impl TranslateInputs<'_, '_> {
+    // Whether the step takes the children of `container` as they are: the
+    // update spares their pairing and the container passes them the same as
+    // before. A subcompose node may order its children anew in a pass that
+    // nothing asked for, so its children are always paired.
+    pub(super) fn leaves_children(&self, container: LayerRef<'_>) -> bool {
+        self.pairing == ChildPairing::Spared
+            && matches!(self.fresh_children, super::SnapshotChildren::Packed(_))
+            && container.content_offset() == self.layout_state.content_offset()
+            && !container.has_origin_sinks()
+    }
 }
 
 pub(super) fn publish_translated_geometry_for(
@@ -806,7 +836,8 @@ impl SlicesWrite {
         Self {
             translated_content_offset: translated.then(|| {
                 slices
-                    .translated_content_offset()
+                    .general()
+                    .and_then(ModifierNodeSlices::translated_content_offset)
                     .unwrap_or_else(|| store.content_offset(container))
             }),
             hit_test: hit_test_from_slices(slices),

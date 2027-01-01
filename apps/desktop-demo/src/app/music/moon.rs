@@ -48,18 +48,17 @@ pub(super) fn Moon(modifier: Modifier) {
         }
         let size = scope.size();
         let halo = HALO_RADIUS * (0.6 + 0.4 * glow);
+        let moon = Point {
+            x: size.width * MOON_PLACE.0,
+            y: size.height * MOON_PLACE.1,
+        };
         scope.draw_circle(
             Brush::radial_gradient(
                 vec![MOON.with_alpha(HALO_ALPHA * glow), MOON.with_alpha(0.0)],
-                // A gradient is placed from the corner of the shape it
-                // paints.
-                Point { x: halo, y: halo },
+                moon,
                 halo,
             ),
-            Point {
-                x: size.width * MOON_PLACE.0,
-                y: size.height * MOON_PLACE.1,
-            },
+            moon,
             halo,
         );
     });

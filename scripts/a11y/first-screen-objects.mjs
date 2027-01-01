@@ -7,10 +7,11 @@ const HOLD_MS = 5000;
 
 // The starts of a page that compiles its first screen ahead: the first one of a
 // new user, the first one after an update of the app, which finds the records of
-// a start of the old build, and first ones whose own device is refused, is lost
+// a start of the old build, first ones whose own device is refused, is lost
 // before the app asks for one ("lost") or once the app draws with it
-// ("lost-late").
-export const FIRST_STARTS = ["", "updated", "refused", "lost", "lost-late"];
+// ("lost-late"), and one whose pipelines compile while the app builds its first
+// frame ("busy").
+export const FIRST_STARTS = ["", "updated", "refused", "lost", "lost-late", "busy"];
 const DEVICE_FAULTS = ["refused", "lost", "lost-late"];
 // The start of a page for which no device opens.
 export const NO_DEVICE = "none";
@@ -40,6 +41,12 @@ export const firstScreenObjectsProbe = start => `(() => {
     const creates = ["createShaderModule", "createBindGroupLayout", "createPipelineLayout", "createRenderPipelineAsync"];
     const state = {
         devices: 0, ahead: 0, drawnWith: 0, twice: [],
+        // The images of the canvas since the app first asked for its pipelines.
+        images: 0,
+        // The pipelines of a busy page that did not land yet.
+        out: 0,
+        // Both at the app's first draw with a pipeline compiled ahead.
+        firstImages: 0, firstOut: 0,
         // The calls that the page still answers in place of the browser.
         get answered() {
             const adapter = Object.hasOwn(navigator.gpu, "requestAdapter") ? ["requestAdapter"] : [];
@@ -87,6 +94,37 @@ export const firstScreenObjectsProbe = start => `(() => {
             return made;
         };
     }
+    // A page that is busy while its pipelines compile gets them all in one task,
+    // right before the answer to the app's next question. The first of them
+    // compiles until the app drew with another one.
+    const busy = "${start}" === "busy";
+    const landing = [];
+    const compiled = [];
+    let drawsAhead;
+    const drew = new Promise(resolve => { drawsAhead = resolve; if (busy) setTimeout(resolve, ${HOLD_MS}); });
+    const late = pipeline => {
+        const slow = ++state.out === 1;
+        if (!slow) compiled.push(pipeline.catch(() => {}));
+        return new Promise((resolve, reject) => pipeline.then(made => {
+            const land = () => { state.out--; resolve(made); };
+            if (slow) drew.then(land);
+            else landing.push(land);
+        }, reject));
+    };
+    const answer = GPUQueue.prototype.onSubmittedWorkDone;
+    let answers = 0;
+    if (busy) GPUQueue.prototype.onSubmittedWorkDone = function() {
+        if (answers++ === 0) state.images = 0;
+        return new Promise(resolve => Promise.all([...compiled, answer.call(this)]).then(() => setTimeout(() => {
+            for (const land of landing.splice(0)) land();
+            resolve();
+        })));
+    };
+    const image = GPUCanvasContext.prototype.getCurrentTexture;
+    GPUCanvasContext.prototype.getCurrentTexture = function() {
+        state.images++;
+        return image.call(this);
+    };
     const asked = new WeakMap();
     const ahead = new WeakSet();
     const compile = GPUDevice.prototype.createRenderPipelineAsync;
@@ -107,6 +145,7 @@ export const firstScreenObjectsProbe = start => `(() => {
             } else {
                 release();
             }
+            if (busy) return late(made);
         }
         return made;
     };
@@ -120,7 +159,11 @@ export const firstScreenObjectsProbe = start => `(() => {
     const drawn = new Set();
     const bind = GPURenderPassEncoder.prototype.setPipeline;
     GPURenderPassEncoder.prototype.setPipeline = function(pipeline) {
-        if (ahead.has(pipeline)) drawn.add(pipeline);
+        if (ahead.has(pipeline)) {
+            if (drawn.size === 0) Object.assign(state, { firstImages: state.images, firstOut: state.out });
+            drawn.add(pipeline);
+            drawsAhead();
+        }
         state.drawnWith = drawn.size;
         return bind.call(this, pipeline);
     };
@@ -131,7 +174,7 @@ export function firstScreenObjects(cdp) {
 }
 
 // What is wrong with the objects of a page that the probe watched at `start`.
-export function firstScreenObjectErrors({ devices, ahead, drawnWith, twice, answered }, start) {
+export function firstScreenObjectErrors({ devices, ahead, drawnWith, twice, answered, firstImages, firstOut }, start) {
     const fault = DEVICE_FAULTS.includes(start);
     const errors = twice.map(text => `a pipeline compiled twice: ${text}`);
     errors.push(...answered.map(name => `the page still answers ${name}`));
@@ -139,6 +182,8 @@ export function firstScreenObjectErrors({ devices, ahead, drawnWith, twice, answ
     if (devices !== opened) errors.push(`the page and the app opened ${devices} devices, not ${opened}`);
     if (start !== "refused" && ahead === 0) errors.push("the page compiled no pipeline before its WebAssembly was in");
     if (!fault && drawnWith === 0) errors.push(`the app drew with none of the ${ahead} pipelines compiled ahead of it`);
+    if (start === "busy" && firstImages > 1) errors.push(`the app drew ${firstImages - 1} frames without the pipelines that compiled before them`);
+    if (start === "busy" && drawnWith > 0 && firstOut === 0) errors.push("the app's first frame waited for a pipeline that still compiled");
     if (fault && drawnWith > 0) errors.push(`the app drew with ${drawnWith} pipelines of a device that failed`);
     return errors;
 }

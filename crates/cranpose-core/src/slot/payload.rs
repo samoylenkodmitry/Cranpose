@@ -1,26 +1,17 @@
 use super::{
     DetachedGroup, GroupRange, PayloadAnchor, PayloadKind, PayloadRecord, PayloadSlabs,
-    PayloadType, PayloadValue, SlotTable, SlotWriteSessionState, ValueSlotId, checked_usize_to_u32,
+    PayloadType, PayloadValue, SlotTable, ValueSlotId, checked_usize_to_u32,
 };
 use crate::{AnchorId, retention::RetentionManager};
 
-#[derive(Clone, Copy)]
-pub(in crate::slot) struct PayloadLocationRefresh {
-    pub(in crate::slot) owner: AnchorId,
-    pub(in crate::slot) start: usize,
-}
-
 pub(crate) struct PayloadInit<'a> {
-    payload_type: &'static PayloadType,
-    source: crate::Key,
-    make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
+    pub(in crate::slot) payload_type: &'static PayloadType,
+    pub(in crate::slot) source: crate::Key,
+    make: &'a mut dyn MakePayload,
 }
 
 impl<'a> PayloadInit<'a> {
-    pub(crate) fn new<T: 'static>(
-        source: crate::Key,
-        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
-    ) -> Self {
+    pub(crate) fn new<T: 'static>(source: crate::Key, make: &'a mut dyn MakePayload) -> Self {
         Self {
             payload_type: PayloadType::of::<T>(),
             source,
@@ -28,9 +19,9 @@ impl<'a> PayloadInit<'a> {
         }
     }
 
-    pub(in crate::slot) fn new_effect<T: Default + 'static>(
+    pub(crate) fn new_effect<T: Default + 'static>(
         source: crate::Key,
-        make: &'a mut dyn FnMut(&mut PayloadSlabs) -> PayloadValue,
+        make: &'a mut dyn MakePayload,
     ) -> Self {
         Self {
             payload_type: PayloadType::effect::<T>(),
@@ -60,35 +51,46 @@ impl<'a> PayloadInit<'a> {
     }
 
     pub(in crate::slot) fn make_value(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue {
-        (self.make)(slabs)
+        self.make.make(slabs)
     }
 }
 
-// Boxes a payload value made once from `init`.
-pub(crate) fn payload_make<T: 'static>(
-    init: impl FnOnce() -> T,
-) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
-    let mut init = Some(init);
-    move |_slabs| {
-        let Some(init) = init.take() else {
-            payload_init_reused();
-        };
-        PayloadValue::boxed(Box::new(init()))
+// What makes the first value of a slot. It is no `dyn FnMut`: the table of such
+// a closure names a second function, and a copy of it that nothing calls stays
+// in the app for every remembered type.
+pub(crate) trait MakePayload {
+    fn make(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue;
+}
+
+struct Boxed<F>(Option<F>);
+
+impl<T: 'static, F: FnOnce() -> T> MakePayload for Boxed<F> {
+    fn make(&mut self, _slabs: &mut PayloadSlabs) -> PayloadValue {
+        PayloadValue::boxed(Box::new(taken(&mut self.0)()))
     }
 }
 
-// Stores an `Owned<T>` payload directly as `Rc<dyn Any>` in the non-generic
-// owned pool, avoiding an outer `Box<Owned<T>>` allocation.
-pub(crate) fn payload_make_owned<T: 'static>(
-    init: impl FnOnce() -> T,
-) -> impl FnMut(&mut PayloadSlabs) -> PayloadValue {
-    let mut init = Some(init);
-    move |slabs| {
-        let Some(init) = init.take() else {
-            payload_init_reused();
-        };
-        slabs.insert_owned(crate::Owned::collecting(init).into_any_rc())
+struct Shared<F>(Option<F>);
+
+// An `Owned<T>` stands as `Rc<dyn Any>` in the pool of owned values, so it
+// needs no box around it.
+impl<T: 'static, F: FnOnce() -> T> MakePayload for Shared<F> {
+    fn make(&mut self, slabs: &mut PayloadSlabs) -> PayloadValue {
+        let owned = crate::Owned::collecting(taken(&mut self.0));
+        slabs.insert_owned(owned.into_any_rc())
     }
+}
+
+pub(crate) fn payload_make<T: 'static>(init: impl FnOnce() -> T) -> impl MakePayload {
+    Boxed(Some(init))
+}
+
+pub(crate) fn payload_make_owned<T: 'static>(init: impl FnOnce() -> T) -> impl MakePayload {
+    Shared(Some(init))
+}
+
+fn taken<F>(init: &mut Option<F>) -> F {
+    init.take().unwrap_or_else(|| payload_init_reused())
 }
 
 #[cold]
@@ -239,13 +241,19 @@ impl SlotTable {
         init: &mut PayloadInit<'_>,
         refresh_index: bool,
     ) -> Option<PayloadAnchor> {
-        let Some(anchor) = self.allocate_payload_anchor() else {
+        if !self.payload_anchors.can_allocate() {
             log::error!(
                 "slot table rejected value payload insertion because payload anchor ids are exhausted"
             );
             return None;
-        };
+        }
         let value = init.make_value(self.payloads.slabs_mut());
+        let anchor = if refresh_index {
+            self.allocate_payload_anchor()?
+        } else {
+            self.payload_anchors
+                .try_allocate_active(owner, insert_index)?
+        };
         self.insert_group_payload(
             owner_index,
             insert_index,
@@ -253,8 +261,6 @@ impl SlotTable {
         );
         if refresh_index {
             self.refresh_group_payload_anchor_locations(owner, insert_index);
-        } else {
-            self.set_group_payload_anchor_active_location(owner, insert_index);
         }
         Some(anchor)
     }
@@ -301,7 +307,7 @@ impl SlotTable {
         payload_index: usize,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>, Option<PayloadLocationRefresh>) {
+    ) -> (ValueSlotId, Option<usize>) {
         let payload_len = self.group_payload_len_at(group_index);
         let payload_index = if payload_index > payload_len {
             log::error!(
@@ -311,7 +317,6 @@ impl SlotTable {
         } else {
             payload_index
         };
-        let mut location_refresh = None;
 
         let anchor = if payload_index < payload_len {
             if let Some((anchor, record_index)) =
@@ -320,7 +325,6 @@ impl SlotTable {
                 return (
                     ValueSlotId::new_for_table(anchor, self.storage_id()),
                     Some(record_index),
-                    None,
                 );
             } else if let Some(found) =
                 self.find_matching_payload_from(group_index, payload_index + 1, payload_len, init)
@@ -357,42 +361,15 @@ impl SlotTable {
                 return (
                     ValueSlotId::new_for_table(PayloadAnchor::INVALID, self.storage_id()),
                     None,
-                    None,
                 );
             };
-            location_refresh = Some(PayloadLocationRefresh {
-                owner,
-                start: payload_index,
-            });
             anchor
         };
 
         (
             ValueSlotId::new_for_table(anchor, self.storage_id()),
             self.group_payload_absolute_index(group_index, payload_index),
-            location_refresh,
         )
-    }
-
-    fn set_group_payload_anchor_active_location(&mut self, owner: AnchorId, index: usize) {
-        let Some(group_index) = self.active_group_index(owner) else {
-            log::error!(
-                "slot table ignored payload-location activation for stale owner anchor {owner:?}"
-            );
-            return;
-        };
-        let Some(payload_record) = self
-            .group_payload_absolute_index(group_index, index)
-            .and_then(|place| self.payloads.get(place))
-        else {
-            log::error!(
-                "slot table ignored payload-location activation for missing payload index {index} in group index {group_index}"
-            );
-            return;
-        };
-        let payload_anchor = payload_record.anchor();
-        self.payload_anchors
-            .set_active(payload_anchor, owner, index);
     }
 
     pub(in crate::slot) fn refresh_group_payload_anchor_locations(
@@ -423,20 +400,6 @@ impl SlotTable {
         }
         self.diagnostics
             .record_payload_location_refresh(payload_span);
-    }
-
-    pub(in crate::slot) fn flush_payload_location_refreshes(
-        &mut self,
-        state: &mut SlotWriteSessionState,
-    ) {
-        if !state.has_pending_payload_location_refreshes() {
-            return;
-        }
-        for (owner, start) in state.drain_payload_location_refreshes() {
-            self.refresh_group_payload_anchor_locations(owner, start);
-        }
-        #[cfg(any(test, debug_assertions))]
-        state.debug_assert_no_pending_payload_location_refreshes("slot table payload flush");
     }
 
     pub(super) fn refresh_payload_locations_for_group_range(&mut self, group_range: GroupRange) {

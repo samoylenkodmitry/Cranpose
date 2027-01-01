@@ -159,7 +159,8 @@ struct Instruction {
 
 const BITS_PER_BYTE: crate::Bytes = 8;
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum Error {
     #[error("The requested entry point couldn't be found")]
     EntryPointNotFound,

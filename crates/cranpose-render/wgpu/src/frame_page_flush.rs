@@ -11,13 +11,43 @@ use super::{
 use crate::{
     draw_pass::{FirstRun, PassSegment, ResolvedComposite, SegmentLayout},
     frame_graph::FrameCommandRecorder,
-    geometry::SegmentTransform,
     layer_cache::{LayerRemoval, Retained},
     opaque_prefix::{OpaquePrefix, PrefixContext, opaque_prefix},
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scene::DrawOp,
 };
+
+fn page_context<'a>(pass: &LayerPass<'a>, base: wgpu::LoadOp<wgpu::Color>) -> PrefixContext<'a> {
+    PrefixContext {
+        scene: pass.layer,
+        base,
+        page_offset: pass.page.offset,
+        page_size: (pass.page.texture.width, pass.page.texture.height),
+        scale: pass.scale,
+    }
+}
+
+// The colour that the page of `pass` will be cleared to for the first of
+// `ops`, when the page still waits for its clear and that op's own colour
+// differs. A draw of the raw colour may round to another byte than the clear:
+// Intel's blend stores 25 for 0.1 where the clear stores 26.
+pub(super) fn awaited_page_fill(
+    pass: &LayerPass<'_>,
+    ops: &[DrawOp],
+    composites: &[ResolvedComposite],
+) -> Option<[f32; 4]> {
+    let base = pass.load_op.filter(|_| pass.page_untouched())?;
+    if cranpose_core::DIAGNOSTICS.no_fill_cache.flag() {
+        return None;
+    }
+    let first_in_place_z = pass
+        .in_place
+        .first()
+        .map_or(usize::MAX, |&index| pass.layer.children()[index].z_index);
+    page_fill_clear(&page_context(pass, base), ops, composites, first_in_place_z)?
+        .snapped_if_changed
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "page passes in its file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
@@ -208,14 +238,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         (base, records): (wgpu::LoadOp<wgpu::Color>, u32),
     ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
-            scene: pass.layer,
             ops,
-            composites: &[],
-            offset: pass.page.offset,
-            scissor: None,
             first_run_window: Some(FirstRun::Window(0..records)),
-            transform: SegmentTransform::IDENTITY,
-            scale: pass.scale,
+            ..PassSegment::plain(pass.layer, pass.page.offset, pass.scale)
         };
         let mark = self.renderer.stand_in_mark();
         self.renderer.encode_pass(
@@ -241,14 +266,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if cranpose_core::DIAGNOSTICS.no_fill_cache.flag() {
             return Ok(None);
         }
-        let page_size = (pass.page.texture.width, pass.page.texture.height);
-        let context = PrefixContext {
-            scene: pass.layer,
-            base,
-            page_offset: pass.page.offset,
-            page_size,
-            scale: pass.scale,
-        };
+        let context = page_context(pass, base);
         if let Some(fill) = page_fill_clear(&context, ops, composites, first_in_place_z) {
             // A windowed page keeps outside pixels; snap record 0 to the clear colour.
             if pass.page.window.is_some() {

@@ -57,13 +57,13 @@ pub(super) async fn start(
     let instance = wgpu::Instance::new(descriptor);
 
     let (buffer_width, buffer_height) = metrics.buffer;
-    // Sized before its context exists, the canvas gets its drawing buffer
-    // at this size; sized after, WebGL makes it again, and waits for every
-    // program the page's snippet links (`first_screen_glsl`).
-    if canvas.width() != buffer_width {
+    // Sized before its context exists, the canvas gets its drawing buffer at
+    // this size. A canvas whose context links the page's first programs already
+    // keeps its size until the first frame begins: another one waits for every
+    // link before it, and the browser may still move its toolbar, and so the
+    // height of the page, after the snippet sized the canvas.
+    if !super::first_screen_glsl::links() {
         canvas.set_width(buffer_width);
-    }
-    if canvas.height() != buffer_height {
         canvas.set_height(buffer_height);
     }
     let surface = instance
@@ -104,7 +104,7 @@ pub(super) async fn start(
     // 30-40 ms sooner, and its first content in a cold Chrome came about
     // 35 ms sooner.
     let fonts = settings.resolve_fonts();
-    let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
+    let mut renderer = WgpuRenderer::with_text_fonts(fonts);
     let (device, queue) = (Arc::new(device), Arc::new(queue));
     let device_loss = WebDeviceLoss::new(
         crate::GpuContext {
@@ -117,15 +117,18 @@ pub(super) async fn start(
         adapter_info.backend,
     );
     renderer.set_device_lost_handler(device_loss.handler());
-    let landing = open_pipeline_landing(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        &adapter,
-        &surface_config,
-        atlas_viewport_bounds,
+    let landing = Rc::new(PipelineLanding::new(
+        landing_target(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            &adapter,
+            &surface_config,
+            atlas_viewport_bounds,
+        ),
+        metrics.css,
         preference,
         early_context_canvas(canvas, settings.gpu_requirements),
-    );
+    ));
     landing.start(&mut renderer, pending_cache).await;
 
     surface.configure(&device, &surface_config);
@@ -151,30 +154,18 @@ pub(super) async fn start(
     })
 }
 
-fn open_pipeline_landing(
+fn landing_target(
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     adapter: &wgpu::Adapter,
     config: &wgpu::SurfaceConfiguration,
     atlas_viewport_bounds: AtlasViewportBounds,
-    preference: WebBackendPreference,
-    canvas_id: String,
-) -> Rc<PipelineLanding> {
+) -> GpuTarget {
     let surface_format = crate::surface_format::display_surface_view_format(config.format);
-    Rc::new(PipelineLanding::new(
-        GpuTarget {
-            target: cranpose_render_wgpu::GpuTarget::on_adapter(
-                adapter,
-                device,
-                queue,
-                surface_format,
-            ),
-            surface_size: (config.width, config.height),
-            atlas_viewport_bounds,
-        },
-        preference,
-        canvas_id,
-    ))
+    GpuTarget {
+        target: cranpose_render_wgpu::GpuTarget::on_adapter(adapter, device, queue, surface_format),
+        atlas_viewport_bounds,
+    }
 }
 
 // The `id` of `canvas` where the page's snippet may make its context ahead of

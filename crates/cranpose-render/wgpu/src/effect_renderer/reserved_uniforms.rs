@@ -1,4 +1,4 @@
-use cranpose_ui_graphics::RuntimeShader;
+use cranpose_ui_graphics::{MAX_SUBSTRATES, RuntimeShader};
 
 use super::{RoundedCompositeMask, SubstrateRegions};
 
@@ -21,6 +21,21 @@ fn region_slot(region: Option<(f32, f32, f32, f32)>) -> [f32; 4] {
 }
 
 impl ReservedShaderUniforms {
+    // The uniforms of a shader that draws a whole target from an input of
+    // `input_size`.
+    pub(super) fn of_layer(layer_pixel_rect: [f32; 4], input_size: (f32, f32)) -> Self {
+        Self {
+            placement: [0.0; 4],
+            layer_pixel_rect,
+            source_region: None,
+            substrate_regions: [None; MAX_SUBSTRATES],
+            mask: None,
+            logical_size: None,
+            alpha: 1.0,
+            input_size,
+        }
+    }
+
     // Writes the uniforms of `shader` with the reserved slots filled into `out`.
     pub(super) fn write_padded(
         &self,

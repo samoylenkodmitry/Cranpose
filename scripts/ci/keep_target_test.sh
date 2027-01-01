@@ -45,6 +45,15 @@ check "and nothing that another program wrote" \
     test "$(find "$root/checkout/target/" -name old -o -name report.json)" = ""
 job clippy
 check "another job has a target of its own" test ! -e "$root/checkout/target/ci"
+build
+job clippy
+job clippy
+check "a build stays while the host runs" test -e "$root/checkout/target/ci/build/unit"
+echo "an earlier start" > "$root/targets/clippy/.host-start"
+job clippy
+check "a build from before the last start of the host goes" \
+    test -d "$root/checkout/target/" -a ! -e "$root/checkout/target/ci"
+check "and that of another job waits for its own run" test -e "$root/targets/tests/ci/build/unit"
 job tests
 build
 job clippy

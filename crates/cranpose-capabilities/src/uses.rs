@@ -43,6 +43,14 @@ impl Use {
         }
     }
 
+    /// Reading the device's address book, with what the person is told.
+    pub const fn contacts(reason: &'static str) -> Self {
+        Self {
+            service: Service::Contacts,
+            reason: Some(reason),
+        }
+    }
+
     /// Notifications the person sees.
     pub const fn notifications() -> Self {
         Self {
@@ -251,6 +259,53 @@ impl Use {
     pub const fn media_captures(reason: &'static str) -> Self {
         Self {
             service: Service::MediaCaptures,
+            reason: Some(reason),
+        }
+    }
+
+    /// Floating Picture-in-Picture presentation when the host supports it; see
+    /// `cranpose::request_player_display_mode`. On Android this enables
+    /// `android:supportsPictureInPicture` on `CranposeActivity`.
+    pub const fn picture_in_picture() -> Self {
+        Self {
+            service: Service::PictureInPicture,
+            reason: None,
+        }
+    }
+
+    /// Platform passkeys (WebAuthn / FIDO2) for passwordless registration and
+    /// sign-in; see `cranpose_services::passkeys`. On Android this brings the
+    /// framework Credential Manager helper class; on iOS and macOS enable
+    /// `cranpose`'s `passkeys` feature.
+    pub const fn passkeys() -> Self {
+        Self {
+            service: Service::Passkeys,
+            reason: None,
+        }
+    }
+
+    /// Native incoming and active VoIP call UI integration; see
+    /// `cranpose_services::call_ui`. On Android this brings the Telecom
+    /// `ConnectionService` and `Notification.CallStyle` bridge and requires
+    /// `android.permission.MANAGE_OWN_CALLS`; on iOS and macOS enable
+    /// `cranpose`'s `call-ui` feature for CallKit.
+    pub const fn call_ui() -> Self {
+        Self {
+            service: Service::CallUi,
+            reason: None,
+        }
+    }
+
+    /// Speech-to-text dictation via the operating system's speech recognizer,
+    /// with what the person is told before Apple's speech-recognition prompt;
+    /// see `cranpose_services::speech`. On Android this brings the
+    /// `SpeechRecognizer` bridge, `RECORD_AUDIO`, and the `RecognitionService`
+    /// package-visibility query; on Apple platforms declare
+    /// `Use::microphone(...)` alongside this and enable `cranpose`'s `speech`
+    /// feature.
+    pub const fn speech_recognition(reason: &'static str) -> Self {
+        Self {
+            service: Service::SpeechRecognition,
             reason: Some(reason),
         }
     }

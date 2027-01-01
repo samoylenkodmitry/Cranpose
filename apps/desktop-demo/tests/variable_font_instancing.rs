@@ -2,10 +2,9 @@ use std::path::PathBuf;
 
 use cranpose_render_common::{
     font_source::FontRegistry,
-    glyph_mask::GlyphMaskCache,
-    text_atlas::{collect_solid_text_atlas_run, AtlasGlyph},
+    text_canvas::TextPixels,
     text_fonts::TextFonts,
-    text_raster::TextRasterRequest,
+    text_raster::{rasterize_text, TextRasterRequest},
 };
 use cranpose_text::{FontRequest, Typeface};
 use cranpose_ui::text::{
@@ -66,7 +65,8 @@ fn resolved(fonts: &TextFonts, family: &FontFamily, weight: FontWeight) -> Typef
         .expect("the family resolves")
 }
 
-fn ink_area(fonts: &TextFonts, text: &str, style: &TextStyle) -> usize {
+// The coverage that `text` draws, a full pixel counting 255.
+fn ink_area(fonts: &TextFonts, text: &str, style: &TextStyle) -> u64 {
     let text = AnnotatedString::from(text);
     let prepared = cranpose_ui::AppContext::new().enter(|| {
         cranpose_ui::text::set_text_fonts(fonts.resolver());
@@ -78,15 +78,12 @@ fn ink_area(fonts: &TextFonts, text: &str, style: &TextStyle) -> usize {
         width: prepared.metrics().width,
         height: prepared.metrics().height,
     };
-    let mut cache = GlyphMaskCache::with_capacity_at_least_one(256);
-    let mut run: Vec<AtlasGlyph> = Vec::new();
-    collect_solid_text_atlas_run(
-        TextRasterRequest::new(&prepared.layout, &text, rect, style, Color::WHITE, 1.0),
-        &mut cache,
-        &mut run,
-    )
-    .expect("a solid single-style run must be atlasable");
-    run.iter().map(|glyph| glyph.width * glyph.height).sum()
+    let request = TextRasterRequest::new(&prepared.layout, &text, rect, style, Color::WHITE, 1.0);
+    let image = rasterize_text(request, None)
+        .and_then(TextPixels::into_image)
+        .expect("the text draws an image");
+    let pixels = image.pixels().as_chunks::<4>().0;
+    pixels.iter().map(|pixel| u64::from(pixel[3])).sum()
 }
 
 #[test]

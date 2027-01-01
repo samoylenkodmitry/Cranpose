@@ -83,7 +83,7 @@ impl SceneFamilies {
     // logical pixel, draw with.
     fn of(root: SceneView<'_>, scale: f32) -> Self {
         let mut families = Self::default();
-        families.add_layer(root, (SegmentTransform::IDENTITY, scale), 0);
+        families.add_layer(root, (SegmentTransform::Identity, scale), 0);
         families
     }
 
@@ -137,7 +137,7 @@ impl SceneFamilies {
                 self.add_layer(content, (own.then(transform), content_scale), depth + 1);
                 continue;
             }
-            let surface = (SegmentTransform::IDENTITY, scale * child.surface_scale);
+            let surface = (SegmentTransform::Identity, scale * child.surface_scale);
             self.add_layer(content, surface, depth + 1);
             // An effect, a backdrop or another blend composites otherwise.
             if layer.effect(child).is_some()

@@ -19,19 +19,35 @@ static_assertions::assert_impl_all!(SurfaceTexture: Send, Sync);
 crate::cmp::impl_eq_ord_hash_proxy!(SurfaceTexture => .texture.inner);
 
 /// The swapchain image a [`SurfaceTexture`] is (Cranpose fork).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SurfaceImage {
     /// The image's index in the swapchain.
     pub index: u32,
     /// Whether the texture holds what the image last presented: the surface
     /// keeps presented images (see [`Surface::keep_presented_images`]) and
     /// this one was presented since the surface was configured. Otherwise its
-    /// contents are undefined.
+    /// contents are undefined, unless the surface copied another image into
+    /// it.
     pub kept: bool,
+    /// The index of the image presented last, whose picture the surface
+    /// copied into this one because it held nothing.
+    pub copy_of: Option<u32>,
+    /// Whether the surface copies the picture it presented last into each
+    /// image that comes holding nothing (Metal, while the surface keeps
+    /// presented images and its images may be copied). The copy fails where
+    /// the system took the memory of that picture: `copy_of` tells.
+    pub copies: bool,
     /// How many images the swapchain hands out: until it has handed out that
     /// many since it was configured, or one twice, the next may be one it
     /// never handed out, which holds nothing.
     pub images: u32,
+}
+
+impl SurfaceImage {
+    /// Whether it holds a picture: what it last presented, or a copy.
+    pub fn holds_picture(&self) -> bool {
+        self.kept || self.copy_of.is_some()
+    }
 }
 
 impl SurfaceTexture {
@@ -42,7 +58,7 @@ impl SurfaceTexture {
     }
 
     /// The swapchain image this texture is, on a backend whose images are
-    /// numbered (Vulkan); `None` elsewhere (Cranpose fork).
+    /// numbered (Metal, Vulkan, Direct3D 12); `None` elsewhere (Cranpose fork).
     pub fn image(&self) -> Option<SurfaceImage> {
         self.detail.image()
     }

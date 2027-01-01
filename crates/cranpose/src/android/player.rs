@@ -24,8 +24,8 @@ use crate::{
         register_demuxed_player,
     },
     player_stream::{
-        AdaptiveStream, FetchCancel, HttpRangeReader, detect_manifest_kind, is_http_uri,
-        local_path_from_uri,
+        AdaptiveStream, FetchCancel, HttpRangeReader, RangeReader, detect_manifest_kind,
+        is_http_uri, local_path_from_uri,
     },
 };
 
@@ -311,6 +311,25 @@ impl AndroidDemuxer {
     }
 }
 
+fn open_remote(
+    item: &MediaItem,
+    selection: &TrackSelectionParameters,
+    cancel: &FetchCancel,
+) -> Result<(MediaExtractor, Option<AdaptiveStream>, Duration), PlayerError> {
+    if let Some(kind) = detect_manifest_kind(item) {
+        let (adaptive, bytes, start_pts) =
+            open_adaptive_first_segment(item, kind, selection, cancel.clone())?;
+        let ext = MediaExtractor::from_bytes(bytes).map_err(PlayerError::Source)?;
+        return Ok((ext, Some(adaptive), start_pts));
+    }
+    let reader = HttpRangeReader::open(&item.uri, item.headers.clone(), cancel.clone())
+        .map_err(PlayerError::Network)?;
+    let ext = MediaExtractor::from_ranges(RangeReader::Http(Box::new(reader)))
+        .or_else(|_| MediaExtractor::from_uri(&item.uri))
+        .map_err(PlayerError::Network)?;
+    Ok((ext, None, Duration::ZERO))
+}
+
 fn open_extractor(
     item: &MediaItem,
     selection: &TrackSelectionParameters,
@@ -318,6 +337,12 @@ fn open_extractor(
 ) -> Result<(MediaExtractor, Option<AdaptiveStream>, Duration), PlayerError> {
     if let Some(bytes) = &item.bytes {
         let ext = MediaExtractor::from_bytes(Arc::clone(bytes)).map_err(PlayerError::Source)?;
+        return Ok((ext, None, Duration::ZERO));
+    }
+    if let Some(source) = item.source.clone() {
+        let cancel = cancel.clone();
+        let reader = RangeReader::Source { source, cancel };
+        let ext = MediaExtractor::from_ranges(reader).map_err(PlayerError::Source)?;
         return Ok((ext, None, Duration::ZERO));
     }
     if item.uri.starts_with("content://") {
@@ -333,18 +358,7 @@ fn open_extractor(
         return Ok((ext, None, Duration::ZERO));
     }
     if is_http_uri(&item.uri) {
-        if let Some(kind) = detect_manifest_kind(item) {
-            let (adaptive, bytes, start_pts) =
-                open_adaptive_first_segment(item, kind, selection, cancel.clone())?;
-            let ext = MediaExtractor::from_bytes(bytes).map_err(PlayerError::Source)?;
-            return Ok((ext, Some(adaptive), start_pts));
-        }
-        let reader = HttpRangeReader::open(&item.uri, item.headers.clone(), cancel.clone())
-            .map_err(PlayerError::Network)?;
-        let ext = MediaExtractor::from_http(reader)
-            .or_else(|_| MediaExtractor::from_uri(&item.uri))
-            .map_err(PlayerError::Network)?;
-        return Ok((ext, None, Duration::ZERO));
+        return open_remote(item, selection, cancel);
     }
     let ext = MediaExtractor::from_uri(&item.uri).map_err(PlayerError::Source)?;
     Ok((ext, None, Duration::ZERO))

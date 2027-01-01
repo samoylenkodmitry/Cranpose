@@ -206,6 +206,8 @@ graphics_shaders! {
     pub LIQUID_GLASS = crate::LIQUID_GLASS_WGSL;
     /// The brush of a text whose colour is a gradient or whose glyphs are stroked.
     pub GPU_TEXT_BRUSH_EFFECT = crate::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL;
+    /// The ink that takes light or dark from its backdrop.
+    pub LIQUID_VIBRANCY = crate::LIQUID_VIBRANCY_WGSL;
     pub(crate) GRADIENT_BLUR = crate::GRADIENT_BLUR_WGSL;
     pub(crate) GRADIENT_CUT_MASK = crate::GRADIENT_CUT_MASK_WGSL;
     pub(crate) ROUNDED_ALPHA_MASK = crate::ROUNDED_ALPHA_MASK_WGSL;

@@ -23,7 +23,7 @@ fn ClippedGlassCardPage() {
             FRAME_HEIGHT,
             Color(0.82, 0.84, 0.9, 1.0),
             || {
-                let glass = Glass::regular()
+                let glass = Glass::frosted()
                     .shape(LiquidShape::RoundedRect(20.0))
                     .blur_radius(0.0)
                     .shadow(SHADOW.load(Ordering::Relaxed));
@@ -90,7 +90,7 @@ fn FadedGlassCardPage() {
                             ..GraphicsLayer::default()
                         })
                         .glass_effect_with(
-                            Glass::regular().blur_radius(0.0).no_clip(),
+                            Glass::frosted().blur_radius(0.0).no_clip(),
                             move || GlassDynamics {
                                 morph: Some(GlassMorph {
                                     node_size: (width, height),

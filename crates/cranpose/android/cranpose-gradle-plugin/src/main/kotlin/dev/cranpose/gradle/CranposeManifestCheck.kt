@@ -351,6 +351,20 @@ abstract class CranposeManifestCheck : DefaultTask() {
                 "the merged manifest has no $CRANPOSE_ACTIVITY to offer for ${offered.joinToString()}"
             )
 
+    private fun declarePictureInPicture(document: org.w3c.dom.Document, services: List<String>) {
+        if ("picture-in-picture" !in services) {
+            return
+        }
+        cranposeActivity(document, listOf("picture-in-picture")).apply {
+            setAttributeNS(ANDROID_NAMESPACE, "android:supportsPictureInPicture", "true")
+            setAttributeNS(ANDROID_NAMESPACE, "android:resizeableActivity", "true")
+        }
+        logger.lifecycle(
+            "cranpose: Picture-in-Picture enabled on $CRANPOSE_ACTIVITY from this " +
+                "application's own declaration"
+        )
+    }
+
     private fun declareReceivers(document: org.w3c.dom.Document, services: List<String>) {
         val receivers = services.flatMap { service ->
             DECLARED_SERVICES[service]?.receivers.orEmpty()
@@ -375,7 +389,7 @@ abstract class CranposeManifestCheck : DefaultTask() {
     }
 
     /**
-     * Adds the components of each declared service's manifest, such as the
+     * Adds package visibility queries and components, such as the
      * foreground service `Use::background()` needs, unless the merged manifest
      * has them already.
      */
@@ -396,7 +410,9 @@ abstract class CranposeManifestCheck : DefaultTask() {
             .newDocumentBuilder()
         val added = mutableListOf<String>()
         for (fragment in fragments) {
-            val source = builder.parse(fragment).getElementsByTagName("application").item(0) as? Element
+            val contribution = builder.parse(fragment)
+            document.mergeServiceQueries(contribution)
+            val source = contribution.getElementsByTagName("application").item(0) as? Element
                 ?: continue
             for (at in 0 until source.childNodes.length) {
                 val component = source.childNodes.item(at) as? Element ?: continue
@@ -493,6 +509,7 @@ abstract class CranposeManifestCheck : DefaultTask() {
 
         offerOpening(document, rust.opens)
         offerLinks(document, rust.links)
+        declarePictureInPicture(document, rust.services)
         declareReceivers(document, rust.services)
         declareServices(document, rust.services)
 

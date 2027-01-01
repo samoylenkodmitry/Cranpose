@@ -1,7 +1,10 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 
+mod surface_border;
+
 use cranpose_ui_graphics::{Point, Rect};
+pub use surface_border::SurfaceBorder;
 
 /// Platform abstraction for Android.
 ///
@@ -39,11 +42,11 @@ impl AndroidPlatform {
 
     /// Updates the native-surface offset for Android input coordinates.
     ///
-    /// Android `MotionEvent` positions are relative to the activity content
-    /// area, while the renderer draws into the full `ANativeWindow`. Freeform
-    /// and desktop window modes can inflate that native surface around the
-    /// content area for shadows/decor, so input must be shifted into native
-    /// surface coordinates before density conversion.
+    /// Android `MotionEvent` positions are relative to the frame of the
+    /// window, while the renderer draws into the full `ANativeWindow`. The
+    /// surface of a freeform window has a border around the frame, so input
+    /// must be shifted into native surface coordinates before density
+    /// conversion. [`SurfaceBorder::offset_px`] gives the offset.
     pub fn set_input_surface_offset_px(&mut self, x_px: f64, y_px: f64) {
         self.input_surface_offset_x_px = x_px;
         self.input_surface_offset_y_px = y_px;
@@ -59,7 +62,7 @@ impl AndroidPlatform {
 
     /// Converts a physical Android pointer position into logical coordinates.
     ///
-    /// Android provides pointer positions in content-relative physical pixels;
+    /// Android provides pointer positions in physical pixels of the window's frame;
     /// this method first shifts them into the native surface coordinate space,
     /// then scales them back to logical pixels using the platform's current
     /// scale factor.
@@ -76,8 +79,8 @@ impl AndroidPlatform {
         self.scale_factor as f32
     }
 
-    /// Converts a logical rectangle into the content-relative physical pixels
-    /// Android views use, as `[left, top, width, height]`: the inverse of
+    /// Converts a logical rectangle into the physical pixels of the window's
+    /// frame that Android views use, as `[left, top, width, height]`: the inverse of
     /// [`Self::pointer_position`], widened to whole pixels.
     pub fn physical_rect(&self, rect: Rect) -> [i32; 4] {
         let scale = self.scale_factor;

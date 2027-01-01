@@ -112,9 +112,11 @@ impl ReaderTree {
             self.policy.note_read(now);
         }
         if reader == Reader::None {
+            shell.set_semantics_enabled(false);
             return Ok(Due::default());
         }
         self.wanted |= news.read || news.asked || reader == Reader::TouchExplorer;
+        shell.set_semantics_enabled(self.wanted);
         let before = self.reach;
         // Before the first layout there is no tree to give.
         let hands_over = (news.asked || self.wanted && before == Reach::Focused)

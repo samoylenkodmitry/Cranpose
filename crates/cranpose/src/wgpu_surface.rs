@@ -243,6 +243,8 @@ pub(crate) fn present_initial_placeholder_frame_cleared_to(
     });
     cranpose_render_wgpu::clear_to_background(device, queue, &view, clear);
     queue.present(frame);
+    // No renderer follows this picture, so no image may take a copy of it.
+    surface.forget_presented_images();
     true
 }
 

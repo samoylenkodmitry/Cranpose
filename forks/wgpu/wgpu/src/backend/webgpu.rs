@@ -2337,16 +2337,29 @@ impl WebDevice {
     pub(crate) fn deliver_background_pipelines(
         &self,
     ) -> Option<impl Future<Output = ()> + 'static> {
-        let background = self.background_pipelines.borrow();
-        if background.as_ref()?.iter().all(|pipeline| pipeline.settled.get()) {
+        let background = Rc::clone(&self.background_pipelines);
+        let any_compiles = move || {
+            background
+                .borrow()
+                .as_ref()
+                .is_some_and(|pending| pending.iter().any(|pipeline| !pipeline.settled.get()))
+        };
+        if !any_compiles() {
             return None;
         }
         // Chrome's GPU process sends the pipelines it compiled before this
         // call ahead of the call's answer, or with it.
-        let answered =
-            wasm_bindgen_futures::JsFuture::from(self.inner.queue().on_submitted_work_done());
+        let queue = self.inner.queue();
+        let answered = wasm_bindgen_futures::JsFuture::from(queue.on_submitted_work_done());
         Some(async move {
             let _ = answered.await;
+            // A page may hand out promises of its own for the browser's
+            // pipelines. Those settle some microtasks after the browser's, so
+            // an answer in the same task overtakes them. The next answer comes
+            // in a task of its own, behind them all.
+            if any_compiles() {
+                let _ = wasm_bindgen_futures::JsFuture::from(queue.on_submitted_work_done()).await;
+            }
         })
     }
 

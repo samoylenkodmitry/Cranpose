@@ -8,7 +8,6 @@ use std::{
 use cranpose_render_common::{
     font_source::FontRegistry,
     glyph_mask::GlyphMaskCache,
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
     text_fonts::{TextFonts, default_typeface},
     text_raster::TextRasterRequest,
 };
@@ -20,6 +19,8 @@ use cranpose_ui::{
     },
 };
 use cranpose_ui_graphics::{Color, Rect};
+
+use crate::atlas_glyphs::{AtlasGlyph, atlas_glyphs};
 
 const GLYPH_CACHE_CAPACITY: usize = 512;
 const FONT_SIZE: f32 = 20.0;
@@ -105,8 +106,7 @@ fn collect(
     style: &TextStyle,
     cache: &mut GlyphMaskCache,
 ) -> Vec<AtlasGlyph> {
-    let mut run = Vec::new();
-    collect_solid_text_atlas_run(
+    atlas_glyphs(
         TextRasterRequest::new(
             &measured.prepared.layout,
             text,
@@ -116,10 +116,8 @@ fn collect(
             1.0,
         ),
         cache,
-        &mut run,
     )
-    .expect("a solid single-style run must be atlasable");
-    run
+    .expect("a solid single-style run must be atlasable")
 }
 
 fn ink_width(run: &[AtlasGlyph]) -> f32 {

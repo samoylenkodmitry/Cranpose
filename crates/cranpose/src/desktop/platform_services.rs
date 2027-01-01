@@ -16,15 +16,25 @@ pub(super) fn register(capabilities: &AppCapabilities) {
     super::linux_screen_capture::register();
     #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
     super::windows_screen_capture::register();
+    #[cfg(all(feature = "speech", target_os = "windows"))]
+    super::windows_speech::register();
 
     super::power::register();
 
     #[cfg(target_os = "macos")]
     crate::apple::network::register();
-    #[cfg(target_os = "linux")]
-    crate::linux_network::register();
+    // On Linux, `linux_network::register()` runs after Frame 0 in `post_frame0`.
     #[cfg(target_os = "windows")]
     super::windows_network::register();
 
+    #[cfg(target_os = "macos")]
+    super::macos_badge::register();
+    #[cfg(all(target_os = "macos", feature = "renderer-wgpu"))]
+    crate::apple::app_icon::register();
+
     super::bundled_assets::register();
+    super::clipboard::register();
+    super::external_browsers::register();
+    super::home_shortcut::register();
+    super::media_route::register();
 }

@@ -89,7 +89,8 @@ fn final_line() -> String {
 
 fn open_final_guide_section(robot: &mut RobotTestRule<TestRenderer>) {
     assert!(click_control(robot, "Welcome"));
-    for _ in 1..GUIDE.matches("\n## ").count() {
+    // The services page is a chapter of its own among those of the guide.
+    for _ in 0..GUIDE.matches("\n## ").count() {
         assert!(click_control(robot, "Next section"));
     }
 }

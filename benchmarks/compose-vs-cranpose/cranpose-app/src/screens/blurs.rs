@@ -52,20 +52,19 @@ pub fn BlurShaderScreen(columns: usize, rows: usize) {
     AnimatedCardGrid(columns, rows, CardEffect::BlurShader);
 }
 
-/// `columns × rows` static backdrop-blurred cards sit over colour bands under
-/// a translucent overlay whose alpha follows the frame clock so every frame
-/// visits backdrop stage planning with cache hits.
+/// `columns × rows` backdrop-blurred cards sit over static colour bands. With
+/// `cached`, the cards stay as they are under a translucent overlay whose
+/// alpha follows the frame clock, so every frame visits backdrop stage
+/// planning with cache hits. Without it, the cards move their blur radius
+/// inside the graphics-layer block, so every frame misses the backdrop cache.
 #[composable]
-pub fn BackdropHitScreen(columns: usize, rows: usize) {
-    BackdropGrid(columns, rows, CardEffect::BackdropHit);
-}
-
-/// `columns × rows` backdrop-blurred cards over static colour bands move their
-/// blur radius inside the graphics-layer block so every frame misses the
-/// backdrop cache.
-#[composable]
-pub fn BackdropMissScreen(columns: usize, rows: usize) {
-    BackdropGrid(columns, rows, CardEffect::BackdropMiss);
+pub fn BackdropScreen(cached: bool, columns: usize, rows: usize) {
+    let effect = if cached {
+        CardEffect::BackdropHit
+    } else {
+        CardEffect::BackdropMiss
+    };
+    BackdropGrid(columns, rows, effect);
 }
 
 #[composable]

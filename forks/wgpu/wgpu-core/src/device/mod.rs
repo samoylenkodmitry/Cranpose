@@ -21,6 +21,7 @@ use wgt::{
 };
 
 pub(crate) mod bgl;
+mod encoders_in_flight;
 mod life;
 pub mod queue;
 pub mod ray_tracing;

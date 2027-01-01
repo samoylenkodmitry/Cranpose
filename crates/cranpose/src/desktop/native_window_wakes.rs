@@ -67,7 +67,7 @@ pub(super) fn native_window_wakes(
             needs_redraw && next_frame_time.is_some_and(|deadline| deadline > now);
 
         if needs_redraw && !waiting_for_frame_cap {
-            native.window.request_redraw();
+            native.ask_redraw();
         }
         if let Some(next_poll_at) = native.active_drag.and_then(|active_drag| {
             native_window_drag_poll_deadline(

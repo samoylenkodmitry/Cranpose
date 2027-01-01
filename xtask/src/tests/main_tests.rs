@@ -1141,6 +1141,26 @@ fn versions_fail_when_lockfile_is_missing_a_workspace_package() {
     );
 }
 
+// The time between the release commit and the last job of `publish.yml`.
+#[test]
+fn versions_pass_while_the_isolated_demo_waits_for_the_published_crates() {
+    let root = unique_temp_dir();
+    write_aligned_versions_fixture(&root);
+    let held = |version: &str| {
+        write_isolated_manifest(&root, version);
+        write_isolated_lock(&root, version, Some(CRATES_IO_SOURCE), Some("deadbeef"));
+        check_versions_at(&root)
+    };
+
+    held("0.1.99").expect("the release before is still the published one");
+    let error = held("0.1.106").expect_err("a version that no release has must fail");
+
+    assert!(
+        error.contains("apps/isolated-demo dependency cranpose is 0.1.106, expected 0.1.105"),
+        "{error}"
+    );
+}
+
 #[test]
 fn versions_fail_when_isolated_demo_manifest_diverges() {
     let root = unique_temp_dir();

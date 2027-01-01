@@ -287,8 +287,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Option<EffectOutcome> {
         let (_, child) = root.child_of(item.layer, item.child_index);
         let surface = &item.surface;
+        let surface_size = surface.pixel_size();
         let composites_tail = tail_shader.as_ref().is_some_and(|shader| {
-            surface.grid_dest.is_some() && self.shader_tail_composites(child, shader)
+            surface.grid_dest.is_some() && self.shader_tail_composites(child, shader, surface_size)
         });
         let cache_key = if composites_tail {
             None
@@ -303,7 +304,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             key
         };
-        let surface_size = surface.pixel_size();
         blurs.push(BlurWorkItem {
             work_index,
             blur,
@@ -688,7 +688,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 let region_f = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
                 let logical_size = (item.surface_size.0 as f32, item.surface_size.1 as f32);
                 if let Some(dest) = entry.surface.grid_dest
-                    && self.shader_tail_composites(child, shader)
+                    && self.shader_tail_composites(child, shader, item.surface_size)
                     && let Some(visible) = dest.intersect(entry.shown)
                 {
                     let slot = CompositeSlot {

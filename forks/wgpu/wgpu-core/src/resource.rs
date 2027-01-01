@@ -1191,6 +1191,20 @@ impl Buffer {
         }
     }
 
+    /// Writes what a buffer was mapped with at its creation. No write to it can
+    /// wait for the next submit, as it was mapped so far.
+    #[cfg(web_gl)]
+    fn write_mapped_bytes(&self, raw_buf: &dyn hal::DynBuffer, staging_buffer: StagingBuffer) {
+        if let Some(queue) = self.device.get_queue() {
+            let _pending_writes = queue.pending_writes.lock();
+            // SAFETY: The buffer has the size of the staging buffer and is not
+            // mapped any more. The lock on the pending writes keeps every submit
+            // out.
+            unsafe { queue.raw().write_buffer(raw_buf, 0, staging_buffer.get_data()) };
+        }
+        staging_buffer.dispose();
+    }
+
     /// Per the WebGPU spec, unmap does not raise any errors
     /// it just resolves any pending map_async calls with a MapAborted error.
     /// It is okay to ignore errors because:
@@ -1228,8 +1242,12 @@ impl Buffer {
                     });
                 }
 
+                #[cfg(web_gl)]
+                self.write_mapped_bytes(raw_buf, staging_buffer);
+                #[cfg(not(web_gl))]
                 let staging_buffer = staging_buffer.flush();
 
+                #[cfg(not(web_gl))]
                 if let Some(queue) = device.get_queue() {
                     // Copy the entire staging buffer, including any
                     // zero-initialized padding.
@@ -1546,7 +1564,7 @@ impl StagingBuffer {
         self.size
     }
 
-    #[cfg(feature = "trace")]
+    #[cfg(any(feature = "trace", web_gl))]
     pub(crate) fn get_data(&self) -> &[u8] {
         unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.size.get() as usize) }
     }

@@ -1,40 +1,32 @@
 use bytemuck::Zeroable;
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_render_common::{
-    glyph_mask::{GlyphInk, GlyphMask, GlyphMaskKey, GlyphRaster},
-    text_atlas::{AtlasGlyph, RunInk},
+    glyph_mask::{GlyphMaskKey, GlyphRaster},
     text_fonts::{TextFonts, default_typeface},
+    text_mask_gamma::TextLuminance,
 };
+use cranpose_text::GlyphId;
 use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
 use super::*;
+#[path = "paragraph_glyph_cache_tests.rs"]
+mod paragraph_glyph_cache_tests;
 use crate::{
     draw_pass::{PassSegment, PassTarget, SegmentLayout},
+    frame_graph::WgpuFrameGraphExecutor,
     geometry::SegmentTransform,
-    glyph_run::{RunGlyphScratch, RunGlyphs},
+    offscreen::COMPOSITION_BYTES_PER_PIXEL,
     render::{
-        text_glyph_cache::{
-            CachedTextGlyphQuad, CachedTextGlyphRun, RunGlyphSource, RunToPlace,
-            TextGlyphRunCacheKey, cached_text_glyph_quad,
-        },
+        glyph_atlas::GlyphAtlasEntry,
+        glyph_instance::{AtlasTexels, GlyphColor},
+        glyph_table::GlyphStyleKey,
+        text_glyph_cache::TextGlyphRunCacheKey,
         text_resources::TextResources,
     },
     scene::DrawnText,
     scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
 };
-
-// The bounds of a test run: its one glyph's mask holds coverage in every
-// pixel.
-fn run_bounds(run: &TestRun) -> GlyphRunBounds {
-    let [glyph] = run.0;
-    let at =
-        |origin: i32, side: usize| origin + i32::try_from(side).expect("a test glyph is small");
-    GlyphRunBounds {
-        min: [glyph.x, glyph.y],
-        max: [at(glyph.x, glyph.width), at(glyph.y, glyph.height)],
-    }
-}
 
 fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let (lock, device, queue) = crate::frame_graph::upload_test_device();
@@ -63,118 +55,72 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     (lock, renderer)
 }
 
-fn test_quads() -> [CachedTextGlyphQuad; 1] {
-    [CachedTextGlyphQuad {
-        x: 0,
-        y: 0,
-        width: 2,
-        height: 2,
-        color: (1.0, 1.0, 1.0, 1.0),
-        uv: ImageUvRect {
-            min: [0.0, 0.0],
-            max: [1.0, 1.0],
-            sample_bounds: [0.0, 0.0, 1.0, 1.0],
-        },
-    }]
-}
+// Two by two texels that the filled square of 40 pixels per em covers when
+// it is the first glyph in the atlas.
+const WHITE: GlyphAtlasEntry = GlyphAtlasEntry {
+    x: 12,
+    y: 12,
+    width: 2,
+    height: 2,
+};
 
-/// A one-glyph run drawn at `x`: a white 2×2 glyph over the atlas's
-/// top-left corner.
-type TestRun = ([AtlasGlyph; 1], [GlyphAtlasEntry; 1]);
-
-fn test_run_at(x: i32, entry: GlyphAtlasEntry) -> TestRun {
-    let key = GlyphMaskKey {
-        font_hash: 0,
-        glyph_id: 0,
-        size_bits: 0,
-        stroke_bits: 0,
-        embolden_bits: 0,
-        skew_bits: 0,
-    };
-    (
-        [AtlasGlyph {
-            key,
-            x,
-            y: 0,
-            width: 2,
-            height: 2,
-            color: Color(1.0, 1.0, 1.0, 1.0),
-        }],
-        [entry],
-    )
-}
-
-fn test_run(x: i32) -> TestRun {
-    test_run_at(
-        x,
-        GlyphAtlasEntry {
-            x: 1,
-            y: 1,
-            width: 2,
-            height: 2,
-        },
-    )
-}
-
-fn run_glyphs(run: &TestRun) -> RunGlyphs {
-    RunGlyphs::of(run.0.iter().copied(), &mut RunGlyphScratch::default())
-        .expect("a test run has a compact form")
-}
-
-fn run_quads<'a>(
-    renderer: &GpuRenderer,
-    glyphs: &'a RunGlyphs,
-    run: &'a TestRun,
-) -> GlyphRunQuads<'a> {
-    GlyphRunQuads {
-        glyphs: RunGlyphSource::Cached(glyphs),
-        entries: &run.1,
-        texel: renderer.text.glyph_atlas.texel(),
-        bounds: run_bounds(run),
+// A white 2×2 glyph at `x` of an atlas of `side` texels a side.
+fn quad_at(x: f32, side: u32) -> GlyphInstance {
+    GlyphInstance {
+        place: [x, 0.0],
+        texels: AtlasTexels::of_atlas(side).moved(WHITE.x, WHITE.y),
+        size: [WHITE.width, WHITE.height],
+        color: GlyphColor::of(Color::WHITE),
     }
 }
 
-fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<GlyphDrawCmd>) {
-    queue_run(renderer, key, x, &test_run(0), commands);
+// Keeps `quad` on the GPU as the retained run `key`.
+fn retain_quad(
+    renderer: &mut GpuRenderer,
+    key: TextGlyphRunCacheKey,
+    quad: GlyphInstance,
+) -> Option<Rc<CachedGpuTextGlyphRun>> {
+    let staged = renderer.text.glyph_run_arena.staged();
+    let start = staged.len();
+    staged.push(quad);
+    renderer.text.retain_staged(key, start, &renderer.device)
 }
 
-/// Queues `run` drawn at `x` with the atlas the renderer holds now.
-fn queue_run(
-    renderer: &mut GpuRenderer,
-    key: u64,
-    x: f32,
-    run: &TestRun,
-    commands: &mut Vec<GlyphDrawCmd>,
-) {
-    let glyphs = run_glyphs(run);
-    let quads = run_quads(renderer, &glyphs, run);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
-    assert!(text.emit_retained_text_glyph_run_if_ready(
-        TextGlyphRunCacheKey(key),
-        quads,
+// Queues the retained run `key` of one white glyph, drawn at `x` with the
+// atlas the renderer holds now.
+fn queue_glyph(renderer: &mut GpuRenderer, key: u64, x: f32, commands: &mut Vec<GlyphDrawCmd>) {
+    let key = TextGlyphRunCacheKey(key);
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.size());
+    let run = renderer
+        .text
+        .retained_text_glyph_run(key)
+        .or_else(|| retain_quad(renderer, key, quad))
+        .expect("a buffer holds one quad");
+    let viewport = ViewportUniformParams {
+        width: 8,
+        height: 8,
+        offset: [0.0; 2],
+        ..viewport(SegmentTransform::Identity)
+    };
+    let raster = Rect {
+        x,
+        y: 0.0,
+        width: 8.0,
+        height: 8.0,
+    };
+    let instances = run.span.instances();
+    commands.push(GlyphDrawCmd::retained(
         (
-            ViewportUniformParams {
-                width: 8,
-                height: 8,
-                offset: [0.0, 0.0],
-                transform: SegmentTransform::IDENTITY,
-                origin: [0.0; 2],
-                depth_base: 0.0,
-                viewport: None,
-            },
-            PassDepth::Off,
-            Rect {
-                x,
-                y: 0.0,
-                width: 8.0,
-                height: 8.0
-            },
+            run,
+            instances,
+            TextResources::retained_glyph_viewport(viewport, raster),
+            GlyphQuads::Aligned,
         ),
         (0, 0, 8, 8),
-        commands,
-        &mut upload,
+        renderer
+            .text
+            .glyph_atlas
+            .bind_group(SegmentTransform::Identity),
     ));
 }
 
@@ -193,9 +139,10 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
         Some("Queued glyph test"),
     );
     let view = target.create_view(&Default::default());
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(&device, &queue, None, |recorder| {
         renderer.stage_frame_uploads(recorder);
+        recorder.record_pass();
         let mut pass = recorder.begin_color_pass(
             "Queued glyph test",
             &view,
@@ -213,37 +160,17 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
             },
         )
     });
-    WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(&device, &queue, graph)
-        .expect("draw queued glyphs");
+    let execution = execution.expect("draw queued glyphs");
+    assert_eq!(
+        execution.stats.refused_writes, 0,
+        "each quad reaches its mapped memory"
+    );
     target
 }
 
+// Puts a filled square into the empty atlas, over the texels of `WHITE`.
 fn whiten_atlas(renderer: &mut GpuRenderer) {
-    let run = test_run(0);
-    let mask = GlyphMask {
-        alpha: Arc::from([255u8; 4]),
-        width: 2,
-        height: 2,
-        left: 0,
-        top: 0,
-        ink: GlyphInk {
-            left: 0,
-            top: 0,
-            right: 2,
-            bottom: 2,
-        },
-    };
-    let entry = renderer
-        .text
-        .glyph_atlas
-        .upload_glyph((&run.0[0], &mask), &mut renderer.frame_stats)
-        .expect("upload 2x2 white glyph mask");
-    assert_eq!(
-        (entry.x, entry.y, entry.width, entry.height),
-        (run.1[0].x, run.1[0].y, run.1[0].width, run.1[0].height),
-        "first glyph lands at padding origin"
-    );
+    placed_square(renderer, 40.0).expect("the glyph fits");
     renderer
         .text
         .glyph_atlas
@@ -307,14 +234,9 @@ fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
     renderer.text.glyph_gpu_run_cache = BoundedLruCache::with_capacity_at_least_one(1);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
-    let moved = test_run(4);
-    let glyphs = run_glyphs(&moved);
-    let quads = run_quads(&renderer, &glyphs, &moved);
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(2),
-        quads,
-        &renderer.device
-    ));
+    let moved = quad_at(4.0, renderer.text.glyph_atlas.size());
+    let kept = retain_quad(&mut renderer, TextGlyphRunCacheKey(2), moved);
+    assert!(kept.is_some());
     assert!(
         renderer
             .text
@@ -380,7 +302,7 @@ fn the_viewport_uniform_lays_out_as_the_shaders_declare_it() {
     assert_eq!(std::mem::offset_of!(Uniforms, origin), 64);
     assert_eq!(std::mem::offset_of!(Uniforms, placement), 80);
     let identity = Uniforms::of(
-        viewport(SegmentTransform::IDENTITY),
+        viewport(SegmentTransform::Identity),
         PlacementData::zeroed(),
         RunTier::Arena,
     );
@@ -398,7 +320,7 @@ fn the_viewport_uniform_lays_out_as_the_shaders_declare_it() {
 
 #[test]
 fn a_turned_viewport_shows_and_scissors_the_bounds_its_turn_maps() {
-    let identity = viewport(SegmentTransform::IDENTITY);
+    let identity = viewport(SegmentTransform::Identity);
     assert_eq!(
         identity.scene_rect(2.0),
         Rect {
@@ -443,7 +365,7 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
         height: 8.0,
     };
     let untransformed =
-        TextResources::retained_glyph_viewport(viewport(SegmentTransform::IDENTITY), raster);
+        TextResources::retained_glyph_viewport(viewport(SegmentTransform::Identity), raster);
     assert_eq!(untransformed.offset, [3.0, 17.0]);
     assert_eq!(untransformed.origin, [0.0, 0.0]);
     let turned = TextResources::retained_glyph_viewport(viewport(quarter_turn()), raster);
@@ -456,7 +378,7 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
 fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
     for sampling in [ImageSampling::Nearest, ImageSampling::Linear] {
         assert_eq!(
-            sampling_under(sampling, SegmentTransform::IDENTITY),
+            sampling_under(sampling, SegmentTransform::Identity),
             sampling
         );
         assert_eq!(
@@ -467,75 +389,13 @@ fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
 }
 
 #[test]
-fn a_glyph_run_no_frame_draws_leaves_the_cpu_cache() {
-    let (_lock, mut renderer) = test_renderer();
-    let run = |renderer: &GpuRenderer| CachedTextGlyphRun {
-        glyphs: RunGlyphs::of(std::iter::empty(), &mut RunGlyphScratch::default())
-            .expect("an empty run has a compact form"),
-        bounds: GlyphRunBounds::from(RunInk::EMPTY),
-        atlas_entries: None,
-        atlas_generation: 0,
-        last_frame: Cell::new(renderer.text.glyph_run_frame),
-    };
-    let idle = run(&renderer);
-    renderer
-        .text
-        .glyph_run_cache
-        .put(TextGlyphRunCacheKey(1), idle);
-    let drawn = run(&renderer);
-    renderer
-        .text
-        .glyph_run_cache
-        .put(TextGlyphRunCacheKey(2), drawn);
-    for _ in 0..TEXT_GLYPH_RUN_IDLE_FRAMES {
-        renderer.text.begin_text_glyph_run_frame();
-        let frame = renderer.text.glyph_run_frame;
-        if let Some(drawn) = renderer.text.glyph_run_cache.get(&TextGlyphRunCacheKey(2)) {
-            drawn.last_frame.set(frame);
-        }
-    }
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(1))
-            .is_some()
-    );
-    renderer.text.begin_text_glyph_run_frame();
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(1))
-            .is_none(),
-        "a run no frame drew leaves after its idle frames"
-    );
-    assert!(
-        renderer
-            .text
-            .glyph_run_cache
-            .peek(&TextGlyphRunCacheKey(2))
-            .is_some(),
-        "a run drawn every frame stays"
-    );
-}
-
-#[test]
 fn a_retained_run_no_frame_draws_gives_its_quads_back() {
     let (_lock, mut renderer) = test_renderer();
-    let run = test_run(0);
-    let glyphs = run_glyphs(&run);
-    let quads = run_quads(&renderer, &glyphs, &run);
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(1),
-        quads,
-        &renderer.device
-    ));
-    assert!(renderer.text.ensure_retained_text_glyph_run(
-        TextGlyphRunCacheKey(2),
-        quads,
-        &renderer.device
-    ));
+    let quad = quad_at(0.0, renderer.text.glyph_atlas.size());
+    for key in [1, 2].map(TextGlyphRunCacheKey) {
+        let kept = retain_quad(&mut renderer, key, quad);
+        assert!(kept.is_some());
+    }
     for _ in 0..TEXT_GLYPH_GPU_RUN_IDLE_FRAMES {
         renderer.text.begin_text_glyph_run_frame();
         assert!(
@@ -576,7 +436,7 @@ fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let texel = renderer
         .text
         .glyph_atlas
-        .bind_group(SegmentTransform::IDENTITY);
+        .bind_group(SegmentTransform::Identity);
     let filtered = renderer.text.glyph_atlas.bind_group(quarter_turn());
     let full = (0, 0, 8, 8);
     let half = (0, 0, 4, 8);
@@ -605,7 +465,7 @@ fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let draws: Vec<_> = GlyphDraws::new(&cmds)
         .map(|draw| match draw.step {
             GlyphDrawStep::Shared(instances, _) => (Some(instances), draw.scissor),
-            GlyphDrawStep::Retained { .. } => (None, draw.scissor),
+            GlyphDrawStep::Retained(_) => (None, draw.scissor),
         })
         .collect();
 
@@ -719,8 +579,8 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
         .collect();
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
     let mut pass_scratch = crate::draw_pass::PassScratch::default();
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(&device, &queue, None, |recorder| {
         for (index, segments) in passes.iter().enumerate() {
             let load = if index == 0 {
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK)
@@ -744,9 +604,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>
         renderer.run_store.finish_frame();
         Ok(())
     });
-    WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(&device, &queue, graph)
-        .expect("draw the scene");
+    execution.expect("draw the scene");
     let pixels = crate::frame_graph::read_test_texture(&renderer.device, &renderer.queue, &target);
     assert_eq!(renderer.device_error_count(), 0);
     (pixels, renderer.frame_stats.draw_calls.get())
@@ -976,97 +834,29 @@ fn a_slanted_line_whose_corner_reaches_a_held_label_draws_after_it() {
 }
 
 #[test]
-fn a_glyph_quad_becomes_one_instance_at_its_raster_origin() {
-    let [quad] = test_quads();
-    let origin = Rect {
-        x: 3.0,
-        y: 5.0,
-        width: 8.0,
-        height: 8.0,
-    };
-    assert_eq!(
-        cached_text_glyph_instance(origin, &quad),
-        Some(GlyphInstance {
-            rect: [3.0, 5.0, 5.0, 7.0],
-            uv: [0.0, 0.0, 1.0, 1.0],
-            uv_bounds: [0.0, 0.0, 1.0, 1.0],
-            color: [1.0, 1.0, 1.0, 1.0],
-        })
-    );
-    let clear = CachedTextGlyphQuad {
-        color: (1.0, 1.0, 1.0, 0.0),
-        ..quad
-    };
-    assert_eq!(cached_text_glyph_instance(origin, &clear), None);
-}
-
-#[test]
 fn shared_glyphs_inside_their_scissor_draw_unclipped_within_their_bounds() {
-    let [quad] = test_quads();
-    let glyphs = [
-        Rect {
-            x: 1.0,
-            y: 1.0,
-            width: 0.0,
-            height: 0.0,
-        },
-        Rect {
-            x: 4.5,
-            y: 2.0,
-            width: 0.0,
-            height: 0.0,
-        },
-    ]
-    .map(|origin| cached_text_glyph_instance(origin, &quad).expect("a drawn quad"));
+    let glyphs = [(1.0, 1.0), (4.5, 2.0)].map(|(x, y)| GlyphInstance {
+        place: [x, y],
+        ..quad_at(x, 512)
+    });
     let extent = glyphs.iter().fold(GlyphExtent::EMPTY, |mut extent, glyph| {
-        extent.add(glyph.rect);
+        extent.add(glyph.rect());
         extent
     });
     let identity = ViewportUniformParams {
         offset: [0.0, 0.0],
-        ..viewport(SegmentTransform::IDENTITY)
+        ..viewport(SegmentTransform::Identity)
     };
     assert_eq!(
-        shared_glyph_clip(extent, (0, 0, 8, 8), identity),
+        shared_glyph_clip(extent, (0, 0, 8, 8), &identity),
         (None, (1, 1, 6, 3)),
         "glyphs inside the scissor need none, and draw within their own bounds"
     );
     assert_eq!(
-        shared_glyph_clip(extent, (2, 0, 6, 8), identity),
+        shared_glyph_clip(extent, (2, 0, 6, 8), &identity),
         (Some((2, 0, 6, 8)), (2, 0, 6, 8)),
         "a glyph past the scissor keeps it"
     );
-}
-
-#[test]
-fn a_runs_quads_are_derived_from_its_glyphs_and_atlas_entries() {
-    let (_lock, renderer) = test_renderer();
-    let (mut glyphs, mut entries) = test_run(3);
-    glyphs[0].color = Color(2.0, 0.5, -1.0, 1.0);
-    entries[0] = GlyphAtlasEntry {
-        x: 6,
-        y: 10,
-        width: 4,
-        height: 8,
-    };
-    let run = (glyphs, entries);
-    let glyphs = run_glyphs(&run);
-    let quads = run_quads(&renderer, &glyphs, &run);
-    let texel = renderer.text.glyph_atlas.texel();
-
-    let derived: Vec<_> = quads.iter().collect();
-
-    assert_eq!(quads.len(), 1);
-    let [quad] = derived.as_slice() else {
-        panic!("one glyph derives one quad");
-    };
-    let first = glyphs.boxes().next().expect("one glyph");
-    let expected = cached_text_glyph_quad(&first, run.1[0], texel);
-    assert_eq!((quad.x, quad.y, quad.width, quad.height), (3, 0, 2, 2));
-    assert_eq!(quad.color, (1.0, 0.5, 0.0, 1.0), "colour is clamped");
-    assert_eq!(quad.uv.min, expected.uv.min);
-    assert_eq!(quad.uv.max, expected.uv.max);
-    assert_eq!(quad.uv.sample_bounds, expected.uv.sample_bounds);
 }
 
 /// A full-height rect across the target, clipped to `columns`.
@@ -1118,68 +908,646 @@ fn runs_under_different_clips_each_keep_their_own_pixels() {
     }
 }
 
-// The filled square of the embedded font at `size` pixels per em, its mask
-// in the renderer's mask cache.
-fn square_glyph(renderer: &mut GpuRenderer, size: f32) -> AtlasGlyph {
+// Where the atlas of `renderer` holds the filled square of the embedded font
+// at `size` pixels per em, put there now; `None` when the atlas is full.
+fn placed_square(renderer: &mut GpuRenderer, size: f32) -> Option<[u16; 2]> {
     let typeface = default_typeface().expect("the embedded font");
     let glyph = typeface.glyph('\u{25A0}').expect("a filled square");
-    let raster = GlyphRaster::default();
-    let mask = renderer
-        .text
-        .glyph_mask_cache
-        .mask(&typeface, glyph, size, raster)
-        .expect("a square draws a mask");
-    AtlasGlyph {
-        key: GlyphMaskKey::of(&typeface, glyph, size, raster),
-        x: 0,
-        y: 0,
-        width: mask.width,
-        height: mask.height,
-        color: Color(1.0, 1.0, 1.0, 1.0),
-    }
+    let key = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, glyph, size, GlyphRaster::default()),
+        luminance: TextLuminance::of_color(Color::WHITE),
+    };
+    let TextResources {
+        glyph_atlas,
+        glyph_mask_cache,
+        ..
+    } = &mut renderer.text;
+    let style = glyph_atlas.style(key);
+    glyph_atlas
+        .find_place(
+            (style, &key),
+            (&typeface, glyph),
+            glyph_mask_cache,
+            &mut renderer.frame_stats,
+        )
+        .map(|place| place.size)
 }
 
 #[test]
 fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
     let (_lock, mut renderer) = test_renderer();
-    let square = square_glyph(&mut renderer, 40.0);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
-    let typefaces = [default_typeface().expect("the embedded font")];
-    let squares = RunToPlace {
-        key: TextGlyphRunCacheKey(0),
-        typefaces: &typefaces,
-    };
-    let placed = text
-        .glyph_atlas_entry_for(&square, squares, &mut upload)
-        .expect("the glyph fits");
-    let mut run = test_run(0);
-    // Two texels from the middle of the square, which its mask fills.
-    let half = |length: usize| u16::try_from(length / 2).expect("a small glyph");
-    run.1 = [GlyphAtlasEntry {
-        x: placed.x + half(square.width),
-        y: placed.y + half(square.height),
-        width: 2,
-        height: 2,
-    }];
+    placed_square(&mut renderer, 40.0).expect("the glyph fits");
     let mut commands = Vec::new();
-    queue_run(&mut renderer, 1, 0.0, &run, &mut commands);
+    queue_glyph(&mut renderer, 1, 0.0, &mut commands);
     let side = renderer.text.glyph_atlas.size() as f32;
-    let huge = square_glyph(&mut renderer, side * 2.0);
-    let DrawParts {
-        text, mut upload, ..
-    } = renderer.draw_parts();
     assert!(
-        text.glyph_atlas_entry_for(&huge, squares, &mut upload)
-            .is_none(),
+        placed_square(&mut renderer, side * 2.0).is_none(),
         "a glyph larger than the atlas fills it"
     );
+    let DrawParts {
+        text, mut upload, ..
+    } = renderer.draw_parts();
+    let filled = TextGlyphRunCacheKey(2);
+    assert!(text.empty_full_atlas(filled, &mut false, &mut upload));
     let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,
         &target,
         |x| x < 2,
         "the glyph placed before the atlas filled",
+    );
+}
+
+pub(super) fn styled_text_draw(
+    node_id: NodeId,
+    content: &str,
+    rect: Rect,
+    color: Color,
+    style: TextStyle,
+    clip: Option<Rect>,
+) -> TextDraw {
+    let font_size = match style.span_style.font_size {
+        cranpose_ui::text::TextUnit::Sp(size) => size,
+        _ => 16.0,
+    };
+    let annotated = cranpose_ui::text::shared_plain_annotated_string(content);
+    let layout = cranpose_ui::AppContext::new().enter(|| {
+        cranpose_ui::text::set_text_fonts(TextFonts::from_fonts_or_default(&[]).resolver());
+        cranpose_ui::text::prepare_text_layout(
+            &annotated,
+            &style,
+            TextLayoutOptions::default(),
+            Some(rect.width),
+        )
+        .layout
+        .clone()
+    });
+    TextDraw::new(crate::scene::TextDrawInit {
+        node_id,
+        rect,
+        snap_anchor: None,
+        text: DrawnText::of(
+            cranpose_ui::text::shared_plain_render_string(content),
+            &style,
+            Default::default(),
+        ),
+        layout,
+        color,
+        layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
+        text_style: SharedTextStyle::new(style),
+        font_size,
+        scale: 1.0,
+        clip,
+    })
+}
+
+fn plain_static_style() -> TextStyle {
+    TextStyle {
+        span_style: cranpose_ui::text::SpanStyle {
+            font_size: cranpose_ui::text::TextUnit::Sp(16.0),
+            ..Default::default()
+        },
+        paragraph_style: cranpose_ui::text::ParagraphStyle {
+            text_motion: Some(cranpose_ui::text::TextMotion::Static),
+            ..Default::default()
+        },
+    }
+}
+
+fn italic_bold_static_style() -> TextStyle {
+    let mut style = plain_static_style();
+    style.span_style.font_style = Some(cranpose_ui::text::FontStyle::Italic);
+    style.span_style.font_weight = Some(cranpose_ui::text::FontWeight::BOLD);
+    style
+}
+
+fn append_text_into_sink(
+    renderer: &mut GpuRenderer,
+    draw: &TextDraw,
+    rect: Rect,
+    vp: ViewportUniformParams,
+    instances: &mut GlyphInstances,
+    cmds: &mut Vec<GlyphDrawCmd>,
+    merge_from: usize,
+) -> Option<TargetRect> {
+    let mut parts = renderer.draw_parts();
+    let mut sink = GlyphCmdSink::with_merge_from(cmds, merge_from);
+    assert!(
+        parts.text.append_text_glyph_draws(
+            (draw, (rect, 1.0)),
+            (&vp, PassDepth::Off),
+            1.0,
+            instances,
+            &mut sink,
+            &mut parts.upload,
+        ),
+        "text draw succeeds through glyph atlas"
+    );
+    sink.merged_bounds()
+}
+
+fn test_viewport_128x32() -> ViewportUniformParams {
+    ViewportUniformParams {
+        width: 128,
+        height: 32,
+        offset: [0.0, 0.0],
+        ..viewport(SegmentTransform::Identity)
+    }
+}
+
+#[test]
+fn unclipped_interior_bypass_matches_tight_margin_and_empty_text() {
+    let (_lock, mut renderer) = test_renderer();
+    let vp = test_viewport_128x32();
+    let rect = Rect {
+        x: 12.0,
+        y: 4.0,
+        width: 40.0,
+        height: 24.0,
+    };
+    let interior = styled_text_draw(
+        NodeId(10),
+        "MM",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        None,
+    );
+    // Clip with < 1 px margin on the left skips the unclipped interior bypass
+    // while still enclosing every glyph.
+    let tight = styled_text_draw(
+        NodeId(11),
+        "MM",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        Some(Rect {
+            x: 11.5,
+            y: 0.0,
+            width: 110.0,
+            height: 32.0,
+        }),
+    );
+
+    let mut interior_instances = GlyphInstances::default();
+    let mut interior_cmds = Vec::new();
+    let mut tight_instances = GlyphInstances::default();
+    let mut tight_cmds = Vec::new();
+    append_text_into_sink(
+        &mut renderer,
+        &interior,
+        rect,
+        vp,
+        &mut interior_instances,
+        &mut interior_cmds,
+        0,
+    );
+    append_text_into_sink(
+        &mut renderer,
+        &tight,
+        rect,
+        vp,
+        &mut tight_instances,
+        &mut tight_cmds,
+        0,
+    );
+    assert_eq!(
+        interior_instances.plain.as_slice(),
+        tight_instances.plain.as_slice(),
+        "unclipped interior bypass must emit identical glyph quads"
+    );
+    assert_eq!(
+        interior_cmds.len(),
+        1,
+        "interior label emits one draw command"
+    );
+    assert_eq!(
+        tight_cmds.len(),
+        1,
+        "tight-margin label emits one draw command"
+    );
+    assert_eq!(
+        interior_cmds[0].bounds(),
+        tight_cmds[0].bounds(),
+        "unclipped interior bypass must compute identical command bounds"
+    );
+
+    // Spaces-only text in the interior emits zero quads/commands on both miss
+    // and cached exact hit.
+    let spaces = styled_text_draw(
+        NodeId(12),
+        "   ",
+        rect,
+        Color::WHITE,
+        plain_static_style(),
+        None,
+    );
+    let mut space_instances = GlyphInstances::default();
+    let mut space_cmds = Vec::new();
+    for _ in 0..2 {
+        append_text_into_sink(
+            &mut renderer,
+            &spaces,
+            rect,
+            vp,
+            &mut space_instances,
+            &mut space_cmds,
+            0,
+        );
+    }
+    assert!(
+        space_instances.plain.is_empty() && space_cmds.is_empty(),
+        "whitespace label emits no glyph instances or draw commands"
+    );
+}
+
+#[test]
+fn unclipped_interior_italic_bold_overshoot_matches_tight_clip_pixels() {
+    let (_lock, mut renderer) = test_renderer();
+    let box_rect = Rect {
+        x: 20.0,
+        y: 4.0,
+        width: 30.0,
+        height: 22.0,
+    };
+    let tight_clip = Rect {
+        x: 19.5,
+        y: 0.0,
+        width: 100.0,
+        height: 32.0,
+    };
+    let italic_interior = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(13),
+            "Wf",
+            box_rect,
+            Color::WHITE,
+            italic_bold_static_style(),
+            None,
+        ));
+    });
+    let italic_tight = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(14),
+            "Wf",
+            box_rect,
+            Color::WHITE,
+            italic_bold_static_style(),
+            Some(tight_clip),
+        ));
+    });
+    let (pixels_interior, _) = draw_scene(&mut renderer, &italic_interior);
+    let (pixels_tight, _) = draw_scene(&mut renderer, &italic_tight);
+    assert_eq!(
+        pixels_interior, pixels_tight,
+        "synthesized italic+bold renders identically with or without interior bypass"
+    );
+}
+
+fn push_three_labels(scene: &mut SceneBank, first_id: usize) {
+    for (offset, x) in [4.0, 44.0, 84.0].into_iter().enumerate() {
+        scene.push_text(styled_text_draw(
+            NodeId(first_id + offset),
+            "MM",
+            Rect {
+                x,
+                y: 4.0,
+                width: 30.0,
+                height: 24.0,
+            },
+            Color::WHITE,
+            plain_static_style(),
+            None,
+        ));
+    }
+}
+
+#[test]
+fn coalesced_front_glyphs_preserve_painter_ordering_and_held_cap() {
+    let (_lock, mut renderer) = test_renderer();
+    let red = Color(1.0, 0.0, 0.0, 1.0);
+    let blue = Color(0.0, 0.0, 1.0, 1.0);
+    let green = Color(0.0, 1.0, 0.0, 1.0);
+    let top_rect = Rect {
+        x: 44.0,
+        y: 4.0,
+        width: 30.0,
+        height: 24.0,
+    };
+    let overlapping_box = filled_run(44.0, 24.0, blue);
+
+    // Three consecutive interior labels coalesce into one held front draw; a
+    // shape overlapping only the middle label still triggers Behind/Flush
+    // ordering, and a later label over that shape draws on top of it.
+    let combined = WrittenLayer::of(|scene| {
+        scene.push_run(filled_run(0.0, 128.0, red));
+        push_three_labels(scene, 20);
+        scene.push_run(overlapping_box.clone());
+        scene.push_text(styled_text_draw(
+            NodeId(23),
+            "MM",
+            top_rect,
+            green,
+            plain_static_style(),
+            None,
+        ));
+    });
+    let layer_bg = WrittenLayer::of(|scene| scene.push_run(filled_run(0.0, 128.0, red)));
+    let layer_front = WrittenLayer::of(|scene| push_three_labels(scene, 24));
+    let layer_mid = WrittenLayer::of(|scene| scene.push_run(overlapping_box));
+    let layer_top = WrittenLayer::of(|scene| {
+        scene.push_text(styled_text_draw(
+            NodeId(27),
+            "MM",
+            top_rect,
+            green,
+            plain_static_style(),
+            None,
+        ));
+    });
+    let (actual, _) = draw_scene(&mut renderer, &combined);
+    let (expected, _) = draw_scenes(
+        &mut renderer,
+        &[
+            layer_bg.view(),
+            layer_front.view(),
+            layer_mid.view(),
+            layer_top.view(),
+        ],
+    );
+    assert_eq!(
+        actual, expected,
+        "coalesced front labels preserve exact painter ordering against shapes and later labels"
+    );
+
+    // More than MAX_HELD_DRAWS (256) coalesced front labels still flush once
+    // the held cap is reached and draw underneath a later covering shape.
+    let many_labels = WrittenLayer::of(|scene| {
+        for index in 0..270usize {
+            let x = 4.0 + ((index % 20) as f32) * 5.0;
+            scene.push_text(styled_text_draw(
+                NodeId(100 + index),
+                "I",
+                Rect {
+                    x,
+                    y: 4.0,
+                    width: 12.0,
+                    height: 20.0,
+                },
+                Color::WHITE,
+                plain_static_style(),
+                None,
+            ));
+        }
+        scene.push_run(filled_run(0.0, 128.0, blue));
+    });
+    let (covered, _) = draw_scene(&mut renderer, &many_labels);
+    let blue_pixel = pixel_at(&covered, 0, 0).to_vec();
+    for x in 0..128 {
+        for y in 0..32 {
+            assert_eq!(
+                pixel_at(&covered, x, y),
+                blue_pixel.as_slice(),
+                "covering shape draws over >256 coalesced held labels at {x},{y}"
+            );
+        }
+    }
+}
+
+fn sink_test_pair(first: (u64, &str), second: (u64, &str)) -> ((Rect, TextDraw), (Rect, TextDraw)) {
+    let style = plain_static_style();
+    let rect_a = Rect {
+        x: 6.0,
+        y: 4.0,
+        width: 24.0,
+        height: 22.0,
+    };
+    let rect_b = Rect {
+        x: 40.0,
+        y: 4.0,
+        width: 24.0,
+        height: 22.0,
+    };
+    let draw_a = styled_text_draw(
+        NodeId(first.0 as usize),
+        first.1,
+        rect_a,
+        Color::WHITE,
+        style.clone(),
+        None,
+    );
+    let draw_b = styled_text_draw(
+        NodeId(second.0 as usize),
+        second.1,
+        rect_b,
+        Color::WHITE,
+        style,
+        None,
+    );
+    ((rect_a, draw_a), (rect_b, draw_b))
+}
+
+#[test]
+fn glyph_cmd_sink_coalesces_within_generation_and_splits_on_atlas_reset() {
+    let (_lock, mut renderer) = test_renderer();
+    let vp = test_viewport_128x32();
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((400, "A"), (401, "B"));
+    let mut instances = GlyphInstances::default();
+    let mut cmds = Vec::new();
+
+    let merged_a = append_text_into_sink(
+        &mut renderer,
+        &draw_a,
+        rect_a,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_a.is_none(),
+        "first command has nothing prior to merge into"
+    );
+
+    let merged_b = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_b.is_some(),
+        "second compatible text coalesces into the tail command"
+    );
+    assert_eq!(
+        cmds.len(),
+        1,
+        "two compatible texts coalesce into one GlyphDrawCmd"
+    );
+
+    {
+        let DrawParts {
+            text, mut upload, ..
+        } = renderer.draw_parts();
+        assert!(
+            text.empty_full_atlas(TextGlyphRunCacheKey(99), &mut false, &mut upload),
+            "atlas reset advances generation"
+        );
+    }
+
+    let merged_c = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_c.is_none(),
+        "command after atlas reset must not coalesce across atlas generations"
+    );
+    assert_eq!(
+        cmds.len(),
+        2,
+        "atlas generation change starts a separate GlyphDrawCmd"
+    );
+}
+
+#[test]
+fn glyph_table_mru_style_luminance_and_clear_reset_invariants() {
+    let (_lock, mut renderer) = test_renderer();
+    let typeface = default_typeface().expect("the embedded font");
+    let glyph = typeface.glyph('A').expect("letter A");
+    let TextResources {
+        glyph_atlas,
+        glyph_mask_cache,
+        ..
+    } = &mut renderer.text;
+
+    let colors = [
+        Color(0.0, 0.0, 0.0, 1.0),
+        Color(0.0, 0.0, 0.0, 0.4),
+        Color(1.0, 1.0, 1.0, 1.0),
+        Color(0.4, 0.6, 0.2, 0.8),
+        Color(0.5_f32.next_down() / 255.0, 0.5 / 255.0, 1.2, 1.0),
+        Color(-0.01, f32::NAN, 0.5, 1.0),
+    ];
+    for color in colors {
+        assert_eq!(
+            TextLuminance::of_srgb(GlyphColor::of(color).rgb()),
+            TextLuminance::of_color(color),
+            "GlyphColor sRGB luminance must match TextLuminance::of_color for {color:?}"
+        );
+    }
+
+    let key_a = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, GlyphId(0), 16.0, GlyphRaster::default()),
+        luminance: TextLuminance::of_color(Color::WHITE),
+    };
+    let key_b = GlyphStyleKey {
+        masks: GlyphMaskKey::of(&typeface, GlyphId(0), 20.0, GlyphRaster::default()),
+        luminance: TextLuminance::of_color(Color::BLACK),
+    };
+    let style_a = glyph_atlas.style(key_a);
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "repeated lookup hits MRU style"
+    );
+    let style_b = glyph_atlas.style(key_b);
+    assert_ne!(style_a, style_b, "distinct style keys get distinct ids");
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "alternating back finds prior style via reverse scan"
+    );
+
+    let placed = glyph_atlas
+        .find_place(
+            (style_a, &key_a),
+            (&typeface, glyph),
+            glyph_mask_cache,
+            &mut renderer.frame_stats,
+        )
+        .expect("glyph places in atlas");
+    assert!(placed.size[0] > 0, "placed glyph has non-zero width");
+    assert!(
+        glyph_atlas.recent_place(style_a, glyph).is_some(),
+        "placed glyph hits table slot within the same frame"
+    );
+
+    // Below LRU eviction pressure, begin_frame keeps the direct-mapped table warm.
+    glyph_atlas.begin_frame();
+    assert_eq!(
+        glyph_atlas.style(key_a),
+        style_a,
+        "begin_frame keeps style warm while atlas entries stay below eviction pressure"
+    );
+    assert!(
+        glyph_atlas.recent_place(style_a, glyph).is_some(),
+        "warm table keeps cached glyph place across frames"
+    );
+
+    // Atlas reset discards the old table and starts fresh.
+    glyph_atlas.reset(
+        &renderer.pipelines.device,
+        &renderer.pipelines.image_bind_group_layout,
+        GlyphSamplers {
+            nearest: &renderer.pipelines.image_nearest_sampler,
+            linear: &renderer.pipelines.image_linear_sampler,
+        },
+    );
+    let style_a_next = glyph_atlas.style(key_a);
+    assert!(
+        glyph_atlas.recent_place(style_a_next, glyph).is_none(),
+        "fresh atlas after reset has empty table slots"
+    );
+}
+
+#[test]
+fn turned_glyph_commands_never_coalesce_eagerly_in_sink() {
+    let (_lock, mut renderer) = test_renderer();
+    renderer.text.glyph_atlas.prepare();
+    let ((rect_a, draw_a), (rect_b, draw_b)) = sink_test_pair((410, "TurnA"), (411, "TurnB"));
+    let turned_vp = ViewportUniformParams {
+        transform: SegmentTransform::affine([0.866, -0.5, 0.5, 0.866], [0.0, 0.0])
+            .expect("invertible rotation"),
+        ..test_viewport_128x32()
+    };
+
+    let mut instances = GlyphInstances::default();
+    let mut cmds = Vec::new();
+    let merged_a = append_text_into_sink(
+        &mut renderer,
+        &draw_a,
+        rect_a,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(merged_a.is_none(), "first turned text pushes its own cmd");
+    let merged_b = append_text_into_sink(
+        &mut renderer,
+        &draw_b,
+        rect_b,
+        turned_vp,
+        &mut instances,
+        &mut cmds,
+        0,
+    );
+    assert!(
+        merged_b.is_none(),
+        "turned commands must not coalesce eagerly before group_glyph_kinds"
+    );
+    assert_eq!(
+        cmds.len(),
+        2,
+        "two turned texts keep separate per-cell bounds in GlyphDrawCmd"
     );
 }

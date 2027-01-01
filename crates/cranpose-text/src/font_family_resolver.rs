@@ -1,6 +1,9 @@
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::{cmp::Ordering, ops::Range};
 
 use cranpose_ui_graphics::shared_sort;
+use smallvec::SmallVec;
 
 use crate::{
     font::{FontFamily, FontStyle, FontWeight},
@@ -42,7 +45,16 @@ pub struct FontFamilyResolver {
     // Grouped by family, the families in the order their first typeface came.
     typefaces: Box<[Typeface]>,
     families: Box<[Family]>,
+    // Monotonic id so short-ASCII caches distinguish resolvers cleanly even if
+    // a new resolver is built at the same address without `forget_faces`.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    id: usize,
+    // Optional callback invoked when no typeface covers a non-ignorable character.
+    missing_glyph: Option<fn(char)>,
 }
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
 
 struct Family {
     typefaces: Range<usize>,
@@ -115,9 +127,27 @@ impl FontFamilyResolver {
         Self {
             typefaces: numbered.into_iter().map(|(_, typeface)| typeface).collect(),
             families: families.into_boxed_slice(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            id: NEXT_RESOLVER_ID.fetch_add(1, AtomicOrdering::Relaxed),
+            missing_glyph: None,
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn id(&self) -> usize {
+        self.id
+    }
+
+    /// Registers a callback invoked whenever fallback resolution encounters a
+    /// non-ignorable character that none of the loaded typefaces cover.
+    ///
+    /// Hosts can use this hook to lazily install platform fallback fonts on
+    /// demand without loading unused scripts at startup.
+    pub fn with_missing_glyph_handler(mut self, handler: fn(char)) -> Self {
+        self.missing_glyph = Some(handler);
+        self
+    }
     /// Every typeface, grouped by family.
     pub fn typefaces(&self) -> &[Typeface] {
         &self.typefaces
@@ -153,26 +183,48 @@ impl FontFamilyResolver {
         language: Option<&str>,
         mut visit: impl FnMut(Range<usize>, usize),
     ) {
-        let Some(primary) = self.primary(request) else {
-            return;
-        };
-        if text.is_empty() {
+        if self.primary(request).is_none() || text.is_empty() {
             return;
         }
+        if let Some(primary) = self.single_run_typeface(text, request, language) {
+            visit(0..text.len(), primary);
+            return;
+        }
+        self.fallback_runs(text, request, language, &mut visit);
+    }
+
+    // Returns the resolved primary typeface when `text` renders in a single
+    // non-fallback run without language-specific Han substitutions.
+    #[inline]
+    pub(crate) fn single_plain_typeface(
+        &self,
+        text: &str,
+        request: FontRequest<'_>,
+    ) -> Option<&Typeface> {
+        self.single_run_typeface(text, request, None)
+            .map(|primary| &self.typefaces[primary])
+    }
+
+    fn single_run_typeface(
+        &self,
+        text: &str,
+        request: FontRequest<'_>,
+        language: Option<&str>,
+    ) -> Option<usize> {
+        if text.is_empty() {
+            return None;
+        }
+        let primary = self.primary(request)?;
         let primary_face = &self.typefaces[primary];
-        if self.typefaces.len() == 1
+        ((self.typefaces.len() == 1 && self.missing_glyph.is_none())
             || (!primary_face.is_color()
                 && draws_plainly(primary_face.coverage(), text)
                 && language.is_none_or(|language| {
                     !may_write_han(language)
                         || text.is_ascii()
                         || !draws_other_forms(primary_face, text, request, language)
-                }))
-        {
-            visit(0..text.len(), primary);
-            return;
-        }
-        self.fallback_runs(text, request, language, &mut visit);
+                })))
+        .then_some(primary)
     }
 
     // `typeface_runs` of a text the primary typeface does not draw alone.
@@ -209,8 +261,8 @@ impl FontFamilyResolver {
         })
     }
 
-    // The closest typefaces of each family in fallback order, the requested
-    // families first.
+    // The typefaces of each family in fallback order, the closest first and the
+    // requested families before the others.
     fn fallback_chain(
         &self,
         request: FontRequest<'_>,
@@ -238,7 +290,7 @@ impl FontFamilyResolver {
                         .map(move |family| (requested, family))
                 })
                 .flat_map(move |(requested, family)| {
-                    self.closest(family, request).map(move |index| {
+                    self.by_closeness(family, request).map(move |index| {
                         let typeface = &self.typefaces[index];
                         ChainFace {
                             index,
@@ -247,24 +299,28 @@ impl FontFamilyResolver {
                         }
                     })
                 }),
+            self.missing_glyph,
         )
     }
 
-    // The typefaces of `family` that Compose's `FontMatcher` picks, in the
-    // order given: the requested style first, then the requested weight, else
+    // The typefaces of `family`, first the ones that Compose's `FontMatcher`
+    // picks, in the order given: the requested style first, then the requested weight, else
     // lighter ones below 400, heavier ones above 500, and up to 500 before
     // lighter, then heavier ones between. Several typefaces tie when they
     // split one weight and style between them by the characters they cover,
-    // as CSS faces with a `unicode-range` do.
-    fn closest(&self, family: &Family, request: FontRequest<'_>) -> impl Iterator<Item = usize> {
+    // as CSS faces with a `unicode-range` do. The others follow: a character
+    // that the bold of a family lacks comes from its regular.
+    fn by_closeness(
+        &self,
+        family: &Family,
+        request: FontRequest<'_>,
+    ) -> impl Iterator<Item = usize> {
         let requested = f32::from(request.weight.value());
         let score =
             move |index: usize| MatchScore::of(&self.typefaces[index], requested, request.style);
-        let best = family.typefaces.clone().map(score).min_by(|a, b| a.cmp(*b));
-        family
-            .typefaces
-            .clone()
-            .filter(move |&index| best.is_some_and(|best| score(index).cmp(best).is_eq()))
+        let mut faces: SmallVec<[usize; 4]> = family.typefaces.clone().collect();
+        shared_sort::sort_by(&mut faces, |&a, &b| score(a).cmp(score(b)));
+        faces.into_iter()
     }
 }
 

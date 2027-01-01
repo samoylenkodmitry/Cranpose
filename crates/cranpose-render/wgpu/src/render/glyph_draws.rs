@@ -1,18 +1,20 @@
 use std::rc::Rc;
 
-use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{Rect, whole};
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+use super::PlainGlyphChunks;
 use super::{
-    CachedGpuTextGlyphRun, GlyphRunQuads, RendererPipelines, TargetRect, ViewportUniformParams,
-    ViewportUniforms, cached_text_glyph_instance, cached_text_glyph_quad_is_visible_in_viewport,
-    confined_scissor,
+    CachedGpuTextGlyphRun, GlyphInstance, RendererPipelines, TargetRect, TurnedGlyph,
+    ViewportUniformParams, ViewportUniforms, confined_scissor, glyph_atlas::TextGlyphAtlas,
+    text_resources::TextResources,
 };
 use crate::{
     frame_graph::{BufferUpload, UploadAllocatorSpec},
     geometry::{SegmentTransform, canonicalize_device_coordinate},
     idle_pool::FrameScratch,
     instant_triangles::InstantGlyphs,
+    owned::Owned,
     scissor::{target_rect_within, target_rects_overlap},
 };
 
@@ -40,6 +42,38 @@ impl GlyphExtent {
     }
 }
 
+#[inline]
+fn target_rect_from_device_bounds([left, top, right, bottom]: [f32; 4]) -> TargetRect {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "caller ensures non-negative whole target-pixel bounds within the viewport"
+    )]
+    let bounds = (
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    );
+    bounds
+}
+
+#[inline]
+fn device_bounds_in_viewport(rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
+    [
+        whole::floor(rect[0] - offset[0]).max(0.0),
+        whole::floor(rect[1] - offset[1]).max(0.0),
+        whole::ceil(rect[2] - offset[0]),
+        whole::ceil(rect[3] - offset[1]),
+    ]
+}
+
+// Target pixels covered by an unclipped glyph run whose `covered` box
+// (`[left, top, right, bottom]`) is already proven inside the target and clip.
+pub(super) fn unclipped_glyph_bounds(covered: [f32; 4], offset: [f32; 2]) -> TargetRect {
+    target_rect_from_device_bounds(device_bounds_in_viewport(covered, offset))
+}
+
 /// The scissor an unturned shared glyph run needs and the target pixels it
 /// touches. A run whose quads all lie inside `scissor` needs none of its own,
 /// which lets it share a draw with its neighbours. A turned run never needs
@@ -47,7 +81,7 @@ impl GlyphExtent {
 pub(super) fn shared_glyph_clip(
     extent: GlyphExtent,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
 ) -> (Option<TargetRect>, TargetRect) {
     let GlyphExtent {
         left,
@@ -58,10 +92,8 @@ pub(super) fn shared_glyph_clip(
     if left > right {
         return (Some(scissor), scissor);
     }
-    let left = whole::floor(left - viewport.offset[0]).max(0.0);
-    let top = whole::floor(top - viewport.offset[1]).max(0.0);
-    let right = whole::ceil(right - viewport.offset[0]);
-    let bottom = whole::ceil(bottom - viewport.offset[1]);
+    let bounds = device_bounds_in_viewport([left, top, right, bottom], viewport.offset);
+    let [left, top, right, bottom] = bounds;
     let (x, y, width, height) = scissor;
     let inside = left >= x as f32
         && top >= y as f32
@@ -70,192 +102,7 @@ pub(super) fn shared_glyph_clip(
     if !inside || right <= left || bottom <= top {
         return (Some(scissor), scissor);
     }
-    let bounds = (
-        left as u32,
-        top as u32,
-        (right - left) as u32,
-        (bottom - top) as u32,
-    );
-    (None, bounds)
-}
-
-/// The corners a glyph instance draws as a triangle strip: top-left,
-/// top-right, bottom-left, bottom-right.
-pub(super) const GLYPH_QUAD_CORNERS: u32 = 4;
-
-/// One glyph quad as the glyph pipeline draws it: an instance whose four
-/// corners the vertex stage picks from `rect` and `uv`.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct GlyphInstance {
-    pub(super) rect: [f32; 4],
-    pub(super) uv: [f32; 4],
-    pub(super) uv_bounds: [f32; 4],
-    pub(super) color: [f32; 4],
-}
-
-impl GlyphInstance {
-    // The target pixels the quad covers.
-    pub(crate) fn pixels(&self) -> f64 {
-        let [left, top, right, bottom] = self.rect;
-        f64::from((right - left).max(0.0)) * f64::from((bottom - top).max(0.0))
-    }
-
-    const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x4,
-        1 => Float32x4,
-        2 => Float32x4,
-        3 => Float32x4
-    ];
-
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
-    }
-
-    /// The part of the quad inside `edges` (left, top, right, bottom, in the
-    /// quad's own space), its atlas coordinates cut to match; `None` when
-    /// none of it is inside.
-    pub(crate) fn clipped_to(self, edges: [f32; 4]) -> Option<Self> {
-        let [x0, y0, x1, y1] = self.rect;
-        let rect = [
-            x0.max(edges[0]),
-            y0.max(edges[1]),
-            x1.min(edges[2]),
-            y1.min(edges[3]),
-        ];
-        if rect[2] <= rect[0] || rect[3] <= rect[1] {
-            return None;
-        }
-        if rect == self.rect {
-            return Some(self);
-        }
-        let [u0, v0, u1, v1] = self.uv;
-        let u = |x: f32| u0 + (x - x0) / (x1 - x0) * (u1 - u0);
-        let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
-        Some(Self {
-            rect,
-            uv: [u(rect[0]), v(rect[1]), u(rect[2]), v(rect[3])],
-            ..self
-        })
-    }
-
-    // The glyph's four corners as image vertices for `crate::instant_triangles`.
-    pub(crate) fn instant_corners(&self) -> [super::Vertex; 4] {
-        let [left, top, right, bottom] = self.rect;
-        let [u_left, v_top, u_right, v_bottom] = self.uv;
-        let corner = |position: [f32; 2], uv: [f32; 2]| super::Vertex {
-            position,
-            color: self.color,
-            uv,
-            uv_bounds: self.uv_bounds,
-        };
-        [
-            corner([left, top], [u_left, v_top]),
-            corner([right, top], [u_right, v_top]),
-            corner([left, bottom], [u_left, v_bottom]),
-            corner([right, bottom], [u_right, v_bottom]),
-        ]
-    }
-}
-
-/// Hands `sink` each quad of a glyph run at `source_raster_rect` that the
-/// viewport shows, as an instance cut to `cut` when the text is cut.
-#[inline]
-pub(super) fn for_each_visible_glyph(
-    source_raster_rect: Rect,
-    quads: GlyphRunQuads<'_>,
-    (clip, cut): (Option<Rect>, Option<[f32; 4]>),
-    viewport: ViewportUniformParams,
-    root_scale: f32,
-    mut sink: impl FnMut(GlyphInstance),
-) {
-    let whole_run_visible =
-        quads
-            .bounds
-            .within_viewport(source_raster_rect, clip, viewport, root_scale);
-    for quad in quads.iter() {
-        if !whole_run_visible
-            && !cached_text_glyph_quad_is_visible_in_viewport(
-                source_raster_rect,
-                &quad,
-                clip,
-                viewport,
-                root_scale,
-            )
-        {
-            continue;
-        }
-        let Some(glyph) = cached_text_glyph_instance(source_raster_rect, &quad) else {
-            continue;
-        };
-        let glyph = match cut {
-            Some(edges) => glyph.clipped_to(edges),
-            None => Some(glyph),
-        };
-        if let Some(glyph) = glyph {
-            sink(glyph);
-        }
-    }
-}
-
-/// A glyph quad of a layer drawn in place under a turn, with the turn that
-/// places it: glyphs of layers turned differently then share a draw, and
-/// every other glyph keeps [`GlyphInstance`]'s smaller layout.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct TurnedGlyph {
-    glyph: GlyphInstance,
-    /// The turn, row-major.
-    turn: [f32; 4],
-    /// The turn's translation in `xy`.
-    translation: [f32; 4],
-}
-
-impl TurnedGlyph {
-    const ATTRIBS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-        0 => Float32x4,
-        1 => Float32x4,
-        2 => Float32x4,
-        3 => Float32x4,
-        4 => Float32x4,
-        5 => Float32x4
-    ];
-
-    pub(crate) fn new(glyph: GlyphInstance, turn: SegmentTransform) -> Self {
-        let (linear, [x, y], _) = turn.uniform_parts();
-        Self {
-            glyph,
-            turn: linear,
-            translation: [x, y, 0.0, 0.0],
-        }
-    }
-
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
-    }
-
-    // The glyph's corners as image vertices where the glyph program puts
-    // them: turned and moved in the space of the viewport its batch binds,
-    // which is unturned. See `crate::instant_triangles`.
-    pub(crate) fn instant_corners(&self) -> [super::Vertex; 4] {
-        let [a, b, c, d] = self.turn;
-        self.glyph.instant_corners().map(|mut vertex| {
-            let [x, y] = vertex.position;
-            vertex.position = [
-                a * x + b * y + self.translation[0],
-                c * x + d * y + self.translation[1],
-            ];
-            vertex
-        })
-    }
+    (None, target_rect_from_device_bounds(bounds))
 }
 
 // Source for a shared glyph batch: its instanced buffer plus optional instant
@@ -308,6 +155,8 @@ pub(crate) struct GlyphInstances {
     pub(crate) turned: FrameScratch<TurnedGlyph>,
     behind: HeldGlyphs,
     parked: HeldGlyphs,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) plain_chunks: Option<Box<PlainGlyphChunks>>,
 }
 
 // The draws of texts that wait apart from the pass's lists, and their plain
@@ -376,15 +225,70 @@ impl GlyphInstances {
 
     pub(crate) fn clear(&mut self) {
         self.plain.clear();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        if self.plain_chunks.is_some() {
+            self.plain_chunks = None;
+        }
         self.turned.clear();
         self.behind.clear();
         self.parked.clear();
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn has_plain_chunks(&self) -> bool {
+        self.plain_chunks
+            .as_deref()
+            .is_some_and(|chunks| !chunks.is_empty())
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn has_plain(&self) -> bool {
+        !self.plain.is_empty() || self.has_plain_chunks()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn plain_chunks_mut(&mut self) -> &mut PlainGlyphChunks {
+        self.plain_chunks.get_or_insert_default()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn plain_chunks_iter(&self) -> impl Iterator<Item = &GlyphInstance> {
+        self.plain_chunks
+            .as_deref()
+            .into_iter()
+            .flat_map(PlainGlyphChunks::iter)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[inline]
+    pub(crate) fn finalize_plain_chunks(&mut self, cmds: &mut [GlyphDrawCmd]) {
+        if let Some(chunks) = self.plain_chunks.as_deref_mut() {
+            chunks.finalize(self.plain.len(), cmds);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn needs_plain_reserve(&self) -> bool {
+        self.plain.capacity() == 0
+    }
+
+    #[inline]
+    pub(crate) fn reserve_plain(&mut self, additional: usize) {
+        self.plain.reserve(additional);
     }
 
     /// Ends a frame: see [`FrameScratch::end_frame`]. Passes need the
     /// most glyphs at startup, when nothing is cached yet.
     pub(crate) fn end_frame(&mut self) {
         self.plain.end_frame();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        if self.plain_chunks.is_some() {
+            self.plain_chunks = None;
+        }
         self.turned.end_frame();
         self.behind.cmds.end_frame();
         self.behind.quads.end_frame();
@@ -425,24 +329,12 @@ impl GlyphInstances {
         self.parked.release(&mut self.plain, cmds)
     }
 
-    pub(super) fn lens(&self) -> (usize, usize) {
-        (self.plain.len(), self.turned.len())
-    }
-
     /// Moves the upright quads from `from` on by `shift` (see
     /// [`PlacementData::of`]).
-    pub(crate) fn shift_plain(&mut self, from: usize, [x, y]: [f32; 2]) {
+    pub(crate) fn shift_plain(&mut self, from: usize, shift: [f32; 2]) {
         for glyph in &mut self.plain[from..] {
-            glyph.rect[0] += x;
-            glyph.rect[1] += y;
-            glyph.rect[2] += x;
-            glyph.rect[3] += y;
+            *glyph = glyph.moved(shift);
         }
-    }
-
-    pub(super) fn truncate(&mut self, (plain, turned): (usize, usize)) {
-        self.plain.truncate(plain);
-        self.turned.truncate(turned);
     }
 }
 
@@ -457,18 +349,18 @@ pub(super) fn glyph_clip_edges(clip: Rect, root_scale: f32) -> [f32; 4] {
     ]
 }
 
-/// Where the glyph quads of a text are cut, in the quads' own space. Under a
-/// turned viewport the cut is the text's `clip` itself, before the turn,
-/// which no scissor can follow; the text then draws without one. Otherwise
-/// it is the pixel edges of the text's `scissor`, its draw rect within its
-/// clip: cut there, the quads cover exactly the pixels the scissor would
-/// pass, with the same texels, so the text needs no scissor of its own and
-/// draws in one call with its neighbours, even where a last line's
-/// descenders or a glyph's padding reach past its draw rect.
+// Where the glyph quads of a text are cut, in the quads' own space. Under a
+// turned viewport the cut is the text's `clip` itself, before the turn,
+// which no scissor can follow; the text then draws without one. Otherwise
+// it is the pixel edges of the text's `scissor`, its draw rect within its
+// clip: cut there, glyphs on whole pixels cover exactly the pixels the
+// scissor would pass, with the same texels, so the text needs no scissor of
+// its own and draws in one call with its neighbours, even where a last line's
+// descenders or a glyph's padding reach past its draw rect.
 pub(super) fn glyph_cut_edges(
     clip: Option<Rect>,
     scissor: TargetRect,
-    viewport: ViewportUniformParams,
+    viewport: &ViewportUniformParams,
     root_scale: f32,
 ) -> Option<[f32; 4]> {
     if !viewport.transform.is_identity() {
@@ -560,11 +452,10 @@ impl GlyphKind {
 /// Whether a plain glyph quad at `rect` lands on whole pixels of a target
 /// whose origin sits at `offset`: its quads hold one texel a pixel.
 pub(super) fn glyph_rect_aligned(rect: [f32; 4], offset: [f32; 2]) -> bool {
-    let whole = |value: f32| value.fract() == 0.0;
-    whole(rect[0] - offset[0])
-        && whole(rect[1] - offset[1])
-        && whole(rect[2] - offset[0])
-        && whole(rect[3] - offset[1])
+    whole::is_whole(rect[0] - offset[0])
+        && whole::is_whole(rect[1] - offset[1])
+        && whole::is_whole(rect[2] - offset[0])
+        && whole::is_whole(rect[3] - offset[1])
 }
 
 #[derive(Clone)]
@@ -572,12 +463,11 @@ enum GlyphDrawSource {
     Shared {
         instance_start: u32,
         instance_count: u32,
-        quads: GlyphQuads,
     },
     Retained {
         run: Rc<CachedGpuTextGlyphRun>,
+        instances: std::ops::Range<u32>,
         viewport: RunViewport,
-        aligned: bool,
     },
 }
 
@@ -594,30 +484,36 @@ pub(crate) enum RunViewport {
 
 #[derive(Clone)]
 pub(crate) struct GlyphDrawCmd {
-    atlas: Rc<wgpu::BindGroup>,
+    atlas: Rc<Owned<wgpu::BindGroup>>,
     source: GlyphDrawSource,
     /// The scissor the text's own clip needs, `None` when its quads lie
     /// inside that clip anyway and only the batch's bound applies.
     scissor: Option<(u32, u32, u32, u32)>,
     /// Target pixels the draw can touch, for ordering it against others.
     bounds: (u32, u32, u32, u32),
+    // The quad pipeline the draw selects; kept in the trailing alignment
+    // padding so `GlyphDrawCmd` does not grow for retained slice ranges.
+    quads: GlyphQuads,
 }
 
 /// One draw of a glyph batch: a stretch of shared quads, or a retained run.
 pub(crate) struct GlyphDraw<'a> {
-    pub(crate) atlas: &'a Rc<wgpu::BindGroup>,
+    pub(crate) atlas: &'a Rc<Owned<wgpu::BindGroup>>,
     pub(crate) scissor: Option<(u32, u32, u32, u32)>,
     pub(crate) step: GlyphDrawStep<'a>,
+}
+
+pub(crate) struct RetainedGlyphStep<'a> {
+    pub(crate) run: &'a CachedGpuTextGlyphRun,
+    pub(crate) instances: std::ops::Range<u32>,
+    pub(crate) viewport: RunViewport,
+    quads: GlyphQuads,
 }
 
 pub(crate) enum GlyphDrawStep<'a> {
     /// A stretch of the shared instances of one kind.
     Shared(std::ops::Range<u32>, GlyphQuads),
-    Retained {
-        run: &'a CachedGpuTextGlyphRun,
-        viewport: RunViewport,
-        aligned: bool,
-    },
+    Retained(RetainedGlyphStep<'a>),
 }
 
 impl GlyphDrawStep<'_> {
@@ -625,9 +521,7 @@ impl GlyphDrawStep<'_> {
     // pixels.
     pub(super) fn quads(&self) -> GlyphQuads {
         match *self {
-            Self::Shared(_, quads) => quads,
-            Self::Retained { aligned: true, .. } => GlyphQuads::Aligned,
-            Self::Retained { .. } => GlyphQuads::Plain,
+            Self::Shared(_, quads) | Self::Retained(RetainedGlyphStep { quads, .. }) => quads,
         }
     }
 }
@@ -654,17 +548,17 @@ impl<'a> Iterator for GlyphDraws<'a> {
         let step = match &first.source {
             GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport,
-                aligned,
-            } => GlyphDrawStep::Retained {
+            } => GlyphDrawStep::Retained(RetainedGlyphStep {
                 run,
+                instances: instances.clone(),
                 viewport: *viewport,
-                aligned: *aligned,
-            },
+                quads: first.quads,
+            }),
             GlyphDrawSource::Shared {
                 instance_start,
                 instance_count,
-                quads,
             } => {
                 let mut end = instance_start + instance_count;
                 while let Some((next, rest)) = self.cmds.split_first() {
@@ -672,9 +566,8 @@ impl<'a> Iterator for GlyphDraws<'a> {
                         GlyphDrawSource::Shared {
                             instance_start,
                             instance_count,
-                            quads: next_quads,
                         } if instance_start == end
-                            && next_quads == *quads
+                            && next.quads == first.quads
                             && next.scissor == first.scissor
                             && Rc::ptr_eq(&next.atlas, &first.atlas) =>
                         {
@@ -684,7 +577,7 @@ impl<'a> Iterator for GlyphDraws<'a> {
                         _ => break,
                     }
                 }
-                GlyphDrawStep::Shared(*instance_start..end, *quads)
+                GlyphDrawStep::Shared(*instance_start..end, first.quads)
             }
         };
         Some(GlyphDraw {
@@ -703,6 +596,14 @@ impl GlyphDrawCmd {
         }
     }
 
+    // How many quads of the shared buffer the draw takes.
+    pub(crate) fn shared_quads(&self) -> usize {
+        match &self.source {
+            GlyphDrawSource::Shared { instance_count, .. } => *instance_count as usize,
+            GlyphDrawSource::Retained { .. } => 0,
+        }
+    }
+
     // Whether the draw takes plain quads of the shared buffer, which can wait
     // in `GlyphInstances::hold_behind`: a retained run claims a place of its
     // own, and turned quads live in a buffer of their own.
@@ -710,38 +611,65 @@ impl GlyphDrawCmd {
         self.kind() == Some(GlyphKind::Plain)
     }
 
-    // Merges a contiguous shared command of the same atlas, scissor, and quad
-    // pipeline into `self`, extending its instance range and unioning bounds.
-    fn try_merge_shared(&mut self, next: &Self) -> bool {
-        let (
-            GlyphDrawSource::Shared {
-                instance_start,
-                instance_count,
-                quads,
-            },
-            GlyphDrawSource::Shared {
-                instance_start: next_start,
-                instance_count: next_count,
-                quads: next_quads,
-            },
-        ) = (&mut self.source, &next.source)
+    #[inline]
+    fn union_bounds(&mut self, bounds: TargetRect) {
+        let left = self.bounds.0.min(bounds.0);
+        let top = self.bounds.1.min(bounds.1);
+        let right = (self.bounds.0 + self.bounds.2).max(bounds.0 + bounds.2);
+        let bottom = (self.bounds.1 + self.bounds.3).max(bounds.1 + bounds.3);
+        self.bounds = (left, top, right - left, bottom - top);
+    }
+
+    // Merges a contiguous shared instance range of the same atlas, scissor,
+    // and quad pipeline into `self`, extending its instance range and unioning
+    // bounds.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn try_merge_shared_range(
+        &mut self,
+        (range, next_quads): (std::ops::Range<usize>, GlyphQuads),
+        scissor: Option<TargetRect>,
+        bounds: TargetRect,
+        atlas: &Rc<Owned<wgpu::BindGroup>>,
+    ) -> bool {
+        let GlyphDrawSource::Shared {
+            instance_start,
+            instance_count,
+        } = &mut self.source
         else {
             return false;
         };
-        if *instance_start + *instance_count != *next_start
-            || *quads != *next_quads
-            || self.scissor != next.scissor
-            || !Rc::ptr_eq(&self.atlas, &next.atlas)
-        {
+        let next_start = u32::try_from(range.start).unwrap_or(u32::MAX);
+        let next_end = u32::try_from(range.end).unwrap_or(u32::MAX);
+        let fast_match = (*instance_start + *instance_count == next_start)
+            & (self.quads == next_quads)
+            & Rc::ptr_eq(&self.atlas, atlas);
+        if !fast_match || self.scissor != scissor {
             return false;
         }
-        *instance_count += *next_count;
-        let left = self.bounds.0.min(next.bounds.0);
-        let top = self.bounds.1.min(next.bounds.1);
-        let right = (self.bounds.0 + self.bounds.2).max(next.bounds.0 + next.bounds.2);
-        let bottom = (self.bounds.1 + self.bounds.3).max(next.bounds.1 + next.bounds.3);
-        self.bounds = (left, top, right - left, bottom - top);
+        *instance_count += next_end.saturating_sub(next_start);
+        self.union_bounds(bounds);
         true
+    }
+
+    // Merges a contiguous shared command of the same atlas, scissor, and quad
+    // pipeline into `self`, extending its instance range and unioning bounds.
+    fn try_merge_shared(&mut self, next: &Self) -> bool {
+        let GlyphDrawSource::Shared {
+            instance_start,
+            instance_count,
+        } = next.source
+        else {
+            return false;
+        };
+        let Some(end) = instance_start.checked_add(instance_count) else {
+            return false;
+        };
+        self.try_merge_shared_range(
+            (instance_start as usize..end as usize, next.quads),
+            next.scissor,
+            next.bounds,
+            &next.atlas,
+        )
     }
 
     // Merges adjacent compatible shared commands appended at `added_start..`
@@ -769,12 +697,9 @@ impl GlyphDrawCmd {
 
     // Moves the plain quads the draw reads, which start at or after `from`,
     // to start at `to` instead. Turned quads and retained runs stay.
-    fn move_quads(&mut self, from: usize, to: usize) {
-        if let GlyphDrawSource::Shared {
-            instance_start,
-            quads: GlyphQuads::Plain | GlyphQuads::Aligned,
-            ..
-        } = &mut self.source
+    pub(crate) fn move_quads(&mut self, from: usize, to: usize) {
+        if matches!(self.quads, GlyphQuads::Plain | GlyphQuads::Aligned)
+            && let GlyphDrawSource::Shared { instance_start, .. } = &mut self.source
         {
             let moved = (*instance_start as usize)
                 .saturating_sub(from)
@@ -784,19 +709,16 @@ impl GlyphDrawCmd {
     }
 
     /// The quads the command draws, which pick its pipeline.
+    #[inline]
     pub(super) fn quads(&self) -> GlyphQuads {
-        match &self.source {
-            GlyphDrawSource::Shared { quads, .. } => *quads,
-            GlyphDrawSource::Retained { aligned: true, .. } => GlyphQuads::Aligned,
-            GlyphDrawSource::Retained { aligned: false, .. } => GlyphQuads::Plain,
-        }
+        self.quads
     }
 
     pub(crate) fn shared(
         (instances, quads): (std::ops::Range<usize>, GlyphQuads),
         scissor: Option<(u32, u32, u32, u32)>,
         bounds: (u32, u32, u32, u32),
-        atlas: Rc<wgpu::BindGroup>,
+        atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
         let start = u32::try_from(instances.start).unwrap_or(u32::MAX);
         let end = u32::try_from(instances.end).unwrap_or(u32::MAX);
@@ -805,28 +727,50 @@ impl GlyphDrawCmd {
             source: GlyphDrawSource::Shared {
                 instance_start: start,
                 instance_count: end.saturating_sub(start),
-                quads,
             },
             scissor,
             bounds,
+            quads,
         }
     }
 
     pub(super) fn retained(
-        (run, viewport, aligned): (Rc<CachedGpuTextGlyphRun>, ViewportUniformParams, bool),
+        (run, instances, viewport, quads): (
+            Rc<CachedGpuTextGlyphRun>,
+            std::ops::Range<u32>,
+            ViewportUniformParams,
+            GlyphQuads,
+        ),
         scissor: (u32, u32, u32, u32),
-        atlas: Rc<wgpu::BindGroup>,
+        atlas: Rc<Owned<wgpu::BindGroup>>,
     ) -> Self {
         Self {
             atlas,
             source: GlyphDrawSource::Retained {
                 run,
+                instances,
                 viewport: RunViewport::Unplaced(viewport),
-                aligned,
             },
             scissor: Some(scissor),
             bounds: scissor,
+            quads,
         }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn push_retained(
+        cmds: &mut Vec<Self>,
+        (run, instances, quads): (Rc<CachedGpuTextGlyphRun>, std::ops::Range<u32>, GlyphQuads),
+        (viewport, source_rect, scissor): (ViewportUniformParams, Rect, TargetRect),
+        atlas: &TextGlyphAtlas,
+    ) {
+        let viewport_at_run = TextResources::retained_glyph_viewport(viewport, source_rect);
+        cmds.push(Self::retained(
+            (run, instances, viewport_at_run, quads),
+            scissor,
+            atlas.bind_group(viewport.transform),
+        ));
     }
 
     // Claims the viewport slot of a retained run in a glyph batch placed at
@@ -860,7 +804,7 @@ impl GlyphDrawCmd {
     // which draws on its own.
     fn kind(&self) -> Option<GlyphKind> {
         match self.source {
-            GlyphDrawSource::Shared { quads, .. } => Some(quads.kind()),
+            GlyphDrawSource::Shared { .. } => Some(self.quads.kind()),
             GlyphDrawSource::Retained { .. } => None,
         }
     }

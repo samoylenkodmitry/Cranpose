@@ -1,5 +1,5 @@
 use std::{
-    any::{Any, TypeId, type_name_of_val},
+    any::{TypeId, type_name_of_val},
     cell::RefCell,
     num::NonZeroU32,
     rc::Rc,
@@ -9,29 +9,26 @@ use cranpose_core::NodeId;
 #[expect(unused_imports, reason = "only some cfgs read it")]
 use cranpose_foundation::InvalidationKind;
 use cranpose_foundation::{
-    BasicModifierNodeContext, ModifierInvalidations, ModifierNode, ModifierNodeChain,
-    ModifierNodeContext, NodeCapabilities, PlainElement as _,
+    BasicModifierNodeContext, ModifierInvalidations, ModifierNodeChain, ModifierNodeContext,
+    NodeCapabilities,
 };
 
 use super::{
-    DimensionConstraint, EdgeInsets, LayoutProperties, Modifier, ModifierInspectorRecord,
-    ModifierLocalAncestorResolver, ModifierLocalToken, Point, ResolvedModifiers,
+    Modifier, ModifierInspectorRecord, ModifierLocalAncestorResolver, ModifierLocalToken,
+    ResolvedModifiers,
     element_match::{self, ElementMatch},
-    layout_data::LayoutDataNode,
     local::ModifierLocalManager,
     modifier_debug_enabled,
     offset::OffsetPxNode,
     packed::Packed,
     packed_chain::{PACKED_CHAIN_CODEC, match_packed_for_set, packed_of_chain},
 };
+mod resolution;
 mod shared_parent_data;
 pub(crate) use shared_parent_data::SharedParentData;
 
 use crate::{
-    modifier_nodes::{
-        AlignmentElement, FillDirection, FillElement, GraphicsLayerNode, LayerContent,
-        OffsetElement, PaddingElement, SizeElement, WeightElement,
-    },
+    modifier_nodes::{FillElement, GraphicsLayerNode, LayerContent, SizeElement},
     text_modifier_node::TextModifierElement,
 };
 
@@ -48,16 +45,35 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
-use super::rare_chain_state::RareChainState;
+use super::rare_chain_state::{
+    RareRead, RareValue, RareWrite, drop_rare_slot, read_rare, sync_modifier_locals_fn,
+    take_pending_invalidations, write_rare,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum MountInvalidations {
+    Full,
+    Made,
+}
+
+// Writes a chain that `Modifier` updated to the log. The setters of the log
+// alone name one, so a build that calls none of them does not carry it.
+pub(super) type ChainLog = fn(&ModifierChainHandle, &Modifier);
+
+fn log_chain(chain: &ModifierChainHandle, modifier: &Modifier) {
+    let snapshot = chain.inspector_snapshot(modifier);
+    crate::debug::log_modifier_chain(chain.chain(), &snapshot);
+    crate::debug::emit_modifier_chain_trace(&snapshot);
+}
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
-    // A number no other chain on this thread had, taken again on each
-    // change to the chain's nodes, their layout direction or their
-    // attachment: a reader that keeps what it derived from a chain knows
-    // when to derive it again, also after its node takes a new chain.
-    // Saturates at `u32::MAX`, which `ChainState` treats as overflow (never caching).
-    revision: u32,
+    // Cached general modifier slices; `None` for empty, single-background, and
+    // single-text chains whose slices are synthesized inline.
+    cached_slices: Option<Rc<super::ModifierNodeSlices>>,
+    // Taken again on each change to the chain's nodes, layout direction or
+    // attachment; `None` until the first update or mount, saturating at `MAX`.
+    revision: Option<NonZeroU32>,
     // Slot in `UiThreadState::rare_chain_states` holding pending invalidations,
     // modifier locals, parent data and per-handle debug logging; `None` for
     // almost all chains.
@@ -70,18 +86,18 @@ pub struct ModifierChainHandle {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<ModifierChainHandle>() <= 48,
-    "ModifierChainHandle stays at most 48 B"
+    size_of::<ModifierChainHandle>() <= 56,
+    "ModifierChainHandle stays at most 56 B"
 );
 
 impl Drop for ModifierChainHandle {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     fn drop(&mut self) {
+        if let Some(slices) = self.cached_slices.take() {
+            super::slice_storage::recycle_cached_slices(slices);
+        }
         if let Some(id) = self.rare.take() {
-            let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
-                    rare_states.free(id);
-                }
-            });
+            drop_rare_slot(id);
         }
     }
 }
@@ -92,14 +108,14 @@ fn inspector_of(modifier: &Modifier) -> Option<Rc<Vec<super::InspectorMetadata>>
     modifier.inspector().cloned()
 }
 
-/// What an update in place of a modifier element changes beyond its own
-/// node. A chain takes a change in place only in elements whose values the
-/// node's slices, coordinators, semantics and registry entry do not read:
-/// those stay as they were.
+// What an update in place of a modifier element changes beyond its own
+// node. A chain takes a change in place only in elements whose values the
+// node's slices, coordinators, semantics and registry entry do not read:
+// those stay as they were.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InPlaceReach {
-    /// Nothing else: a text's slices read its layout through a handle that
-    /// the update changes in place.
+    // Nothing else: a text's slices read its layout through a handle that
+    // the update changes in place.
     Node,
     // The node's own measure, which reads the element's new value: a size
     // enters nothing the node's parent reads.
@@ -108,8 +124,8 @@ pub(crate) enum InPlaceReach {
     Resolved,
 }
 
-/// An update in place of a modifier's chain: how far it reaches, and the
-/// elements whose nodes take it, one bit an element index.
+// An update in place of a modifier's chain: how far it reaches, and the
+// elements whose nodes take it, one bit an element index.
 #[derive(Clone, Copy)]
 pub(crate) struct InPlaceUpdate {
     pub(crate) reach: InPlaceReach,
@@ -117,9 +133,9 @@ pub(crate) struct InPlaceUpdate {
 }
 
 impl InPlaceReach {
-    /// The reach of an update in place of an element of `element_type`;
-    /// `None` when something else reads its values and a change to it
-    /// updates the whole chain.
+    // The reach of an update in place of an element of `element_type`;
+    // `None` when something else reads its values and a change to it
+    // updates the whole chain.
     pub(crate) fn of(element_type: TypeId) -> Option<Self> {
         if element_type == TypeId::of::<TextModifierElement>() {
             Some(Self::Node)
@@ -135,15 +151,19 @@ impl InPlaceReach {
 
 impl Default for ModifierChainHandle {
     fn default() -> Self {
-        Self::with_chain(ModifierNodeChain::new(), crate::LayoutDirection::Ltr)
+        Self::with_chain(
+            ModifierNodeChain::new(),
+            crate::LayoutDirection::Ltr,
+            Some(next_revision()),
+        )
     }
 }
 
-fn next_revision() -> u32 {
+fn next_revision() -> NonZeroU32 {
     crate::thread_state::cells(|cells| {
         let revision = cells.last_modifier_revision.get().saturating_add(1);
         cells.last_modifier_revision.set(revision);
-        revision
+        NonZeroU32::new(revision).unwrap_or(NonZeroU32::MIN)
     })
 }
 
@@ -152,21 +172,41 @@ impl ModifierChainHandle {
         Self::default()
     }
 
-    fn with_chain(mut chain: ModifierNodeChain, layout_direction: crate::LayoutDirection) -> Self {
+    #[inline]
+    fn with_chain(
+        mut chain: ModifierNodeChain,
+        layout_direction: crate::LayoutDirection,
+        revision: Option<NonZeroU32>,
+    ) -> Self {
         chain.set_layout_direction(layout_direction);
         Self {
             chain,
+            cached_slices: None,
             rare: None,
-            revision: next_revision(),
+            revision,
             #[cfg(feature = "inspection")]
             inspector: None,
         }
     }
 
-    /// The handle of a layout node's chain: the chain's nodes attach once
-    /// the node has its id, at [`Self::move_to_node`].
-    pub(crate) fn detached(layout_direction: crate::LayoutDirection) -> Self {
-        Self::with_chain(ModifierNodeChain::detached(), layout_direction)
+    pub(crate) fn detached(dir: crate::LayoutDirection) -> Self {
+        Self::with_chain(ModifierNodeChain::detached(), dir, Some(next_revision()))
+    }
+
+    #[inline]
+    pub(crate) fn detached_unrevised(dir: crate::LayoutDirection) -> Self {
+        Self::with_chain(ModifierNodeChain::detached(), dir, None)
+    }
+
+    #[inline]
+    pub(crate) fn reset_for_fill(&mut self, dir: crate::LayoutDirection) {
+        self.chain.set_layout_direction(dir);
+        self.revision = None;
+    }
+
+    #[inline]
+    fn bump_revision(&mut self) {
+        self.revision = Some(next_revision());
     }
 
     #[inline]
@@ -174,50 +214,42 @@ impl ModifierChainHandle {
         self.chain.layout_direction()
     }
 
-    /// The chain's current revision; see the field.
-    pub(crate) fn revision(&self) -> u32 {
+    // The chain's current revision; see the field.
+    pub(crate) fn revision(&self) -> Option<NonZeroU32> {
         self.revision
     }
 
     #[inline]
-    fn with_rare<R>(&self, default: R, read: impl FnOnce(&RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
-            return default;
-        };
-        crate::thread_state::with(|state| {
-            let states = state.rare_chain_states.borrow();
-            states.entry(id).map_or(default, read)
-        })
+    pub(crate) fn has_rare_state(&self) -> bool {
+        self.rare.is_some()
     }
 
     #[inline]
-    fn with_rare_mut<R>(&mut self, default: R, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
-            return default;
-        };
-        crate::thread_state::with(|state| {
-            let mut states = state.rare_chain_states.borrow_mut();
-            states.entry_mut(id).map_or(default, edit)
-        })
+    fn rare_bool(&self, query: RareRead) -> bool {
+        self.rare
+            .is_some_and(|id| matches!(read_rare(id, query), RareValue::Bool(true)))
     }
 
-    fn with_rare_or_insert<R>(&mut self, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        crate::thread_state::with(|state| {
-            let mut states = state.rare_chain_states.borrow_mut();
-            let id = match self.rare {
-                Some(id) => id,
-                None => {
-                    let id = states.alloc();
-                    self.rare = Some(id);
-                    id
-                }
-            };
-            edit(
-                states
-                    .entry_mut(id)
-                    .expect("allocated rare chain slot exists"),
-            )
-        })
+    #[inline]
+    fn clear_parent_data(&mut self) {
+        if self.rare.is_some() {
+            write_rare(&mut self.rare, RareWrite::ClearParentData);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cached_modifier_slices(&self) -> Option<&Rc<super::ModifierNodeSlices>> {
+        self.cached_slices.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn split_for_slices_mut(
+        &mut self,
+    ) -> (
+        &ModifierNodeChain,
+        &mut Option<Rc<super::ModifierNodeSlices>>,
+    ) {
+        (&self.chain, &mut self.cached_slices)
     }
 
     // The entries an update in place changed since the last call, one bit
@@ -232,7 +264,7 @@ impl ModifierChainHandle {
             self.chain.mark_changed_in_place(bits);
         } else {
             self.chain.take_changed_in_place();
-            self.revision = next_revision();
+            self.bump_revision();
         }
     }
 
@@ -241,7 +273,7 @@ impl ModifierChainHandle {
             return false;
         }
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         self.update_offset_direction();
         self.resolve();
         true
@@ -265,7 +297,7 @@ impl ModifierChainHandle {
         self.update_on_node(None, modifier)
     }
 
-    /// [`Self::update`] for the chain of node `node_id`.
+    // [`Self::update`] for the chain of node `node_id`.
     pub(crate) fn update_on_node(
         &mut self,
         node_id: Option<NodeId>,
@@ -279,12 +311,13 @@ impl ModifierChainHandle {
         invalidations
     }
 
-    /// A context for an operation on the chain of node `node_id`, holding
-    /// what the chain's nodes asked for since the last one.
+    // A context for an operation on the chain of node `node_id`, holding
+    // what the chain's nodes asked for since the last one.
     pub(crate) fn context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
-        let pending = self.with_rare_mut(ModifierInvalidations::default(), |rare| {
-            std::mem::take(&mut rare.pending_invalidations)
-        });
+        let pending = match self.rare {
+            Some(id) => take_pending_invalidations(id),
+            None => ModifierInvalidations::default(),
+        };
         BasicModifierNodeContext::for_node(node_id, pending)
     }
 
@@ -299,14 +332,17 @@ impl ModifierChainHandle {
     fn keep_for_next(&mut self, mut context: BasicModifierNodeContext) {
         let invalidations = context.take_invalidations();
         if !invalidations.is_empty() {
-            self.with_rare_or_insert(|rare| rare.pending_invalidations = invalidations);
+            write_rare(
+                &mut self.rare,
+                RareWrite::PendingInvalidations(invalidations),
+            );
         }
     }
 
-    /// Updates in place the chain's elements `update` names, for a modifier
-    /// that differs from the last one only in those, as a text's string or
-    /// an animated fill fraction does. `false` when the chain cannot take it
-    /// so; the caller then updates the whole chain.
+    // Updates in place the chain's elements `update` names, for a modifier
+    // that differs from the last one only in those, as a text's string or
+    // an animated fill fraction does. `false` when the chain cannot take it
+    // so; the caller then updates the whole chain.
     pub(crate) fn update_elements_in_place(
         &mut self,
         modifier: &Modifier,
@@ -361,7 +397,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -381,13 +417,7 @@ impl ModifierChainHandle {
             self.resolve();
         }
 
-        let should_log =
-            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
-        if should_log {
-            let snapshot = self.inspector_snapshot(modifier);
-            crate::debug::log_modifier_chain(self.chain(), &snapshot);
-            crate::debug::emit_modifier_chain_trace(&snapshot);
-        }
+        self.log_update(modifier);
         modifier_local_invalidations
     }
 
@@ -439,7 +469,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]
@@ -450,18 +480,12 @@ impl ModifierChainHandle {
         if context.has_invalidations() {
             self.resolve();
         }
-        let should_log =
-            self.with_rare(false, |rare| rare.debug_logging) || modifier_debug_enabled();
-        if should_log {
-            let snapshot = self.inspector_snapshot(modifier);
-            crate::debug::log_modifier_chain(self.chain(), &snapshot);
-            crate::debug::emit_modifier_chain_trace(&snapshot);
-        }
+        self.log_update(modifier);
         modifier_local_invalidations
     }
 
-    /// Reconciles the chain with `modifier`, its nodes asking `context` for
-    /// what they invalidate. Returns the invalidations of its modifier locals.
+    // Reconciles the chain with `modifier`, its nodes asking `context` for
+    // what they invalidate. Returns the invalidations of its modifier locals.
     pub(crate) fn update_with_resolver(
         &mut self,
         modifier: &Modifier,
@@ -478,31 +502,159 @@ impl ModifierChainHandle {
 
     /// Enables or disables per-handle modifier debug logging.
     pub fn set_debug_logging(&mut self, enabled: bool) {
-        if enabled {
-            self.with_rare_or_insert(|rare| rare.debug_logging = true);
-        } else {
-            self.with_rare_mut((), |rare| rare.debug_logging = false);
+        if enabled || self.rare.is_some() {
+            write_rare(
+                &mut self.rare,
+                RareWrite::DebugLog(enabled.then_some(log_chain)),
+            );
         }
     }
 
-    /// Moves the chain from node `previous` to the node `context` is for,
-    /// attaching its nodes again for the new id.
+    pub(crate) fn logs(&self) -> bool {
+        self.rare_bool(RareRead::HasDebugLog)
+    }
+
+    fn log_update(&self, modifier: &Modifier) {
+        let by_setter = self
+            .rare
+            .and_then(|id| match read_rare(id, RareRead::DebugLog) {
+                RareValue::DebugLog(log) => log,
+                _ => None,
+            });
+        let log = by_setter.or_else(|| modifier_debug_enabled().then_some(log_chain as ChainLog));
+        if let Some(log) = log {
+            log(self, modifier);
+        }
+    }
+
+    // Moves the chain from node `previous` to the node `context` is for,
+    // attaching its nodes again for the new id.
     pub(crate) fn has_pending_invalidations(&self) -> bool {
-        self.with_rare(false, |rare| !rare.pending_invalidations.is_empty())
+        self.rare_bool(RareRead::HasPendingInvalidations)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn ensure_fresh_revision(&mut self) -> u32 {
+        self.revision.get_or_insert(NonZeroU32::MIN).get()
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn can_init_fresh_chain(&self) -> bool {
+        !cfg!(feature = "inspection")
+            && self.chain.is_empty()
+            && !self.chain.is_attached()
+            && self.rare.is_none()
+            && self.revision.is_none()
+            && !modifier_debug_enabled()
+    }
+
+    pub(crate) fn init_fresh_packed(&mut self, packed: Packed) -> bool {
+        if !self.can_init_fresh_chain() {
+            return false;
+        }
+        let words = packed.to_chain_words();
+        if !self.chain.init_fresh_packed(&PACKED_CHAIN_CODEC, words) {
+            return false;
+        }
+        self.revision = Some(NonZeroU32::MIN);
+        if self
+            .chain
+            .capabilities()
+            .contains(NodeCapabilities::PARENT_DATA)
+        {
+            self.resolve();
+        }
+        true
+    }
+
+    pub(crate) fn init_fresh_text_node(
+        &mut self,
+        text: crate::widgets::StaticText,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+        density_id: u16,
+    ) -> Option<crate::text_modifier_node::TextSlabHandle> {
+        debug_assert!(
+            self.can_init_fresh_chain(),
+            "init_fresh_text_node requires caller to verify can_init_fresh_chain"
+        );
+        let caps = NodeCapabilities::LAYOUT | NodeCapabilities::DRAW | NodeCapabilities::SEMANTICS;
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            let (slab, handle) = crate::text_modifier_node::alloc_slab_text_node_with_handle(
+                text, style, options, density_id,
+            );
+            if !self
+                .chain
+                .init_prepared_single_slab_node::<TextModifierElement>(caps, slab)
+            {
+                return None;
+            }
+            self.revision = Some(NonZeroU32::MIN);
+            Some(handle)
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        {
+            let text = text.into_annotated_initial();
+            let density = crate::density::density_by_id(density_id);
+            if self
+                .chain
+                .init_single_node_with::<TextModifierElement>(caps, |weak| {
+                    crate::text_modifier_node::TextModifierNode::with_self_handle(
+                        text, style, options, density, weak,
+                    )
+                })
+            {
+                self.revision = Some(NonZeroU32::MIN);
+            }
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) fn attach_made_without_nodes(&mut self) {
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
+        self.chain.mark_attached_without_nodes();
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn attach_made_single_text_node(&mut self) -> bool {
+        if self.rare.is_some()
+            || !self
+                .chain
+                .attach_unattached_single_leaf::<crate::text_modifier_node::TextModifierNode>()
+        {
+            return false;
+        }
+        if self.revision.is_none() {
+            self.revision = Some(NonZeroU32::MIN);
+        }
+        true
     }
 
     pub(crate) fn move_to_node_on_mount(
         &mut self,
         previous: Option<NodeId>,
         id: NodeId,
+        mode: MountInvalidations,
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
-            self.revision = next_revision();
+            if self.revision.is_none() {
+                self.revision = Some(NonZeroU32::MIN);
+            }
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
-        let mut context = self.context(Some(id));
+        let mut context = match mode {
+            MountInvalidations::Made if previous.is_none() && self.rare.is_none() => {
+                BasicModifierNodeContext::for_made_mount(id)
+            }
+            _ => self.context(Some(id)),
+        };
         self.move_to_node(previous, &mut context);
         context.take_invalidations()
     }
@@ -516,30 +668,30 @@ impl ModifierChainHandle {
         if previous == id {
             return;
         }
-        self.revision = next_revision();
+        self.bump_revision();
         if id.is_some() {
             self.chain.detach_nodes();
             self.chain.attach_nodes(context);
         }
     }
 
-    /// [`Self::move_to_node`] for a caller that reports what the nodes ask
-    /// for at its next operation.
+    // [`Self::move_to_node`] for a caller that reports what the nodes ask
+    // for at its next operation.
     pub(crate) fn move_to_node_later(&mut self, previous: Option<NodeId>, id: Option<NodeId>) {
         let mut context = self.context(id);
         self.move_to_node(previous, &mut context);
         self.keep_for_next(context);
     }
 
-    /// Attaches the chain's nodes again on a remount of node `node_id`; what
-    /// they ask for, its next chain operation reports.
+    // Attaches the chain's nodes again on a remount of node `node_id`; what
+    // they ask for, its next chain operation reports.
     pub(crate) fn remount(&mut self, node_id: Option<NodeId>) {
         // A chain whose nodes are attached, as a new node's are when it
         // mounts, stays as it is.
         if self.chain.is_attached() {
             return;
         }
-        self.revision = next_revision();
+        self.bump_revision();
         let mut context = self.context(node_id);
         self.chain.attach_nodes(&mut context);
         self.keep_for_next(context);
@@ -552,7 +704,7 @@ impl ModifierChainHandle {
 
     /// Returns mutable access to the modifier node chain.
     pub fn chain_mut(&mut self) -> &mut ModifierNodeChain {
-        self.revision = next_revision();
+        self.bump_revision();
         &mut self.chain
     }
 
@@ -566,21 +718,28 @@ impl ModifierChainHandle {
         element_match::elements_match(self.chain.held_elements(), modifier, rule)
     }
 
-    // The node after `modifier`'s elements, when the chain holds them, as
-    // they compare equal, and that one node more.
-    pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
-        if modifier.is_empty() {
-            return (self.chain.len() == 1)
-                .then(|| self.chain.get_node_rc(0))
-                .flatten();
-        }
-        element_match::elements_match_but_last(
-            self.chain.held_elements(),
-            modifier,
-            ElementMatch::Equal,
-        )
-        .then(|| self.chain.get_node_rc(modifier.element_count()))
-        .flatten()
+    // Passes the `TextModifierNode` after `modifier` (or the sole chain node
+    // when `modifier` is empty) mutably to `f` when the chain reads no
+    // modifier locals.
+    #[inline]
+    pub(crate) fn with_text_node_after<R>(
+        &self,
+        modifier: &Modifier,
+        f: impl FnOnce(&mut crate::text_modifier_node::TextModifierNode) -> R,
+    ) -> Option<R> {
+        let index = if modifier.is_empty() {
+            None
+        } else {
+            if !element_match::elements_match_but_last(
+                self.chain.held_elements(),
+                modifier,
+                ElementMatch::Equal,
+            ) {
+                return None;
+            }
+            Some(modifier.element_count())
+        };
+        self.chain.with_node_mut_without_locals(index, f)
     }
 
     // How `elements` compare with the chain's, for a set of them.
@@ -651,33 +810,38 @@ impl ModifierChainHandle {
     /// The padding, layout properties and offset of the chain, worked out
     /// from its layout nodes.
     pub fn resolved_modifiers(&self) -> ResolvedModifiers {
-        let resolution = self.resolution(NodeCapabilities::LAYOUT);
-        let mut resolved = ResolvedModifiers::default();
-        resolved.set_padding(resolution.padding);
-        resolved.set_layout_properties(resolution.layout);
-        resolved.set_offset(resolution.offset);
-        resolved
+        resolution::resolve_modifiers(&self.chain)
     }
 
-    /// What the chain tells the parent's measure policy about its node.
-    /// The outermost node of each kind wins, as Compose folds
-    /// `modifyParentData` from the innermost node out.
+    // What the chain tells the parent's measure policy about its node.
+    // The outermost node of each kind wins, as Compose folds
+    // `modifyParentData` from the innermost node out.
     pub(crate) fn parent_data(&self) -> SharedParentData {
-        self.with_rare(SharedParentData::default(), |rare| rare.parent_data.clone())
+        match self.rare {
+            Some(id) => match read_rare(id, RareRead::ParentData) {
+                RareValue::ParentData(data) => data,
+                _ => SharedParentData::default(),
+            },
+            None => SharedParentData::default(),
+        }
     }
 
     fn set_parent_data(&mut self, data: cranpose_ui_layout::ParentData) {
         if data == cranpose_ui_layout::ParentData::default() {
-            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
+            self.clear_parent_data();
             return;
         }
-        self.with_rare_or_insert(|rare| rare.parent_data.set(data));
+        write_rare(&mut self.rare, RareWrite::ParentData(data));
     }
 
     /// The chain's modifier locals, or `None` while it has never provided or
     /// read one.
     pub fn modifier_locals_handle(&self) -> Option<ModifierLocalsHandle> {
-        self.with_rare(None, |rare| rare.modifier_locals.clone())
+        self.rare
+            .and_then(|id| match read_rare(id, RareRead::ModifierLocals) {
+                RareValue::ModifierLocals(locals) => locals,
+                _ => None,
+            })
     }
 
     // Brings the chain's modifier locals up to date, making their manager
@@ -686,17 +850,14 @@ impl ModifierChainHandle {
         &mut self,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
     ) -> ModifierInvalidations {
-        let has_locals = self.with_rare(false, |rare| rare.modifier_locals.is_some());
+        let Some(sync_locals) = sync_modifier_locals_fn() else {
+            return ModifierInvalidations::new();
+        };
+        let has_locals = self.rare_bool(RareRead::HasModifierLocals);
         if !has_locals && !self.chain.has_capability(NodeCapabilities::MODIFIER_LOCALS) {
             return ModifierInvalidations::new();
         }
-        let locals = self.with_rare_or_insert(|rare| {
-            Rc::clone(
-                rare.modifier_locals
-                    .get_or_insert_with(ModifierLocalsHandle::default),
-            )
-        });
-        locals.borrow_mut().sync(&self.chain, resolver)
+        sync_locals(&mut self.rare, &self.chain, resolver)
     }
 
     /// The chain's nodes in order, with the inspector record of the element
@@ -740,42 +901,11 @@ impl ModifierChainHandle {
         snapshot
     }
 
-    // One walk over the chain's nodes of `kind`, from the outermost in.
-    fn resolution(&self, kind: NodeCapabilities) -> Resolution {
-        let mut resolution = Resolution {
-            direction: self.chain.layout_direction(),
-            ..Resolution::default()
-        };
-        self.chain
-            .for_each_forward_matching(kind, |node_ref| match node_ref.plain_words() {
-                Some((fns, words)) => resolution.take_plain(fns, &words),
-                None => {
-                    node_ref.with_node(|node| resolution.take(node.as_any()));
-                }
-            });
-        resolution
-    }
-
     // Works out again the fill fractions of the chain's parent data, after
     // an update in place: of the elements one takes, only a fill enters the
     // parent data, so every other part of the data stands.
     fn resolve_fills(&mut self) {
-        let mut fill_width = None;
-        let mut fill_height = None;
-        self.chain
-            .for_each_forward_matching(NodeCapabilities::PARENT_DATA, |node_ref| {
-                if let Some(fill) = node_ref.plain::<FillElement>() {
-                    let (horizontal, vertical) = fill.fills();
-                    if horizontal {
-                        fill_width.get_or_insert_with(|| fill.fraction());
-                    }
-                    if vertical {
-                        fill_height.get_or_insert_with(|| fill.fraction());
-                    }
-                }
-            });
-        let width = fill_width.unwrap_or_default();
-        let height = fill_height.unwrap_or_default();
+        let (width, height) = resolution::resolve_fill_fractions(&self.chain);
         let current = self.parent_data();
         let data = current.read(|current| {
             (current.fill_width_fraction != width || current.fill_height_fraction != height).then(
@@ -791,172 +921,17 @@ impl ModifierChainHandle {
         }
     }
 
-    /// Works out the chain's parent data again, from its parent data nodes.
+    // Works out the chain's parent data again, from its parent data nodes.
     fn resolve(&mut self) {
         // Most chains hold none: theirs is the default data, kept as none.
         if !self.chain.has_capability(NodeCapabilities::PARENT_DATA) {
-            self.with_rare_mut((), |rare| rare.parent_data = SharedParentData::default());
+            self.clear_parent_data();
             return;
         }
-        let Resolution {
-            layout,
-            fill_width,
-            fill_height,
-            layout_data,
-            ..
-        } = self.resolution(NodeCapabilities::PARENT_DATA);
-        let weight = layout.weight.unwrap_or_default();
-        let data = cranpose_ui_layout::ParentData {
-            weight: weight.weight,
-            fill: weight.fill,
-            box_alignment: layout.box_alignment,
-            row_alignment: layout.row_alignment,
-            row_baseline: layout.row_baseline,
-            column_alignment: layout.column_alignment,
-            fill_width_fraction: fill_width.unwrap_or_default(),
-            fill_height_fraction: fill_height.unwrap_or_default(),
-            layout_data,
-        };
+        let data = resolution::resolve_parent_data(&self.chain);
         let current = self.parent_data();
         if !current.read(|current| *current == data) {
             self.set_parent_data(data);
-        }
-    }
-}
-
-/// What a walk over a chain's layout nodes, from the outermost in, gathers
-/// for its resolved modifiers and parent data. Of each kind the parent reads,
-/// the outermost node wins, as Compose folds `modifyParentData` from the
-/// innermost node out.
-#[derive(Default)]
-struct Resolution {
-    layout: LayoutProperties,
-    padding: EdgeInsets,
-    // The direction the chain's node reads, which mirrors its offsets.
-    direction: crate::LayoutDirection,
-    offset: Point,
-    fill_width: Option<f32>,
-    fill_height: Option<f32>,
-    layout_data: Option<Rc<dyn cranpose_ui_layout::LayoutData>>,
-}
-
-impl Resolution {
-    // Takes in the next plain element of the walk, of the type `fns`
-    // tells, from its `words`.
-    fn take_plain(&mut self, fns: &cranpose_foundation::PlainFns, words: &[u32]) {
-        // One type lookup an element: each `read` asks for it again.
-        let kind = fns.element_type();
-        if kind == TypeId::of::<PaddingElement>() {
-            self.padding += PaddingElement::from_words(words).padding();
-        } else if kind == TypeId::of::<SizeElement>() {
-            apply_size_node(&mut self.layout, &SizeElement::from_words(words));
-        } else if kind == TypeId::of::<FillElement>() {
-            self.take_fill(&FillElement::from_words(words));
-        } else if kind == TypeId::of::<WeightElement>() {
-            self.layout
-                .weight
-                .get_or_insert_with(|| WeightElement::from_words(words).layout_weight());
-        } else if kind == TypeId::of::<AlignmentElement>() {
-            apply_alignment(&mut self.layout, &AlignmentElement::from_words(words));
-        } else if kind == TypeId::of::<OffsetElement>() {
-            let delta = OffsetElement::from_words(words).offset(self.direction);
-            self.offset.x += delta.x;
-            self.offset.y += delta.y;
-        }
-    }
-
-    /// Takes in the next node of the walk.
-    fn take(&mut self, node: &dyn Any) {
-        if self.layout_data.is_none()
-            && let Some(data) = node.downcast_ref::<LayoutDataNode>()
-        {
-            self.layout_data = Some(Rc::clone(data.data()));
-        }
-    }
-
-    fn take_fill(&mut self, fill: &FillElement) {
-        apply_fill_node(&mut self.layout, fill);
-        let (horizontal, vertical) = fill.fills();
-        if horizontal {
-            self.fill_width.get_or_insert_with(|| fill.fraction());
-        }
-        if vertical {
-            self.fill_height.get_or_insert_with(|| fill.fraction());
-        }
-    }
-}
-// Sets the alignments a parent reads from `element` that no outer one set.
-fn apply_alignment(layout: &mut LayoutProperties, element: &AlignmentElement) {
-    if layout.box_alignment.is_none() {
-        layout.box_alignment = element.in_box();
-    }
-    if layout.column_alignment.is_none() {
-        layout.column_alignment = element.in_column();
-    }
-    // A row alignment and a baseline alignment both set where a Row child
-    // sits across it: the outer one of either kind wins.
-    if layout.row_alignment.is_none() && !layout.row_baseline {
-        layout.row_alignment = element.in_row();
-        layout.row_baseline = element.on_row_baseline();
-    }
-}
-
-fn apply_size_node(layout: &mut LayoutProperties, node: &SizeElement) {
-    apply_size_axis(
-        node.min_width(),
-        node.max_width(),
-        node.enforce_incoming(),
-        &mut layout.width,
-        &mut layout.min_width,
-        &mut layout.max_width,
-    );
-    apply_size_axis(
-        node.min_height(),
-        node.max_height(),
-        node.enforce_incoming(),
-        &mut layout.height,
-        &mut layout.min_height,
-        &mut layout.max_height,
-    );
-}
-
-/// One axis of a size node: a range keeps its two bounds, a fixed side sets
-/// the dimension, and a required size sets both.
-fn apply_size_axis(
-    min: Option<f32>,
-    max: Option<f32>,
-    enforce_incoming: bool,
-    dimension: &mut DimensionConstraint,
-    min_slot: &mut Option<f32>,
-    max_slot: &mut Option<f32>,
-) {
-    let fixed = min == max;
-    if let (true, Some(size)) = (fixed, max.or(min)) {
-        *dimension = DimensionConstraint::Points(size);
-    }
-    if fixed && enforce_incoming {
-        return;
-    }
-    if let Some(min) = min {
-        *min_slot = Some(min);
-    }
-    if let Some(max) = max {
-        *max_slot = Some(max);
-    }
-}
-
-fn apply_fill_node(layout: &mut LayoutProperties, node: &FillElement) {
-    let fraction = node.fraction();
-    match node.direction() {
-        FillDirection::Horizontal => {
-            layout.width = DimensionConstraint::Fraction(fraction);
-        }
-        FillDirection::Vertical => {
-            layout.height = DimensionConstraint::Fraction(fraction);
-        }
-        FillDirection::Both => {
-            layout.width = DimensionConstraint::Fraction(fraction);
-            layout.height = DimensionConstraint::Fraction(fraction);
         }
     }
 }

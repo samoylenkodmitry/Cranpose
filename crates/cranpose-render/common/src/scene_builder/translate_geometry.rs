@@ -29,7 +29,7 @@ pub(super) struct TranslateGeometry {
 // when `Some`.
 pub(super) fn publish_node_geometry(
     layout_state: &cranpose_ui::widgets::LayoutState,
-    slices: &ModifierNodeSlices,
+    slices: Option<&ModifierNodeSlices>,
     graphics_layer: &GraphicsLayer,
     local_bounds: Rect,
     parent_abs: Option<&AbsOrigin>,
@@ -40,7 +40,9 @@ pub(super) fn publish_node_geometry(
         if let Some(target) = target {
             *target = None;
         }
-        if publish == GeometryPublish::Publish {
+        if let Some(slices) = slices
+            && publish == GeometryPublish::Publish
+        {
             slices.publish_pointer_input_size(layout_state.size());
         }
         return;
@@ -49,14 +51,14 @@ pub(super) fn publish_node_geometry(
         x: parent_abs.content_origin.x + layout_state.position().x,
         y: parent_abs.content_origin.y + layout_state.position().y,
     };
-    let outer_window = slices.outer_transform_to_window(
-        parent_abs.window_transform,
-        top_left,
-        layout_state.size(),
-    );
+    let outer_window = slices.map_or(parent_abs.window_transform, |slices| {
+        slices.outer_transform_to_window(parent_abs.window_transform, top_left, layout_state.size())
+    });
     let window_transform =
         laid_out_transform_to_window(outer_window, top_left, local_bounds, graphics_layer);
-    if publish == GeometryPublish::Publish {
+    if let Some(slices) = slices
+        && publish == GeometryPublish::Publish
+    {
         slices.publish_window_geometry(
             top_left,
             window_transform,
@@ -66,7 +68,8 @@ pub(super) fn publish_node_geometry(
     }
     if let Some(target) = target {
         let content_offset = layout_state.content_offset();
-        let own_clip = (slices.clip_to_bounds() || graphics_layer.clip).then_some(local_bounds);
+        let clip_to_bounds = slices.is_some_and(ModifierNodeSlices::clip_to_bounds);
+        let own_clip = (clip_to_bounds || graphics_layer.clip).then_some(local_bounds);
         *target = Some(AbsOrigin {
             content_origin: Point {
                 x: top_left.x + content_offset.x,
@@ -85,7 +88,7 @@ impl TranslateGeometry {
     pub(super) fn publish_and_store(
         &mut self,
         layout_state: &cranpose_ui::widgets::LayoutState,
-        slices: &ModifierNodeSlices,
+        slices: Option<&ModifierNodeSlices>,
         graphics_layer: &GraphicsLayer,
         local_bounds: Rect,
         parent_abs: Option<&AbsOrigin>,

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=scripts/ci/end_child.sh
+source "$(dirname "$0")/end_child.sh"
+
 # Runs a command as a client of a Wayland compositor that shows itself on the
 # current X server.
 #
@@ -23,8 +26,7 @@ compositor_pid=""
 
 cleanup() {
     if [[ -n "$compositor_pid" ]]; then
-        kill "$compositor_pid" 2>/dev/null || true
-        wait "$compositor_pid" 2>/dev/null || true
+        end_child "$compositor_pid"
     fi
     rm -r -- "$work_dir" 2>/dev/null || true
 }

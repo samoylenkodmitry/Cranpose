@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use super::{
-    CapturedCompositionContext, Composer, ComposerCore, ComposerParts, ComposerRuntimeState,
-    InitialParentFrame, SubcomposeFrame, SubcomposeStackGuard, detach, take_subcompose_frame,
+    CapturedCompositionContext, ComposedScopes, Composer, ComposerCore, ComposerParts,
+    ComposerRuntimeState, InitialParentFrame, SubcomposeFrame, SubcomposeStackGuard, detach,
+    take_subcompose_frame,
 };
 use crate::{
     ApplierHost, ApplyBatchContext, NodeError, NodeId, PassCommands, RecomposeScope, RuntimeHandle,
@@ -115,7 +116,7 @@ pub(super) fn subcompose_slot_at<R>(
     root: Option<NodeId>,
     context: &CapturedCompositionContext,
     f: impl FnOnce(&Composer) -> R,
-) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+) -> Result<(R, ComposedScopes), NodeError> {
     let core = prepare_subcompose_core(site, fallback_state, slots, root, context)?;
     let composer = Composer::from_core(core);
     composer.subcompose_stack().push(SubcomposeFrame::default());
@@ -181,7 +182,7 @@ pub(super) fn subcompose_measure_slot<A: crate::Applier + 'static, R>(
     root: NodeId,
     context: &CapturedCompositionContext,
     f: impl FnOnce(&Composer) -> R,
-) -> Result<(R, Vec<RecomposeScope>), NodeError> {
+) -> Result<(R, ComposedScopes), NodeError> {
     let host = applier.as_dyn_host();
     let site = SubcomposeSite {
         applier: &host,

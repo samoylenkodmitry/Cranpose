@@ -37,6 +37,8 @@
 #                                        binaries, for a diff that reaches no
 #                                        other row; the output names the rows
 #                                        left out. The base keeps all rows
+#                                        with --repeats: measure these rows
+#                                        alone, for the budgets of new rows
 #   --size SCRIPT                        with --ab, also run SCRIPT BASE HEAD
 #                                        here (a code size A/B) and print it
 #   --dir DIR                            builds and runs (default:
@@ -44,6 +46,10 @@
 #                                        path on H, default steady-ledger)
 #   steady_ledger.sh --compare ROWS BUDGET GROUPS
 #                                        compare a rows file with a budget
+#   steady_ledger.sh --lower BUDGET ROWS...
+#                                        cut each budget that fell in all of
+#                                        these rows files (`--repeats` writes
+#                                        DIR/rows-1.txt and so on)
 #
 # The parts of an A/B whose sides are built on machines of their own
 # (.github/workflows/ledger-ab.yml, which ledger_ab.sh starts); --rows holds
@@ -92,15 +98,20 @@ readonly PERIOD_WARMUP_FRAMES=189
 readonly LAYOUTS=(
     "wall-t20 steady_frames steady_frames::steady_frames --scenario=wall --tier=20"
     "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
+    "wall-t20-present steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --present-images=3"
+    "wall-large-text-present steady_frames steady_frames::steady_frames --scenario=wall --tier=12 --font-scale=1.6 --present-images=3"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
+    "patchwork-t11-present steady_frames steady_frames::steady_frames --scenario=patchwork --tier=11 --chat=inline --present-images=3"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
     "gauntlet-t12-a11y steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --semantics-every=60"
+    "gauntlet-t12-present steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --present-images=3"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
     "ticker steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72"
     "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
     "layers steady_frames steady_frames::steady_frames --scenario=layers --tcols=12 --trows=22"
+    "counters-present steady_frames steady_frames::steady_frames --scenario=counters --tcols=24 --trows=60 --present-images=3"
     "blurs-present steady_frames steady_frames::steady_frames --scenario=blurs --tcols=4 --trows=6 --present-images=3"
     "blur-shader-present steady_frames steady_frames::steady_frames --scenario=blur_shader --tcols=4 --trows=6 --present-images=3"
     "backdrop-hit-present steady_frames steady_frames::steady_frames --scenario=backdrop_hit --tcols=4 --trows=6 --present-images=3"
@@ -118,6 +129,19 @@ readonly LAYOUTS=(
     "deep steady_frames steady_frames::steady_frames --scenario=deep --depth=40 --chips=6"
     "deep-layer steady_frames steady_frames::steady_frames --scenario=deep_layer --depth=40 --chips=6"
     "charts steady_frames steady_frames::steady_frames --scenario=charts --charts=28 --points=200"
+    "sparklines-present steady_frames steady_frames::steady_frames --scenario=charts --charts=60 --points=24 --present-images=3"
+    "article-present steady_frames steady_frames::steady_frames --scenario=article --present-images=3"
+    "paragraphs-present steady_frames steady_frames::steady_frames --scenario=article --glyphs=200 --rows=60 --present-images=3"
+    "paragraph-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=1800 --present-images=3"
+    "labels-present steady_frames steady_frames::steady_frames --scenario=labels --rows=60 --cols=20 --present-images=3"
+    # The same dense text changes without offscreen layers isolate layout work.
+    "labels-dense-present steady_frames steady_frames::steady_frames --scenario=labels --rows=95 --cols=40 --present-images=3"
+    # Six full batches and a short tail expose growth hidden by the last batch.
+    "atlas-labels-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=49 --cols=32 --present-images=3"
+    # Dense rows force each new cell past shelves that no longer have room.
+    "atlas-dense-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=95 --cols=40 --present-images=3"
+    # More than twice the layout pool, with a final row after two full pools.
+    "atlas-pressure-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=129 --cols=64 --present-images=3"
     "movable-lazy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_scroll"
     "movable-heavy movable_content movable_content::steady_frames --steady-ledger --case=lazy_movable_heavy"
     "movable-context-menu movable_content movable_content::steady_frames --steady-ledger --case=lazy_context_menu_scroll"
@@ -135,6 +159,8 @@ readonly LAYOUTS=(
     "front-eight-parts movable_content movable_content::steady_frames --steady-ledger --case=front_eight_parts"
     "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
     "changed-closures movable_content movable_content::steady_frames --steady-ledger --case=changed_closures"
+    "observer-many-states movable_content movable_content::steady_frames --steady-ledger --case=observer_many_states"
+    "wrapped-texts-resize movable_content movable_content::steady_frames --steady-ledger --case=wrapped_texts_resize"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
@@ -144,20 +170,22 @@ readonly LAYOUTS=(
     "subcompose-wide-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_wide_children"
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
+    "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
+    "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
 )
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 # The layouts whose start gets a row of its own, a layout node.
-readonly START_ROWS="wall-t20 wall-t20-a11y"
+readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y feed ticker ticker-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present "
+readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
@@ -169,7 +197,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=15
+readonly FORMAT=20
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -304,7 +332,7 @@ needed() {
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
 # argument, `instructions`, the callgrind runs of an A/B too.
 jobs_of() {
-    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind case_name
+    local run=$1 side=$2 instructions=${3:-} layout row bin _ kind
     mkdir -p "$dir/runs/$run"
     : > "$dir/runs/$run/order"
     for layout in "${LAYOUTS[@]}"; do
@@ -314,10 +342,9 @@ jobs_of() {
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
         fi
-        if [[ " $layout " == *" --case="* ]]; then
-            case_name=${layout#* --case=}
-            case_name=${case_name%% *}
-            grep -q "$case_name" "$dir/bin/$side-$bin" 2>/dev/null || continue
+        # An older app runs the feed for an unknown scenario.
+        if [[ $layout =~ [[:space:]]--(scenario|case)=([^[:space:]]+) ]]; then
+            LC_ALL=C grep -Fq -- "${BASH_REMATCH[2]}" "$dir/bin/$side-$bin" 2>/dev/null || continue
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.
@@ -462,6 +489,9 @@ build_benches() {
         build_bin "$side" "$bench" "$TARGET_WS" \
             cargo bench -p cranpose-app-shell "${seed[@]}" --bench "$bench" --no-run
     done
+    [ -f "$src/crates/cranpose-render/wgpu/benches/stand_ins.rs" ] || return 0
+    build_bin "$side" stand_ins "$TARGET_WS" \
+        cargo bench -p cranpose-render-wgpu "${seed[@]}" --bench stand_ins --no-run
 }
 
 # Builds the tree at src as SIDE's binaries in dir, under the fat LTO lock.
@@ -618,13 +648,14 @@ while [ $# -gt 0 ]; do
     --build-one) mode="build-one"; args=("$2" "$3"); shift 3 ;;
     --ab-built) mode="ab-built"; shift ;;
     --compare) mode=compare; args=("$2" "$3" "$4"); shift 4 ;;
+    --lower) mode=lower; budget=$2; shift 2; args=("$@"); break ;;
     --job) mode=job; shift; args=("$@"); break ;;
     *) die "unknown argument $1 (see the head of $self)" ;;
     esac
 done
 
 if [ -n "$rows" ]; then
-    case $mode in ab | ab-tars | build-side | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
+    case $mode in ab | ab-tars | build-side | build-one | ab-built | repeats) ;; *) die "--rows goes with an A/B or --repeats" ;; esac
     for row in $rows; do
         [[ " $(all_rows | xargs) " == *" $row "* ]] || die "no row $row; the rows: $(all_rows | xargs)"
     done
@@ -632,6 +663,7 @@ fi
 
 case $mode in
 compare) ledger compare "${args[@]}" "$PHASED_ROWS"; exit ;;
+lower) ledger lower "$budget" "$PHASED_ROWS" "${args[@]}"; exit ;;
 job) job "${args[@]}"; exit ;;
 build-base)
     # Under the fat LTO lock; a lane can have built this base while this one

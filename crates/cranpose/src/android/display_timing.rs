@@ -19,7 +19,7 @@ use std::sync::{Arc, mpsc::Sender};
 use ash::vk;
 use wgpu::hal::{Surface as _, api::Vulkan};
 
-use crate::frame_pacer::{DisplayedFrame, PresentLog};
+use crate::displayed_frame::{DisplayedFrame, PresentLog};
 
 /// Tags every present with a present time and hands on the records the
 /// swapchain returns for earlier ones.
@@ -113,13 +113,16 @@ impl cranpose_render_wgpu::PresentObserver for DisplayTimingObserver {
             let shown_ns = record.actual_present_time as i64;
             let shown = self.presents.shown(record.present_id, shown_ns);
             // Android's loader writes the difference of two times, negative
-            // ones too, into the unsigned margin. A frame without one of the
-            // times gets zeros in every field.
+            // ones too, into the unsigned margin. It takes a period off for
+            // each refresh that the frame could have been shown sooner, and
+            // off the earliest time, which gives them back. A frame without one
+            // of the times gets zeros in every field.
             if let (true, Some(present)) = (shown_ns > 0, shown) {
+                let sooner_ns = shown_ns - record.earliest_present_time as i64;
                 let _ = self.frames.send(DisplayedFrame {
                     shown_ns,
                     present,
-                    margin_ns: record.present_margin.cast_signed(),
+                    margin_ns: record.present_margin.cast_signed() + sooner_ns,
                 });
             }
         }

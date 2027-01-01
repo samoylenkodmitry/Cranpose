@@ -6,9 +6,9 @@ use cranpose_render_wgpu::WgpuRenderer;
 use crate::native_window::{NativeWindowRegistry, with_native_window_registry};
 
 // The shell of an app shown in a window: a desktop window or an embedding
-// host's view. It registers the windows it opens in `registry`, keeps the
-// semantics tree the platform's accessibility bridge reads and copies through
-// the system clipboard.
+// host's view. It registers the windows it opens in `registry` and copies and
+// pastes through the system clipboard. Semantics stay off until an
+// accessibility reader or test driver asks for them.
 pub(crate) fn window_shell(
     renderer: WgpuRenderer,
     registry: &Rc<NativeWindowRegistry>,
@@ -17,7 +17,7 @@ pub(crate) fn window_shell(
     viewport: (f32, f32),
     scale: DisplayScale,
 ) -> AppShell<WgpuRenderer> {
-    let mut shell = with_native_window_registry(registry, || {
+    let shell = with_native_window_registry(registry, || {
         AppShell::new_with_display_scale(
             renderer,
             default_root_key(),
@@ -27,7 +27,11 @@ pub(crate) fn window_shell(
             scale,
         )
     });
-    shell.set_semantics_enabled(true);
     shell.use_system_clipboard();
+    crate::paste_observers::connect(shell.app_context());
     shell
 }
+
+#[cfg(test)]
+#[path = "tests/window_shell_semantics.rs"]
+mod tests;

@@ -19,9 +19,22 @@ impl NodeIdCell {
         self.0.get().get()
     }
 
+    /// Whether the cell holds no node id.
+    #[inline]
+    pub fn is_none(&self) -> bool {
+        self.0.get() == PackedNodeId::NONE
+    }
+
     /// Puts `id` in the cell.
+    #[inline]
     pub fn set(&self, id: Option<NodeId>) {
-        self.0.set(PackedNodeId::from(id));
+        self.0.set(PackedNodeId::from_live(id));
+    }
+
+    /// Puts `Some(id)` in the cell.
+    #[inline]
+    pub fn set_some(&self, id: NodeId) {
+        self.0.set(PackedNodeId::from_live_some(id));
     }
 
     /// Puts `id` in the cell and returns the id it held.

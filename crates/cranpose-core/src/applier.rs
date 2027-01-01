@@ -65,6 +65,20 @@ pub trait Applier: Any {
     /// update is otherwise scoped to unrelated dirty nodes.
     fn record_structural_change(&mut self, _parent_id: NodeId) {}
 
+    /// Gives freshly created `parent_id` its freshly mounted `children` and
+    /// notes the structural change in one applier dispatch, returning whether
+    /// the parent took them.
+    fn join_made_children(&mut self, parent_id: NodeId, children: &[NodeId]) -> bool {
+        let Ok(parent) = self.get_mut(parent_id) else {
+            return false;
+        };
+        if !parent.join_made_children(children) {
+            return false;
+        }
+        self.record_structural_change(parent_id);
+        true
+    }
+
     /// Returns the current generation for a node index.
     /// Generation is incremented when an index is reused from the freelist,
     /// preventing stale slot entries from matching recycled nodes.

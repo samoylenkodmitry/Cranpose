@@ -544,7 +544,7 @@ fn render_clipped_card(backdrop: RenderEffect) -> Vec<u8> {
     );
     shell.update();
     support::draw_settled(shell.renderer(), |renderer| {
-        renderer.render_cleared_image_for_tests(&texture, &view)
+        renderer.render_surface_image_for_tests(&texture, &view, None)
     })
     .expect("clipped card render succeeds");
     let _poll = device.poll(wgpu::PollType::wait_indefinitely());
@@ -559,7 +559,7 @@ fn clipped_surface_refraction_card_matches_outward_padding() {
         return;
     }
     let colors = LiquidColors::light(Color::rgba(0.0, 0.48, 1.0, 1.0));
-    let effect = Glass::regular()
+    let effect = Glass::frosted()
         .blur_radius(0.0)
         .surface_refraction(31.0)
         .refraction_depth_dp(15.5)

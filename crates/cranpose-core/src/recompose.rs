@@ -34,7 +34,7 @@ fn place_after_root_before(slots: &SlotWriteSession<'_>, parent: NodeId) -> Chil
 impl Composer {
     fn begin_scope_group(&self, scope: &RecomposeScope) -> Option<ChildPlace> {
         let parent_hint = scope.parent_hint();
-        let started = self.with_slot_session_mut(|slots| {
+        let started = self.with_group_slot_session_mut(|slots| {
             slots
                 .begin_recompose_at_scope(scope)
                 .map(|group| (group, place_of_open_group(slots, parent_hint)))
@@ -121,13 +121,7 @@ impl Composer {
 
         impl Drop for RecomposeGuard<'_> {
             fn drop(&mut self) {
-                self.composer.close_current_group_body_for_scope(self.scope);
-                #[expect(
-                    clippy::redundant_closure_for_method_calls,
-                    reason = "the method path is not general over the session lifetime"
-                )]
-                self.composer
-                    .with_slot_session_mut(|slots| slots.end_recompose());
+                self.composer.close_recomposed_group(self.scope);
                 log::trace!(
                     target: "cranpose::compose::recompose",
                     "scope_id={} label={:?} ended",
@@ -209,5 +203,15 @@ impl Composer {
             }
             scope.mark_recomposed();
         }
+    }
+
+    fn close_recomposed_group(&self, scope: &RecomposeScope) {
+        let host = self.active_slots_host();
+        let result = host.with_group_write_session(|slots| {
+            let result = slots.finish_group_body_changes();
+            slots.end_recompose();
+            result
+        });
+        self.close_finished_group(&host, Some(scope), result);
     }
 }

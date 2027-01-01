@@ -26,6 +26,8 @@ extend-exclude = [
   # Captured third-party text used as robot fixtures. Its spelling is the
   # upstream document's, and correcting it would break the comparison.
   "apps/desktop-demo/robot-fixtures/**",
+  # What a phone printed of its screen: pictures by the hash of their pixels.
+  "benchmarks/compose-vs-cranpose/tests/recorded-watched-starts/**",
   # Screenshot and recording scratch space, not source.
   "example/**",
   # Xcode's generated project and interface files: object IDs, and Apple's

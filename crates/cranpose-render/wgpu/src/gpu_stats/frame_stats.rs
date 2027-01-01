@@ -57,6 +57,7 @@ pub(crate) struct FrameStats {
     pub substrates: Cell<u32>,
     pub composite_passes: Cell<u32>,
     pub effect_applies: Cell<u32>,
+    pub effect_bands: Cell<u32>,
     pub shader_pixels: Cell<u64>,
     pub blur_pixels: Cell<u64>,
     pub shape_fill_pixels: Cell<u64>,
@@ -521,6 +522,7 @@ impl FrameStats {
             substrates: self.substrates.get(),
             composite_passes: self.composite_passes.get(),
             effect_applies: self.effect_applies.get(),
+            effect_bands: self.effect_bands.get(),
             shader_pixels: self.shader_pixels.get(),
             blur_pixels: self.blur_pixels.get(),
             shape_fill_pixels: self.shape_fill_pixels.get(),
@@ -607,6 +609,7 @@ impl FrameStats {
         self.substrates.set(0);
         self.composite_passes.set(0);
         self.effect_applies.set(0);
+        self.effect_bands.set(0);
         self.shader_pixels.set(0);
         self.blur_pixels.set(0);
         self.shape_fill_pixels.set(0);

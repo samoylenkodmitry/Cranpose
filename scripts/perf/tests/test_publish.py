@@ -42,6 +42,7 @@ def run():
                                                      'gpu_ms_per_frame': 4.2, 'gpu_mhz': 139,
                                                      'interval_p99_ms': 41.0},
                                 'cranpose': {'fps': 52.8, 'shown_fps': 52.8, 'cpu_ms_per_frame': 32.0,
+                                             'cpu_mcycles_per_frame': 55.7,
                                              'gpu_ms_per_frame': 3.9, 'gpu_mhz': 139,
                                              'interval_p99_ms': 38.0}},
                     'verdicts': {'fps': 'better', 'cpu_ms_per_frame': 'same',
@@ -54,6 +55,16 @@ def run():
 
 
 class IndexEntryTest(unittest.TestCase):
+    def test_an_entry_names_the_subjects_whose_first_content_moved_between_watched_starts(self):
+        watched = run()
+        watched['scenarios'][0]['first_content'] = {
+            'cranpose-release': {'first': {'spread_ms': 0.0}, 'second': None},
+            'cranpose': {'first': {'spread_ms': 665.9}},
+        }
+        starts = publish.index_entry(watched, 'runs/x.json')['scenarios']['gauntlet']['starts']
+        self.assertEqual(starts['first']['first_frame_spread_ms'], {'cranpose': 665.9})
+        self.assertNotIn('first_frame_spread_ms', starts['second'])
+
     def test_an_entry_carries_each_starts_medians_and_verdicts_without_its_legs(self):
         entry = publish.index_entry(run(), 'runs/x.json')
         gauntlet = entry['scenarios']['gauntlet']
@@ -64,6 +75,7 @@ class IndexEntryTest(unittest.TestCase):
         self.assertEqual(second['summary']['cranpose']['shown_fps'], 52.8)
         self.assertEqual(second['summary']['cranpose']['gpu_ms_per_frame'], 3.9)
         self.assertEqual(second['summary']['cranpose']['gpu_mhz'], 139)
+        self.assertEqual(second['summary']['cranpose']['cpu_mcycles_per_frame'], 55.7)
         self.assertNotIn('interval_p99_ms', second['summary']['cranpose'], 'only the charted metrics')
         self.assertEqual(first['verdicts']['fps'], 'same')
         self.assertEqual(second['verdicts']['fps'], 'better')

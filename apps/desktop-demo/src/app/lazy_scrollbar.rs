@@ -361,7 +361,7 @@ pub(crate) fn LazyListWithScrollbar<F>(
 {
     let content_cell = cranpose_core::remember(|| Rc::new(RefCell::new(None::<Rc<dyn Fn()>>)))
         .with(|cell| Rc::clone(cell));
-    *content_cell.borrow_mut() = Some(Rc::new(content));
+    content_cell.replace(Some(Rc::new(content)));
 
     Row(
         modifier.clip_to_bounds(),
@@ -375,8 +375,9 @@ pub(crate) fn LazyListWithScrollbar<F>(
                     .clip_to_bounds(),
                 BoxSpec::default(),
                 move || {
-                    if let Some(content) = content_cell_handle.borrow().as_ref() {
-                        (content)();
+                    let current = content_cell_handle.borrow().clone();
+                    if let Some(content) = current {
+                        content();
                     }
                 },
             );

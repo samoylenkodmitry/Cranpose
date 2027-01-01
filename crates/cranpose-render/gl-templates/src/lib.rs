@@ -34,6 +34,8 @@ mod function;
 mod generate;
 mod line;
 mod partial;
+mod parts;
+mod piece_runs;
 mod reads;
 mod rust_source;
 mod short_names;
@@ -45,7 +47,9 @@ mod wgsl_lines;
 mod written;
 
 pub use first_screen::first_screen_glsl;
-pub use generate::{Generated, MacroKind, Template, check_wgsl, generate, module_templates};
+pub use generate::{
+    Generated, MacroKind, Template, check_wgsl, generate, module_templates, with_decided,
+};
 pub use rust_source::{rust_source, write_wasm_graphics_templates, write_wasm_templates};
 pub use short_names::ShortNames;
 pub use wgsl_lines::wgsl_with_lines;

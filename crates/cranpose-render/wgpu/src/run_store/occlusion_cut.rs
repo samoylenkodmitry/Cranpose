@@ -22,7 +22,6 @@ use super::{
     record_frame::{self, DeviceRect, max_corner_radius},
 };
 use crate::{
-    ablation::Ablation,
     run_geometry::ShapeFill,
     scene::{PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED, PLACEMENT_TURNED},
 };
@@ -65,10 +64,10 @@ pub(super) struct OcclusionCut {
 }
 
 impl OcclusionCut {
-    pub(super) fn open(&mut self) {
+    pub(super) fn open(&mut self, left_out: bool) {
         self.head = 0;
         self.len = 0;
-        self.left_out = Ablation::current().occlusion_cut;
+        self.left_out = left_out;
     }
 
     pub(super) fn clear(&mut self) {

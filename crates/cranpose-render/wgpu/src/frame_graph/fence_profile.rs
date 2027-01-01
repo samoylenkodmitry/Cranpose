@@ -74,28 +74,6 @@ fn new_encoder(device: &wgpu::Device) -> wgpu::CommandEncoder {
     })
 }
 
-/// The pass label extended with its first color target's size, so passes on
-/// the full-screen target rank apart from the same pass on a small layer.
-pub(crate) fn bucket_label(descriptor: &wgpu::RenderPassDescriptor<'_>) -> String {
-    let label = descriptor.label.unwrap_or("<unlabeled>");
-    match descriptor
-        .color_attachments
-        .first()
-        .and_then(|attachment| attachment.as_ref())
-    {
-        Some(attachment) => {
-            let texture = attachment.view.texture();
-            let load = match attachment.ops.load {
-                wgpu::LoadOp::Load => "load",
-                wgpu::LoadOp::Clear(_) => "clear",
-                wgpu::LoadOp::DontCare(_) => "dontcare",
-            };
-            format!("{label} {}x{} {load}", texture.width(), texture.height())
-        }
-        None => label.to_owned(),
-    }
-}
-
 pub(crate) fn split(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,

@@ -12,7 +12,7 @@ use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
     glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
-    index_range::{IndexRange, widen},
+    index_range::{IndexRange, narrow, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
@@ -34,17 +34,16 @@ use crate::{
 pub struct TextLayout {
     // The lines and glyphs, shared by the copies aligned at other widths
     // while their lines keep their places.
-    body: Arc<LayoutBody>,
-    width: f32,
+    pub(crate) body: Arc<LayoutBody>,
+    pub(crate) width: f32,
     // The width the lines wrap at.
-    wrap: f32,
-    did_overflow_width: bool,
+    pub(crate) wrap: f32,
+    pub(crate) did_overflow_width: bool,
     // Whether a glyph asks a bold or an italic of a face that lacks it.
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
-    synthesizes: bool,
-    has_glyphs: bool,
-    id: u32,
+    pub(crate) synthesizes: bool,
+    pub(crate) has_glyphs: bool,
 }
 
 const _: () = assert!(
@@ -67,15 +66,12 @@ impl PartialEq for TextLayout {
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 // A new id for a layout whose glyphs or positions changed.
-fn next_id() -> u32 {
+pub(crate) fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-// How far the glyphs of `body`, in the places its lines now take, reach, as
-// `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines.
-#[inline]
-fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+// Updates `body.glyph_reach` in place from its lines and any ink past them.
+pub(crate) fn update_glyph_reach(body: &mut LayoutBody, reach: InkReach) {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -83,10 +79,22 @@ fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
         width: right - left,
         height: 0.0,
     };
-    if !may_ink_past_lines(body, reach) {
-        return lines;
+    body.glyph_reach = if may_ink_past_lines(body, reach) {
+        find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
+    } else {
+        lines
+    };
+}
+
+// Aligns `body`'s lines for `width` and `align`, refreshing its glyph reach
+// and id when any line actually moved.
+#[inline(never)]
+pub(crate) fn align_body_in_place(body: &mut LayoutBody, width: f32, align: TextAlign) {
+    if body.align_lines(width, align) {
+        let ink_reach = body.ink_reach();
+        update_glyph_reach(body, ink_reach);
+        body.set_id(next_id());
     }
-    find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
 }
 
 // Widths from `min` up to but not including `max`.
@@ -155,7 +163,7 @@ impl LineRun {
     }
 
     // The right edge from the line's left edge.
-    fn right(&self) -> f32 {
+    pub(crate) fn right(&self) -> f32 {
         self.left() + self.width + self.word_spacing * f32::from(self.spaces)
     }
 
@@ -274,6 +282,19 @@ pub struct GlyphRun<'a> {
     pub(crate) baseline: f32,
 }
 
+/// A plain horizontal glyph run (no per-glyph positioning offsets or extra
+/// spacing), ready to place along one baseline.
+pub struct PlainGlyphRun<'a> {
+    /// The typeface the glyphs come from.
+    pub typeface: &'a Typeface,
+    /// The font size in pixels.
+    pub size: f32,
+    /// Where the run's baseline sits, from the layout's top edge.
+    pub baseline: f32,
+    /// Pull iterator of `(GlyphId, x)` pairs left to right.
+    pub glyphs: crate::PlainRunGlyphs<'a>,
+}
+
 /// A glyph placed in a layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
@@ -288,46 +309,7 @@ pub struct PositionedGlyph {
     pub offset: usize,
 }
 
-// The pen along a run without offsets or spacing.
-struct PlainPen {
-    // Where the cluster starts whose glyphs the pen places.
-    x: f32,
-    y: f32,
-    // Pixels a design unit.
-    scale: f32,
-    // That cluster, where its next glyph goes and its width so far.
-    cluster: Option<(u32, f32, f32)>,
-}
-
-impl PlainPen {
-    #[inline]
-    fn place(&mut self, id: GlyphId, advance_units: i32, cluster: u32) -> PositionedGlyph {
-        let step = font_units(advance_units) * self.scale;
-        let x = match &mut self.cluster {
-            Some((placed, next, width)) if *placed == cluster => {
-                let at = *next;
-                *next = at + step;
-                *width += step;
-                at
-            }
-            slot => {
-                if let Some((_, _, width)) = *slot {
-                    self.x += width;
-                }
-                *slot = Some((cluster, self.x + step, step));
-                self.x
-            }
-        };
-        PositionedGlyph {
-            id,
-            x,
-            y: self.y,
-            offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-        }
-    }
-}
-
-impl GlyphRun<'_> {
+impl<'a> GlyphRun<'a> {
     /// Each glyph with the position of its origin in the layout, left to
     /// right.
     pub fn positions(&self) -> impl Iterator<Item = PositionedGlyph> + '_ {
@@ -362,31 +344,31 @@ impl GlyphRun<'_> {
     /// right.
     #[inline]
     pub fn for_each_position(&self, mut visit: impl FnMut(PositionedGlyph)) {
-        let run = &self.run;
-        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+        let Some(mut plain) = self.plain_glyphs() else {
             self.for_each_positioned_slow(&mut visit);
             return;
-        }
-        let mut pen = PlainPen {
-            x: self.pen,
-            y: self.baseline - run.baseline_shift,
-            scale: run.scale(self.typeface),
-            cluster: None,
         };
-        match self.glyphs {
-            RunGlyphs::Inline { glyphs, clusters } => {
-                for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
-                    let cluster = u32::from(cluster);
-                    visit(pen.place(glyph.id(), glyph.advance_units(), cluster));
-                }
-            }
-            RunGlyphs::Packed(glyphs) => {
-                for glyph in glyphs {
-                    visit(pen.place(glyph.id(), glyph.advance_units(), glyph.cluster()));
-                }
-            }
-            RunGlyphs::Full(_) => self.for_each_positioned_slow(&mut visit),
+        let y = self.baseline - self.run.baseline_shift;
+        while let Some((id, x, cluster)) = plain.next_with_cluster() {
+            visit(PositionedGlyph {
+                id,
+                x,
+                y,
+                offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+            });
         }
+    }
+
+    /// Pull iterator of `(GlyphId, x)` pairs left to right when the run carries
+    /// no per-glyph offsets or extra spacing, or `None` when callers must fall
+    /// back to [`Self::for_each_position`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn plain_glyphs(&self) -> Option<crate::PlainRunGlyphs<'a>> {
+        let run = &self.run;
+        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+            return None;
+        }
+        self.glyphs.plain_glyphs(self.pen, run.scale(self.typeface))
     }
 
     // One copy for all callers: runs with offsets or spacing are rare.
@@ -439,10 +421,11 @@ impl TextLayout {
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
         self.has_glyphs = body.glyphs.len() > 0;
+        body.set_draw_flags((self.synthesizes, self.has_glyphs));
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, ink_reach);
-        self.id = next_id();
+        update_glyph_reach(body, ink_reach);
+        body.set_id(next_id());
     }
 
     /// Whether another layout, a copy or one aligned at other widths, holds
@@ -461,7 +444,7 @@ impl TextLayout {
     /// or aligned again takes a new one, so a renderer keys what it drew of
     /// a layout by it; a clone keeps it.
     pub fn id(&self) -> u32 {
-        self.id
+        self.body.id()
     }
 
     /// Whether the text laid out again between `min_width` and `max_width`,
@@ -476,10 +459,7 @@ impl TextLayout {
     // the comparisons of a fresh layout change, and a layout without one
     // stands only for the width it wraps at.
     fn holds_wrap(&self, wrap: f32) -> bool {
-        match self.body.hold() {
-            Some(hold) => hold.min <= wrap && wrap < hold.max,
-            None => wrap.to_bits() == self.wrap.to_bits(),
-        }
+        self.body.holds_wrap(self.wrap, wrap)
     }
 
     /// The width the paragraph takes laid out between `min_width` and
@@ -498,25 +478,8 @@ impl TextLayout {
     /// widest line is wider than that one: its width is then the one it
     /// wraps at, and moves with it.
     pub fn max_widths_kept(&self, min_width: f32) -> (f32, f32) {
-        let body = &self.body;
-        if !body.follows_max() {
-            (f32::NEG_INFINITY, f32::INFINITY)
-        } else if self.width >= body.content_width.max(min_width) {
-            (self.width, f32::INFINITY)
-        } else if let Some(hold) = body
-            .hold()
-            .filter(|_| body.line_width().max(min_width) <= self.wrap)
-        {
-            let low = hold.min.max(self.width);
-            let high = hold.max.min(body.content_width).next_down();
-            if low <= high {
-                (low, high)
-            } else {
-                (self.wrap, self.wrap)
-            }
-        } else {
-            (self.wrap, self.wrap)
-        }
+        self.body
+            .max_widths_kept_at(min_width, self.wrap, self.width)
     }
 
     /// Places the lines across the width the paragraph takes between
@@ -560,12 +523,7 @@ impl TextLayout {
     // that moves none then saves no registers.
     #[inline(never)]
     fn move_lines(&mut self, align: TextAlign) {
-        let body = Arc::make_mut(&mut self.body);
-        if body.align_lines(self.width, align) {
-            // Moved across, the glyphs and the lines' heights stay.
-            body.glyph_reach = glyph_reach(body, body.ink_reach());
-            self.id = next_id();
-        }
+        align_body_in_place(Arc::make_mut(&mut self.body), self.width, align);
     }
 
     /// The paragraph's width: its max intrinsic width rounded up to whole
@@ -635,7 +593,7 @@ impl TextLayout {
     /// the font of one gives no box for it. Found at the first call and
     /// kept with the lines, which copies of the layout share.
     pub fn outline_box(&self) -> Option<Rect> {
-        outline_box_cached(self.id, &self.body)
+        outline_box_cached(self.body.id(), &self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's
@@ -738,6 +696,21 @@ impl TextLayout {
 
     fn position_on_line(&self, line_index: usize, offset: usize, direction: CaretDirection) -> f32 {
         let line = self.body.line(line_index);
+        match self.run_at_caret(line_index, offset, direction) {
+            Some(run) => line.left + self.caret_in_run(&run, offset),
+            None if line.level.is_rtl() => line.right(),
+            None => line.left,
+        }
+    }
+
+    // The run that a caret at `offset` stands in or beside; `None` on a line
+    // with no run there.
+    pub(crate) fn run_at_caret(
+        &self,
+        line_index: usize,
+        offset: usize,
+        direction: CaretDirection,
+    ) -> Option<LineRun> {
         let runs = self.body.line_runs(line_index);
         let after = runs
             .iter()
@@ -745,24 +718,29 @@ impl TextLayout {
         let before = runs
             .iter()
             .find(|run| run.text.start() < offset && offset <= run.text.end());
-        let run = match (before, after) {
+        match (before, after) {
             (Some(before), Some(after)) if before.level != after.level => {
-                if (before.level == line.level) == (direction == CaretDirection::Primary) {
-                    before
+                let level = self.body.line(line_index).level;
+                if (before.level == level) == (direction == CaretDirection::Primary) {
+                    Some(*before)
                 } else {
-                    after
+                    Some(*after)
                 }
             }
-            (_, Some(run)) | (Some(run), None) => run,
-            (None, None) => {
-                return if line.level.is_rtl() {
-                    line.right()
-                } else {
-                    line.left
-                };
-            }
-        };
-        line.left + self.caret_in_run(run, offset)
+            (_, Some(run)) | (Some(run), None) => Some(*run),
+            (None, None) => None,
+        }
+    }
+
+    // Where the text of each cluster of `run` starts and its width, left to
+    // right.
+    pub(crate) fn cluster_widths<'a>(
+        &'a self,
+        run: &'a LineRun,
+    ) -> impl Iterator<Item = (u32, f32)> + 'a {
+        let (glyphs, face) = self.body.run_glyphs(run);
+        run.clusters(glyphs, face)
+            .map(|cluster| (narrow(cluster.offset), cluster.width))
     }
 
     /// The offset of the caret nearest to the point `x`, `y`.
@@ -789,6 +767,35 @@ impl TextLayout {
     /// The glyph runs of `line`, left to right.
     pub fn glyph_runs(&self, line: usize) -> impl Iterator<Item = GlyphRun<'_>> + '_ {
         self.body.glyph_runs(line)
+    }
+
+    /// The sole plain horizontal run when the layout is a compact single-line,
+    /// single-face paragraph without per-glyph offsets.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn single_plain_run(&self) -> Option<PlainGlyphRun<'_>> {
+        self.body.single_plain_run()
+    }
+
+    /// Compact visual fingerprint of `line` (horizontal placement, width,
+    /// stretch, and text length), independent of vertical baseline.
+    #[inline]
+    pub fn line_fingerprint(&self, line: usize) -> u64 {
+        self.body.line_fingerprint(line)
+    }
+
+    /// Whether `line` in this layout places the exact same glyphs, advances,
+    /// offsets, typefaces, sizes, horizontal coordinates, and spacing as
+    /// `other_line` in `other`, apart from vertical baseline position.
+    #[inline]
+    pub fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        self.body.line_matches_glyphs(line, &other.body, other_line)
+    }
+
+    /// Whether every glyph's ink stays within its line's vertical band and
+    /// carries no per-glyph positioning offsets.
+    #[inline]
+    pub fn glyphs_stay_within_lines(&self) -> bool {
+        !may_ink_past_lines(&self.body, self.body.ink_reach())
     }
 
     /// The box of the character at `offset`, across its line: Compose's

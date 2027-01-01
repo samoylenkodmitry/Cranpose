@@ -1,9 +1,7 @@
 // The diagnostic draw passes a frame adds when asked, each a blank texel
 // blitted over the page.
 
-use super::{
-    DeviceRect, FrameExecutor, Page, PassSegment, SegmentLayout, SegmentTransform, page_blit,
-};
+use super::{DeviceRect, FrameExecutor, Page, PassSegment, SegmentLayout, page_blit};
 use crate::{frame_graph::FrameCommandRecorder, scenes::SceneView};
 
 #[expect(clippy::multiple_inherent_impl, reason = "probe passes in their file")]
@@ -30,14 +28,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let texel = DeviceRect::from_tuple((0.0, 0.0, 1.0, 1.0));
         let blit = page_blit(&blank, [0.0, 0.0], texel, page.rect());
         let segment = PassSegment {
-            scene: empty,
             ops: &[],
             composites: std::slice::from_ref(&blit),
-            offset: page.offset,
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale: root_scale,
+            ..PassSegment::plain(empty, page.offset, root_scale)
         };
         for _ in 0..count {
             self.renderer.encode_pass(

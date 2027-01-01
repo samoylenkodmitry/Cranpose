@@ -9,7 +9,7 @@ use cranpose_ui_graphics::{
     primitive_coverage_rect,
 };
 
-use super::{AFFINE_TOLERANCE, RasterScale, direct_translation};
+use super::{AFFINE_TOLERANCE, RasterScale, placed_translation};
 use crate::{pipeline::layer_casts_shadow, scene::LayerRoundedClip};
 
 #[inline]
@@ -48,15 +48,29 @@ fn rounded_clip_of(layer: LayerRef<'_>, shape: &RoundedCornerShape) -> Option<La
 pub(super) struct RoundedClipCorners {
     rect: Rect,
     radii: [f32; 4],
+    // The columns and the rows that no corner square touches: the first and the
+    // last coordinate of each.
+    clear_columns: [f32; 2],
+    clear_rows: [f32; 2],
     raster_scale: RasterScale,
     aa_margin: f32,
 }
 
 impl RoundedClipCorners {
     pub(super) fn of(clip: LayerRoundedClip, raster_scale: RasterScale) -> Self {
+        let rect = clip.rect;
+        let [top_left, top_right, bottom_left, bottom_right] = clip.radii;
         Self {
-            rect: clip.rect,
+            rect,
             radii: clip.radii,
+            clear_columns: [
+                rect.x + top_left.max(bottom_left),
+                rect.x + rect.width - top_right.max(bottom_right),
+            ],
+            clear_rows: [
+                rect.y + top_left.max(top_right),
+                rect.y + rect.height - bottom_left.max(bottom_right),
+            ],
             raster_scale,
             aa_margin: raster_scale.aa_margin(),
         }
@@ -66,6 +80,30 @@ impl RoundedClipCorners {
     /// it enters, its point farthest from that corner's circle centre is still
     /// within the circle.
     pub(super) fn admits(&self, region: Rect) -> bool {
+        // A background fills its layer: the first corner turns it away.
+        if self.radii[0] > 0.0
+            && region.x <= self.rect.x
+            && region.y <= self.rect.y
+            && region.x + region.width > self.rect.x
+            && region.y + region.height > self.rect.y
+        {
+            return false;
+        }
+        let clears = |low: f32, size: f32, [first, last]: [f32; 2]| {
+            size.is_finite() && low >= first && low + size <= last
+        };
+        // Most content sits between the corners of one side or the other.
+        (clears(region.x, region.width, self.clear_columns)
+            && region.y.is_finite()
+            && region.height.is_finite())
+            || (clears(region.y, region.height, self.clear_rows)
+                && region.x.is_finite()
+                && region.width.is_finite())
+            || self.admits_near_corners(region)
+    }
+
+    #[inline(never)]
+    fn admits_near_corners(&self, region: Rect) -> bool {
         if ![region.x, region.y, region.width, region.height]
             .into_iter()
             .all(f32::is_finite)
@@ -140,19 +178,11 @@ pub(super) fn corner_cut(
     clip: LayerRoundedClip,
     raster_scale: RasterScale,
 ) -> CornerCut {
-    if content_admits_rounded_clip(layer, clip, raster_scale) {
+    let corners = RoundedClipCorners::of(clip, raster_scale);
+    if layer_admits_corners(layer, Point::default(), None, &corners) {
         return CornerCut::Nothing;
     }
-    content_takes_rounded_clip(layer, clip, raster_scale).map_or(CornerCut::Mask, CornerCut::Shapes)
-}
-
-fn content_admits_rounded_clip(
-    layer: LayerRef<'_>,
-    clip: LayerRoundedClip,
-    raster_scale: RasterScale,
-) -> bool {
-    let corners = RoundedClipCorners::of(clip, raster_scale);
-    layer_admits_corners(layer, Point::default(), None, &corners)
+    content_takes_rounded_clip(layer, &corners).map_or(CornerCut::Mask, CornerCut::Shapes)
 }
 
 fn layer_admits_corners(
@@ -243,7 +273,7 @@ fn node_admits_corners(
             if child.graphics_layer().shadow_elevation > 0.0 {
                 return false;
             }
-            let Some(translation) = direct_translation(child.transform_to_parent()) else {
+            let Some(translation) = placed_translation(child.placement()) else {
                 return child_stays_clear(child, offset, corners);
             };
             // A child whose bounds stay clear holds content that stays clear.
@@ -273,23 +303,15 @@ fn node_admits_corners(
 /// and images drawn straight under that clip. Text, shadows, layers that
 /// composite and anything under a clip of its own stay out of the corners,
 /// which the rect clip alone then leaves whole.
-fn content_takes_rounded_clip(
-    layer: LayerRef<'_>,
-    clip: LayerRoundedClip,
-    raster_scale: RasterScale,
-) -> Option<f32> {
-    let radius = clip.radii[0];
-    let uniform = clip
+fn content_takes_rounded_clip(layer: LayerRef<'_>, corners: &RoundedClipCorners) -> Option<f32> {
+    let radius = corners.radii[0];
+    let uniform = corners
         .radii
         .iter()
         .all(|corner| (corner - radius).abs() <= AFFINE_TOLERANCE);
     (uniform
-        && layer.visual_clip_rect() == Some(clip.rect)
-        && nodes_take_corners(
-            layer,
-            Point::default(),
-            &RoundedClipCorners::of(clip, raster_scale),
-        ))
+        && layer.visual_clip_rect() == Some(corners.rect)
+        && nodes_take_corners(layer, Point::default(), corners))
     .then_some(radius)
 }
 
@@ -360,11 +382,12 @@ fn child_takes_corners(child: LayerRef<'_>, offset: Point, corners: &RoundedClip
     if child_stays_clear(child, offset, corners) {
         return true;
     }
+    let graphics = child.graphics_layer();
     let plain = child.visual_clip_rect().is_none()
-        && rounded_clip_for_layer(child, child.graphics_layer()).is_none()
-        && child.graphics_layer().shadow_elevation <= 0.0
+        && rounded_clip_for_layer(child, graphics).is_none()
+        && graphics.shadow_elevation <= 0.0
         && !child.needs_surface();
-    match direct_translation(child.transform_to_parent()) {
+    match placed_translation(child.placement()) {
         Some(translation) if plain => nodes_take_corners(
             child,
             Point::new(offset.x + translation.x, offset.y + translation.y),
@@ -389,11 +412,10 @@ fn inline_stays_clear(inline: LayerRef<'_>, offset: Point, corners: &RoundedClip
     ) && inline.draws_within_bounds()
 }
 
-fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
-    if child.items().next().is_some() || layer_casts_shadow(child.graphics_layer()) {
+fn empty_child_support(child: LayerRef<'_>, graphics: &GraphicsLayer) -> Option<Option<Rect>> {
+    if child.items().next().is_some() || layer_casts_shadow(graphics) {
         return None;
     }
-    let graphics = child.graphics_layer();
     let effect = graphics.render_effect.as_ref().filter(|effect| {
         !matches!(effect, RenderEffect::Shader { shader } if is_liquid_glass_content_mask(shader))
     });
@@ -406,29 +428,32 @@ fn empty_child_support(child: LayerRef<'_>) -> Option<Option<Rect>> {
 }
 
 fn child_stays_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
-    child.graphics_layer().shadow_elevation <= 0.0 && bounds_stay_clear(child, offset, corners)
+    let graphics = child.graphics_layer();
+    graphics.shadow_elevation <= 0.0 && bounds_stay_clear((child, graphics), offset, corners)
 }
 
 // Whether the bounds of `child`, grown by what it may draw past them, stay
 // clear of the corners.
-fn bounds_stay_clear(child: LayerRef<'_>, offset: Point, corners: &RoundedClipCorners) -> bool {
+fn bounds_stay_clear(
+    (child, graphics): (LayerRef<'_>, &GraphicsLayer),
+    offset: Point,
+    corners: &RoundedClipCorners,
+) -> bool {
     let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
-    if let Some(support) = empty_child_support(child) {
+    let placement = child.placement();
+    if let Some(support) = empty_child_support(child, graphics) {
         return support.is_none_or(|rect| {
             stays_clear(
-                child
-                    .transform_to_parent()
-                    .bounds_for_rect(expand_rect(rect, slack)),
+                placement.bounds_for_rect(expand_rect(rect, slack)),
                 offset,
                 corners,
             )
         });
     }
-    let padding = slack + child.effect().map_or(0.0, RenderEffect::output_padding);
+    let effect = graphics.render_effect.as_ref();
+    let padding = slack + effect.map_or(0.0, RenderEffect::output_padding);
     stays_clear(
-        child
-            .transform_to_parent()
-            .bounds_for_rect(expand_rect(child.local_bounds(), padding)),
+        placement.bounds_for_rect(expand_rect(child.local_bounds(), padding)),
         offset,
         corners,
     ) && child.draws_within_bounds()

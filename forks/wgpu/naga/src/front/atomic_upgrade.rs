@@ -36,7 +36,8 @@ use core::sync::atomic::AtomicUsize;
 
 use crate::{GlobalVariable, Handle, Module, Type, TypeInner};
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 pub enum Error {
     #[error("encountered an unsupported expression")]
     Unsupported,

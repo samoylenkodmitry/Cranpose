@@ -2135,3 +2135,188 @@ fn scroll_content_keeps_the_incoming_minimum_along_the_scroll() {
          centered child sits in the viewport's middle"
     );
 }
+
+fn find_box_rect(layout_box: &crate::LayoutBox, target: NodeId) -> Option<crate::Rect> {
+    if layout_box.node_id == target {
+        return Some(layout_box.rect);
+    }
+    layout_box
+        .children
+        .iter()
+        .find_map(|child| find_box_rect(child, target))
+}
+
+#[test]
+fn reverse_layout_lazy_column_overscroll_follows_scroll_direction() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    with_test_runtime(|| {
+        let list_state = Rc::new(Cell::new(None));
+        let first_item = Rc::new(Cell::new(None));
+        let composition = crate::run_test_composition({
+            let list_state = Rc::clone(&list_state);
+            let first_item = Rc::clone(&first_item);
+            move || {
+                let state = rememberLazyListState();
+                list_state.set(Some(state));
+                let first_item = Rc::clone(&first_item);
+                LazyColumn(
+                    Modifier::empty().width(320.0).height(240.0),
+                    state,
+                    LazyColumnSpec::default().reverse_layout(true),
+                    move |scope| {
+                        let first_item = Rc::clone(&first_item);
+                        scope.items(20, move |index| {
+                            let id = Spacer(Modifier::empty().size_points(320.0, 48.0));
+                            if index == 0 {
+                                first_item.set(Some(id));
+                            }
+                        });
+                    },
+                );
+            }
+        });
+        let state = list_state.take().expect("lazy list state");
+        let root = composition.root().expect("lazy list root");
+        let handle = composition.runtime_handle();
+        let viewport = Size {
+            width: 320.0,
+            height: 240.0,
+        };
+        let layout_tree = {
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle.clone());
+            let tree = applier.compute_layout(root, viewport).expect("layout");
+            applier.borrow().clear_runtime_handle();
+            tree
+        };
+        let item0 = first_item.get().expect("first item node");
+        let rest_y = find_box_rect(layout_tree.root(), item0)
+            .expect("item 0 placed at rest")
+            .y;
+        assert!(
+            (rest_y - 192.0).abs() < 0.01,
+            "item 0 in a reverse_layout LazyColumn should rest at bottom (192), got {rest_y}"
+        );
+
+        let modifier = Modifier::empty().lazy_vertical_scroll(state, true);
+        let (handler, chain) = pointer_handler_for(modifier);
+        let slices = collect_modifier_slices(&chain);
+        let translated_rest_y = slices
+            .translated_content_offset()
+            .expect("lazy list translated content offset")
+            .y;
+
+        // Scroll downward past the bottom edge (negative wheel delta pulls content up).
+        let wheel_down = scroll_wheel_event(0.0, -80.0);
+        handler(wheel_down.clone());
+        wheel_down.finish_post_dispatch();
+
+        let overscrolled_tree = {
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
+            let tree = applier.compute_layout(root, viewport).expect("layout");
+            applier.borrow().clear_runtime_handle();
+            tree
+        };
+        let overscrolled_y = find_box_rect(overscrolled_tree.root(), item0)
+            .expect("item 0 placed during overscroll")
+            .y;
+        assert!(
+            overscrolled_y < rest_y - 1.0,
+            "scrolling down past the bottom of a reverse_layout LazyColumn must pull content up \
+             (y < {rest_y}), got {overscrolled_y}"
+        );
+
+        let translated_overscrolled_y = slices
+            .translated_content_offset()
+            .expect("lazy list translated content offset")
+            .y;
+        assert!(
+            translated_overscrolled_y < translated_rest_y - 1.0,
+            "translated content offset must move in the same negative direction as placement \
+             (y < {translated_rest_y}), got {translated_overscrolled_y}"
+        );
+    });
+}
+
+#[test]
+fn reverse_layout_lazy_row_overscroll_follows_scroll_direction() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    with_test_runtime(|| {
+        let list_state = Rc::new(Cell::new(None));
+        let first_item = Rc::new(Cell::new(None));
+        let composition = crate::run_test_composition({
+            let list_state = Rc::clone(&list_state);
+            let first_item = Rc::clone(&first_item);
+            move || {
+                let state = rememberLazyListState();
+                list_state.set(Some(state));
+                let first_item = Rc::clone(&first_item);
+                crate::LazyRow(
+                    Modifier::empty().width(240.0).height(80.0),
+                    state,
+                    crate::LazyRowSpec::default().reverse_layout(true),
+                    move |scope| {
+                        let first_item = Rc::clone(&first_item);
+                        scope.items(20, move |index| {
+                            let id = Spacer(Modifier::empty().size_points(48.0, 80.0));
+                            if index == 0 {
+                                first_item.set(Some(id));
+                            }
+                        });
+                    },
+                );
+            }
+        });
+        let state = list_state.take().expect("lazy list state");
+        let root = composition.root().expect("lazy row root");
+        let handle = composition.runtime_handle();
+        let viewport = Size {
+            width: 240.0,
+            height: 80.0,
+        };
+        let layout_tree = {
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle.clone());
+            let tree = applier.compute_layout(root, viewport).expect("layout");
+            applier.borrow().clear_runtime_handle();
+            tree
+        };
+        let item0 = first_item.get().expect("first item node");
+        let rest_x = find_box_rect(layout_tree.root(), item0)
+            .expect("item 0 placed at rest")
+            .x;
+        assert!(
+            (rest_x - 192.0).abs() < 0.01,
+            "item 0 in a reverse_layout LazyRow should rest at right edge (192), got {rest_x}"
+        );
+
+        let context = scroll_motion_context_for_key(ScrollMotionContextKey::LazyList {
+            state_identity: state.inner_ptr() as usize,
+            axis: Axis::Horizontal,
+            reverse_scrolling: true,
+        });
+        let (handler, _chain) = pointer_handler_for(
+            Modifier::empty().lazy_horizontal_scroll_with_context(state, true, (0.0, 0.0), context),
+        );
+        let wheel_left = scroll_wheel_event(-80.0, 0.0);
+        handler(wheel_left.clone());
+        wheel_left.finish_post_dispatch();
+
+        let overscrolled_tree = {
+            let applier = composition.applier_handle();
+            applier.borrow().set_runtime_handle(handle);
+            let tree = applier.compute_layout(root, viewport).expect("layout");
+            applier.borrow().clear_runtime_handle();
+            tree
+        };
+        let overscrolled_x = find_box_rect(overscrolled_tree.root(), item0)
+            .expect("item 0 placed during overscroll")
+            .x;
+        assert!(
+            overscrolled_x < rest_x - 1.0,
+            "scrolling left past the right edge of a reverse_layout LazyRow must pull content left \
+             (x < {rest_x}), got {overscrolled_x}"
+        );
+    });
+}

@@ -1,4 +1,6 @@
 use cranpose_core::{Composition, MemoryApplier, location_key};
+use cranpose_foundation::lazy::LazyItemRoots;
+use smallvec::SmallVec;
 
 use super::*;
 

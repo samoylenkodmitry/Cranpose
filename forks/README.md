@@ -36,18 +36,36 @@ to justify the fork; each one is offered upstream.
 
 ## wgpu 31.0.1
 
+The staging belt in `cranpose-wgpu` collects mapped chunks in a reusable
+vector. The old queue allocated a block every 31 returns even when each
+frame needed a single chunk. The callbacks hold the lock only for a push.
+The belt takes the batch before it calls the device.
+
+Core buffers put the mapping callback and its status conversion in one
+box. WebGPU and custom backends use their own callback interfaces.
+
+The queue in `cranpose-wgpu-core` lends its empty list of ready buffers
+to a pending submission. The completed submission returns that list.
+An earlier read keeps its place when the ready list has entries.
+
+The encoder retains one reference for consecutive bindings of the same
+group. Each binding still validates its dynamic offsets. Submission checks
+every distinct group, including a group that a later binding replaced.
+
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
 crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,
-the dedicated Vulkan allocations, the GL point size, the GL state tracker,
+the Vulkan memory allocator, the GL point size, the GL state tracker,
 the web surface usages, the boxed GL copy commands, the Vulkan command pools
 that give a burst's memory back, the GL shaders without the branches their
 constants decide, the GL program status read only on failure, the GLSL
-templates, the GL link reads, the WebGL extensions, the GL varying minimum,
+templates, the GL programs of an app's own shaders told to a recording run, the
+GL link reads, the WebGL extensions, the GL varying minimum,
 the presentable image identities (with weak-referenced non-volatile Metal
 drawable tracking), the Metal multi-draws without indirect command buffers,
 the WebGL frames drawn into the canvas, the GL bindings a
-link already sets, the NUL after each GL debug string, the GL viewport limit,
+link already sets, the NUL after each GL debug string, the GL device
+names compared without Unicode's case tables, the GL viewport limit,
 non-blocking parallel GL link polling (with single-atomic `unreported_links`
 early exit) and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with
 archive-backed shader label filtering so non-archived `.metallib` modules
@@ -56,28 +74,43 @@ file-descriptor-backed temp archive reads and recovery without an in-RAM
 copy, and none on a device that names no GPU architecture: the iOS
 simulator's and a macOS virtual machine's paravirtual GPU), whether a
 pipeline cache holds pipelines not yet read out (Metal's archive adds, Vulkan's
-data size), one Vulkan memory allocator, naga IR shared through `Arc` and,
+data size), naga IR shared through `Arc` and,
 on Linux, the hardware Vulkan drivers loaded directly beside a software
-driver below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
+driver (skipping known PCI vendor libraries absent from
+`/sys/bus/pci/devices`) below. `wgpu_hal::vulkan::Device::has_anv_fast_clear_bug`,
 `arm_anv_pass_clear_rects`, and `clear_anv_pass_clear_rects` identify
 Intel Mesa ANV through 26.3.x and issue scissored `vkCmdClearAttachments`
 on un-occluded blended regions over fast clears while keeping `CCS_E`
 compression.
+`wgpu_hal::vulkan::Device::naga_options` gives the options with which the
+device writes the SPIR-V of its own modules, so the stages that Cranpose
+writes and keeps in a file are the ones that the device would write.
 `cranpose-wgpu-core` requires those, forwards ANV scissored color-clear
 tickets across deferred render passes, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
 transit encoders on `Metal` and `Noop`, reuses one open `Metal` / `Noop`
 command buffer across adjacent passes when no pre-pass clear or query work is
-due (and opens queue submit `Transit` buffers lazily only for zero-fills), uses
+due (and opens queue submit `Transit` buffers lazily only for zero-fills, none
+for the present state of a window's texture), uses
 unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
-forgets them on occlusion or request), encodes a buffer copy without a heap
-list, validates each submitted command buffer where it lies, exposes the GL
+forgets them on occlusion or request), sorts the entries of a bind group and
+other short lists with one small sort, encodes a buffer copy without a heap
+list, records each render pass into the emptied command list of an earlier one,
+validates each submitted command buffer where it lies, presents a frame of
+several command buffers without a second submission, sizes an encoder's
+buffer or texture tracker to the device's high-water index on its first transfer
+or buffer clear, keeps a recycling `TrackerIndexAllocator` free list sized to
+its high-water index (minimum 64 once a resource type recycles), reserves a
+16-entry floor on `CommandAllocator::free_encoders` and
+`LifetimeTracker::ready_to_map` on first use, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
-the shader module's IR without a copy and keeps ray tracing behind the
-`ray-tracing` feature.
+the shader module's IR without a copy, keeps ray tracing behind the
+`ray-tracing` feature and writes its log of API calls and resources in builds
+with debug assertions alone. In a release build the features `api_log_info` and
+`resource_log_info` bring those lines back, at the level Info.
 `cranpose-wgpu` carries the background compiles, the pipeline readiness, the
 kept swapchain images (`keep_presented_images` and
 `forget_presented_images`), the GL viewport limit, WebKit
@@ -149,27 +182,33 @@ views. These implementations omit the Vulkan create-info and raw format fields.
 The smaller output lets the linker remove ash's large enum-name formatters.
 Commit `aea67c5d8` records an ARM64 benchmark-library reduction of 85,872 bytes.
 
-### Large Vulkan resources take dedicated allocations
+### Vulkan memory comes from an allocator of the fork's own
 
-`gpu-allocator` gives a resource memory of its own only when the resource
-is larger than a memory block; a smaller one takes a range of a shared
-block. With Cranpose's mobile memory hints a block of host-visible memory
-is 4 MiB, and every memory type of a Mali GPU is host-visible. Small
-textures and tables of other lifetimes stay scattered through every
-shared block, so its free space splits into small ranges. On a Huawei
-Mate 20 X (Mali-G76) at gauntlet tier 12, a block with 2.9 MiB free held no
-free 512 KiB range, and each frame ring buffer of 0.8 to 1.4 MiB and each
-512 KiB glyph chunk the renderer opened after the first frames took a new
-4 MiB block. The GL memory Android reports for the process stays at the
-allocator's peak.
+Upstream's Vulkan device takes its memory from `gpu-allocator`, whose blocks
+hold 4 MiB or more, and gives a resource memory of its own only when the
+resource is larger than a block. Every memory type of a Mali GPU is visible to
+the CPU, and a frame there holds resources of many lifetimes: their free space
+splits into small ranges, so a block with 2.9 MiB free held no free 512 KiB
+range, and the GL memory Android reports for the process stays at the
+allocator's peak. wgpu 31 also gives resources flagged
+`MemoryFlags::TRANSIENT` a second allocator with blocks of its own.
 
-The fork's Vulkan device gives a buffer or texture whose memory takes at
-least an eighth of the smallest configured block a dedicated allocation
-(`VkMemoryDedicatedAllocateInfo`, core since Vulkan 1.1; a Vulkan 1.0
-device keeps upstream's behaviour). With the mobile hints that is 512 KiB
-and up; with wgpu's default `Performance` hints it is 8 MiB and up. On the
-Mate the allocator's peak over three launches was 40.3 to 41.6 MiB, against
-42.4 to 46.4 MiB before.
+`vulkan/memory.rs` sends every resource to one allocator. Resources share blocks
+that start at the smallest configured size, 512 KiB at the least, in every
+memory type. The blocks grow to a sixteenth of what the memory type already
+holds, and never past an eighth of its heap. A resource from half of the first
+block on gets a dedicated allocation (`VkMemoryDedicatedAllocateInfo`, core
+since Vulkan 1.1; a Vulkan 1.0 device shares its blocks). One empty block of each type stays for buffers that come and
+go. An image in a shared block takes whole pages of `bufferImageGranularity`.
+
+A resource that finds no memory in one type tries each other type that fits it.
+A device allows a limited number of allocations, 4096 on most: an app that holds
+half of them shares the largest blocks for all that fits into one.
+
+On a Huawei Mate 20 X (Mali-G76) at gauntlet tier 12 the blocks hold 23.8 MB
+for 23.1 MB of resources, against 26.7 MB with blocks of 4 MiB, and the lowest
+of 72 readings of the GL memory is 30.7 MB against 33.6. The DirectX 12
+backend keeps `gpu-allocator`; Vulkan builds no longer hold the crate.
 
 ### GL programs write the point size only to draw points
 
@@ -271,22 +310,31 @@ or the GPU device reaches it (`gpu_context`, `RuntimeShader`, `Volume`,
 `Shaded`, `GuestView`). An app that takes `wgpu` without Cranpose calls it
 before its first WGSL module for WebGL.
 
+### A release build prints an error by its name and its text
+
+`Error` requires `Debug`, so the table of each boxed error kept the derived
+`Debug` of every type below it, down to the types of naga's IR. In a release
+build `{:?}` of an error prints the name of the variant, the text with its
+numbers and the same of the cause (`naga/src/error_debug.rs`, for naga and
+`wgpu-core`). A build with debug assertions derives `Debug` and prints each
+field.
+
 ### A WebGL build leaves out what WebGL lacks
 
 A page downloads all the code that its functions can reach. `wgpu-core`
-reached three parts that no WebGL page uses.
+reached two parts that no WebGL page uses.
 
-- `Error` requires `Debug`, so the table of each boxed error kept the
-  derived `Debug` of every type below it. With `webgl`, `{:?}` of an error
-  prints the name of the variant, the text with its numbers and the same of
-  the cause (`error_debug.rs`). Every other build derives `Debug`.
 - `Device::require_features` and `require_downlevel_flags` first ask a list
   of what no WebGL 2 device has (`device/webgl_lacks.rs`): compute shaders,
   indirect draws, timestamps, pipeline statistics, external textures and mesh
   shaders. The compiler decides these checks and drops the code behind them.
-- A command encoder encodes every kind of pass. The end of a compute pass now
-  hands its encoder over, so a page links it when it ends one. An empty
-  compute pass is still no error, and a compute pipeline still is one.
+- The command loop processes every kind of command. A WebGL page links
+  playback of a render bundle when it records one. The same rule covers
+  compute passes, buffer and texture clears, copies from buffers to textures,
+  explicit resource transitions and query results. Each recording entry
+  point supplies its encoder through a typed slot. Trace replay supplies
+  every encoder because it takes commands directly. An empty compute pass
+  remains valid. A compute pipeline still raises an error.
 
 ### GL programs read their shader status only when they fail to link
 
@@ -308,10 +356,10 @@ them, and asking for all took 16-24 ms of every start, before the page
 could build a program. After `wgpu_hal::gles::ask_only_for_used_extensions`,
 which Cranpose's web launcher calls, the device gives the context its own
 `getSupportedExtensions` and `getExtension` while `glow` wraps it. They
-answer only for the extensions `glow` uses or that name the adapter
-(`WEBGL_debug_renderer_info`, `WEBGL_lose_context`,
-`KHR_parallel_shader_compile`, `EXT_disjoint_timer_query_webgl2`), and the
-device deletes them after, so the prototype's methods answer again. Such an
+answer only for the extensions `glow` or the device uses or that name the
+adapter (`WEBGL_debug_renderer_info`, `WEBGL_lose_context`,
+`KHR_parallel_shader_compile`, `EXT_disjoint_timer_query_webgl2`,
+`WEBGL_provoking_vertex`), and the device deletes them after, so the prototype's methods answer again. Such an
 adapter reports capabilities for those extensions alone: float render
 targets, anisotropic filtering, per-target blending, sample shading,
 compressed and 16-bit normalized formats and multiview are off on WebGL,
@@ -319,6 +367,15 @@ and Cranpose's renderer uses none of them. Without the call an adapter asks
 for every extension, as upstream's does, so other users of the fork, such
 as a game engine making its own device, keep them all. On the Mate the
 page's extension asks went from 12-24 ms to under 2 ms.
+
+### WebGL takes flat values from the first vertex
+
+WebGPU gives a primitive the flat values of its first vertex and WebGL those
+of its last one. Metal and Direct3D 11 know the first one alone, so a browser
+on them writes the indices of each draw with flat values anew, or runs a
+geometry shader. The device sets the first vertex through
+`WEBGL_provoking_vertex` where the browser offers it. In Chrome on an M3 Pro
+the GPU process of the gauntlet took 0.159 cores in place of 0.168.
 
 ### WebGL takes programs the page linked ahead
 
@@ -330,7 +387,9 @@ after the other. The device takes a program with the same texts out of that
 map instead of compiling and linking its own, and reads its link and sets its
 bindings as it does for its own. `glow` names only the programs that its own
 `create_program` made, so the context's `createProgram` answers that one call
-with the page's program. Upstream has no such way in.
+with the page's program. `Device::programs_linked_ahead` tells how many of them
+no pipeline took yet: a pipeline of such a program starts no link, so a scene in
+motion builds it without a wait for a still frame. Upstream has no such way in.
 
 ### GL pipelines share a program by its GLSL
 
@@ -342,6 +401,18 @@ linked the same GLSL twice. The fork's device keeps a program by the GLSL of
 its stages and the slots of its bindings, which are the program's state. A
 texture that two shaders read through different samplers has the same GLSL in
 both and another slot, so each has its own program.
+
+### An encoder takes the commands of another
+
+A frame knows what its passes read, and so what it copies ahead of them, only
+once it recorded them. It then holds two encoders, the copies' and the passes'.
+Each finished encoder is a command buffer of the driver, with a pool, a begin,
+an end and a barrier buffer of its own at the submission. `wgpu-core` encodes
+an encoder's commands when it finishes, so
+`CommandEncoder::record_first` takes the commands of another encoder to run
+ahead of its own and the frame needs one command buffer. The two lists stay
+apart, so taking them moves no command. WebGPU in a browser cannot do
+this and gives the encoder back.
 
 ### GL programs are read when a submission first needs one
 
@@ -430,6 +501,36 @@ calls a frame where it made 6,475 (headless Chrome at the Mate's viewport),
 with byte-identical pictures. On the Mate in Chrome (8 visits each, one
 session) the median rAF callback went from 13.78 to 13.68 ms.
 
+### WebGL writes a buffer at once
+
+`Queue::write_buffer` puts the bytes into a staging buffer and records a copy,
+which runs before the commands of the next submit. The GL backend emulates the
+staging buffer of WebGL with a block of the page's memory. So each write
+allocated a block, zeroed it, filled it, handed it to `bufferSubData` at the
+submit and kept it until the GPU had passed that submit.
+
+GL takes the bytes with the call itself. The fork's GL queue writes them there
+and then (`Queue::write_buffer` in wgpu-hal), after the commands of all earlier
+submits and before those of the next. The browser gets the same calls with the
+same bytes in the same order. A buffer that was mapped at its creation is
+written so as well when it is unmapped, and its block is freed there. A copy to
+the buffer that waits for the next submit, one of `write_buffer_with`, has to
+land first: `write_buffer` submits what waits and writes then. The staging path
+of `write_buffer` is not part of a page. WebGL fills a new buffer with zeros
+itself, so the fork clears neither the padding of a vertex buffer nor what no
+write reached.
+
+The first writes of a WebGL context take turns between direct ones and copies. A
+Mali-G76 (driver r18p0, Chrome on a Mate 20 X) drew the first bytes that
+`bufferSubData` wrote in a context as the next `bufferSubData` left them, when one of
+the two frames was heavy. A title that was drawn once stayed away. Neither a fence nor
+a flush was a cure. A copy over those bytes did no harm. So each second batch of writes
+goes into a buffer of its own, from which `copyBufferSubData` takes it; a batch is what
+comes between two submits that draw. After eight batches all writes are direct, because
+the driver had the fault in no later frame. The queue counts them, so the new device of a
+restored context starts anew. The native GL backend copies from a mapped staging buffer
+wherever the driver has `GL_EXT_buffer_storage`, as both Malis here do.
+
 ### Web surfaces can be copied and sampled; the WebGL canvas has no depth
 
 Upstream reports only `RENDER_ATTACHMENT` for a WebGPU canvas, which takes
@@ -440,10 +541,11 @@ backdrop, sample it; otherwise it draws into a texture of the viewport's
 size and converts that into the image in one more full-screen pass. The
 fork reports the copies and sampling for both.
 
-A WebGL canvas took the default depth buffer (8.1 MiB at 1080 x 1975),
-which no draw used while the GL backend rendered into its surface texture.
-The frames now draw into the canvas (next section), and its depth and
-stencil buffers serve the passes that draw there.
+A WebGL canvas asks for no depth and no stencil. Chrome allocates both
+(8.1 MiB at 1080 x 1975), whether a pass uses them or not. A pass that draws
+into the canvas (next section) with a depth or stencil attachment panics.
+Cranpose draws a 3D scene in a texture with depth of its own and lays that
+over the page.
 
 ### WebGL frames draw into the canvas
 
@@ -451,16 +553,13 @@ A WebGL surface drew each frame into a texture of its own, and present
 blitted it to the canvas upside down: every frame read and wrote the whole
 canvas once more. In the fork a surface draws straight into its canvas's
 drawing buffer, and present does nothing. The buffer holds the frame upside
-down, as every GL target does, so the surface flips an
-`HtmlCanvasElement` with the CSS `scale` property, which the browser's
-compositor applies as it shows the canvas. The page that shows an
-`OffscreenCanvas` flips that canvas itself. Cranpose reads pointer
-positions from `clientX` and `clientY` against the canvas's rect, which the
-flip does not change. The canvas has depth and stencil, which a pass
-drawing into it uses in place of its own depth attachment (Cranpose's depth
-passes clear it at the start and drop it at the end). A pass into the
-canvas leaves `drawBuffers` alone, which WebGL refuses on the default
-framebuffer. The surface can be copied from and to within a frame
+down, as every GL target does, so the surface flips an `HtmlCanvasElement`
+with the CSS `scale` property, which the browser's compositor applies as it
+shows the canvas. The page that shows an `OffscreenCanvas` flips that
+canvas itself. Cranpose reads pointer positions from `clientX` and
+`clientY` against the canvas's rect, which the flip does not change. A pass
+into the canvas leaves `drawBuffers` alone, which WebGL refuses on the
+default framebuffer. The surface can be copied from and to within a frame
 (`copyTexSubImage2D` and `blitFramebuffer`), but not sampled, so a frame
 whose backdrop reads the page draws into a texture and converts it into the
 canvas, as it would without sampling. The browser hands the canvas back
@@ -469,6 +568,14 @@ Cranpose draws whole frames, as for a WebGPU canvas. The canvas's buffer
 holds `Rgba8Unorm`, the surface's one format: the sRGB formats, whose
 present converted the colors in one more pass, and `Rgba16Float` went with
 the texture.
+
+The canvas takes the size of a new configuration as the next frame begins. A
+new size makes the browser wait for every command sent before it, and so for
+every program that a page linked ahead. The toolbar of a phone's Chrome moves
+10 ms after some pages linked theirs. The app then found another height than its
+page had, and the wait held its page thread for 260 to 320 ms in 8 of 20 first
+starts on a Mate 20 X. A resized window also keeps its last picture until the
+next one is drawn.
 
 On a Mate 20 X (Chrome 156, WebGL) the gauntlet's GPU ran 17-24% fewer
 cycles a second, wrote about 700 MB a second less to memory and settled at
@@ -529,6 +636,23 @@ flight, so a Cranpose app with one canvas held nine pools and 144 command
 buffers, 3.6 MB, of which a frame records two to four a pool. The fork
 allocates one at first and as many as the pool holds each time it runs out,
 up to 16 in one call.
+
+### Vulkan records a pass's transitions at the end of the pass before it
+
+`wgpu-core` learns what a render pass uses while it records the pass, so the
+transitions ahead of it went into a `(wgpu internal) Pre Pass` command buffer
+recorded after it and submitted before it. The end of a submission took one
+more, `(wgpu internal) Finalize`. A frame of N passes recorded 2N + 3 raw
+command buffers. Each costs a driver a begin, an end and the setup of its whole
+state: Mesa's Intel driver runs about 29,000 instructions and writes 18 KB for
+one. Vulkan lets a pool record several command buffers at once. So the hal
+encoder has `set_aside`, `take_up`, `swap_aside` and `end_aside`: the command
+buffer before a pass stays open while the pass records, takes the pass's
+transitions at its end, and the pass's own takes the commands after it up to the
+end of the submission. The same frame records N + 2. A pass with a compute pass
+or a query's resolve beside it ends its command buffer as before. A backend
+whose `CommandEncoder::sets_aside` is false, DX12 among them, keeps the old
+order.
 
 ### WebGPU pipelines compile in the background
 
@@ -708,6 +832,18 @@ image twice, the next image may be one that holds nothing. Cranpose's
 renderer then collects the whole page for it, where a page collected for
 the part an image redraws would be refused and collected again.
 
+A Metal layer makes its drawables as frames need them, so its third one may
+come long after the first frame, with nothing in it. `Queue::copy_presented`
+of `wgpu-hal` copies the picture presented last into such an image. Metal
+alone has it: the layer's textures stay readable after their present, unless
+the layer is `framebufferOnly`. `SurfaceImage::copy_of` names the slot whose
+picture the image took, and `SurfaceImage::copies` says that the surface
+copies so. The renderer then draws what changed since that picture. Without
+the copy it would draw the whole page for the late image and keep a copy of
+its composition for it. Vulkan gives no right to read an image that was
+presented. `forget_presented_images` forgets the picture presented last too,
+so no image takes a copy of it.
+
 Keeping images also tells the backend at configure
 (`SurfaceConfiguration::keep_presented`): a Vulkan swapchain is made
 unclipped, since a clipped one may leave the pixels other windows cover
@@ -805,17 +941,6 @@ in `AdapterShared::new`, as upstream does under `STRICT_WEBGPU_COMPLIANCE`:
 a device opens without the probe, a pipeline compiles one state, and a
 multi-draw takes the per-draw loop wgpu 30 took.
 
-### Vulkan sub-allocates every resource from one allocator
-
-wgpu 31's Vulkan device gives resources flagged `MemoryFlags::TRANSIENT`
-(staging and scratch buffers) and compacted acceleration structures a second
-`gpu-allocator` with blocks of a quarter of the smallest configured size.
-gpu-allocator keeps the last block of each memory type, so those blocks stay
-beside the free space of the general allocator's blocks. On a Mate 20 X the
-GPU memory Android reports rose by 4.1 MB in 7 of 8 paired runs. The fork
-sends every allocation to one allocator, as wgpu 30 did; `MemoryAllocation`
-is gpu-allocator's `Allocation` again.
-
 ### Linux loads the hardware Vulkan drivers directly beside a software driver
 
 The Vulkan loader loads every installed driver into a process that makes an
@@ -836,6 +961,12 @@ interface version 7 and a host where no hardware driver finds a device leave
 the drivers to the loader. On an Intel host with lavapipe and NVIDIA's driver
 installed, the bench app's launch held 20.6 MiB less at rest and 21.3 MiB
 less at its peak.
+
+The first eligible instance probes the drivers once per process. Other
+instances wait for that result because the Vulkan loader's lock does not
+cover these calls. The process keeps the selected libraries loaded so their
+function pointers stay valid after the first instance drops. It also keeps
+a decision to use the loader when the probe finds no suitable drivers.
 
 An X server without DRI3, such as Xvfb, takes frames only from a software
 driver. When no Vulkan adapter of such an instance presents to a window,
@@ -864,6 +995,17 @@ bench page they took 11,943 bytes of wasm. The fork maps the features
 wgpu 30 did, with `shader-primitive-index` read as `primitive-index`. A
 compile-time check keeps the table equal to `ALLOWED_ON_WEB_BACKEND`.
 
+### An encoder shares its first error
+
+An encoder keeps the first error of its commands for `finish` to report, and
+its command buffer keeps the same error for the submission. A pass hands its
+own error to its encoder when it ends. Upstream's copies the error in each of
+these places, and a copy of `CommandEncoderError` can clone every error type of
+wgpu-core. The fork moves the error out of the pass and shares it from the
+encoder on (`EncoderError`), so no error type is cloned. The page of one text
+is 14.6 KB smaller. Every encoder that ends holds an error of its state, which
+`EncoderError` keeps without a block of its own.
+
 ### Ray tracing sits behind the `ray-tracing` feature
 
 wgpu 31 encodes ray tracing passes, and `encode_commands` reaches them and
@@ -880,6 +1022,11 @@ encoders leave the binary; a command that reaches them fails with
 creates no acceleration structure. An engine that builds the fork without
 `wgpu`'s default features, as Cranpose does, gets ray queries and
 acceleration structures only when it names `ray-tracing`.
+
+Such a build has no ray tracing error in `CommandEncoderError` either. A
+command that fails for ray tracing gives `MissingFeatures`, so the texts and
+the copies of `BuildAccelerationStructureError` and `RayTracingPassError`
+leave the binary.
 
 ### naga's SPIR-V writer formats no opcode name
 
@@ -951,8 +1098,8 @@ bytes more than wgpu 30 did.
 
 The fork validates each finished buffer under its lock, where it lies, and
 marks it claimed by the submission. The processing loop then takes each
-claimed buffer once, at its place in the batch, and turns it into
-`BakedCommands` there. The submission builds no list of the batch. A buffer
+claimed buffer once, at its place in the batch. The submission builds no
+list of the batch. A buffer
 that appears twice in one batch reports `Submitted` at its second place, as
 upstream does. A batch with an invalid buffer still fails whole. Every
 buffer of it ends submitted, none of it runs and the device stays.
@@ -966,6 +1113,62 @@ takes each buffer while it holds `Device::trackers`, so the ranks also let
 The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
 per steady frame before the patch and 256,391 after it, with one `malloc`
 call less. On wgpu 30 it copied 259,581.
+
+### An encoder's state stays in one block
+
+`CommandBufferMutable` is 1.8 KB. `CommandEncoder::finish`, `Queue::submit`
+and `Device::maintain` moved it by value between the encoder, the command
+buffer, `BakedCommands`, the list of the submission and the end of the
+submission: 15 copies for each encoder. The fork keeps it in one `Box` from
+the first command until the GPU has run them (`device/encoders_in_flight.rs`).
+The crate `wgpu` has a recursion limit of 256: its
+check that `CoreQueue` is `Send` goes through these types, one level more than
+the default allows.
+
+### The short lists of a frame live on the stack
+
+A steady frame of the wall made 96 heap allocations. About 75 of them came
+from lists of a few entries that `wgpu` built and dropped again. The fork
+keeps these lists in place, with room for what a frame holds:
+
+- the command buffers of an encoder and of a submission, and the encoders
+  that the GPU still runs
+- the semaphores of a Vulkan submission, with their values and stages
+- the barriers between passes and at the end of a submission
+- the colour targets of a render pass, and the set of subresources that
+  wgpu's check for overlapping targets fills
+- the dynamic offsets of a bind group, which a pass reads out of its own
+  list of commands
+
+`DynCommandEncoder::reset_all` takes an iterator in place of a `Vec`.
+
+A `RenderPass` keeps its colour targets in the list of the finished command,
+which holds one in place. An array for eight targets took 584 of the 928 bytes
+that each step from `RenderPass::new` to the caller copies.
+
+### A frame of several command buffers is one submission
+
+`Queue::present` submits a barrier of its own when the surface's texture is
+not in the `PRESENT` state. In upstream `wgpu-core` that was every frame on
+Vulkan, DX12 and GL, for two reasons.
+
+- `Queue::submit` moved the surface textures of a batch to `PRESENT` after its
+  first command buffer. A later buffer that drew into the texture took it out
+  of that state again. The fork moves them after the last buffer.
+- No backend counts `PRESENT` among its ordered uses, so the tracker reports a
+  step from `PRESENT` to itself. The fork makes no barrier of that step. A
+  kept image that no submission used still gets a submission, which waits for
+  its acquisition.
+
+A submission costs a call into the driver and the kernel on Vulkan and DX12,
+and a fence with a flush on GL.
+
+`Queue::allocate_submission` took a submission index for each check whether
+work waits, such as the ones in `Device::poll`. Now only a submission that
+reaches the HAL queue takes one, so the numbers of `wgpu::SubmissionIndex`
+count the submissions.
+`crates/cranpose/tests/x11_one_submission.rs` counts them over the frames of
+a moving app on X11.
 
 ### CoreSurface reports lost device configuration failures
 

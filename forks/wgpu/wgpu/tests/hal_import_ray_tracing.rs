@@ -1,6 +1,7 @@
 //! A device imported from wgpu-hal has the ray tracing features it is opened
 //! with only in a build with the `ray-tracing` feature, as a requested device
-//! has. The noop backend offers every feature.
+//! has. The noop backend offers every feature. A device without them refuses the
+//! commands of ray tracing in both builds.
 
 use std::future::Future;
 use std::pin::pin;
@@ -78,4 +79,32 @@ fn a_hal_import_has_ray_tracing_features_only_in_a_ray_tracing_build() {
     }
     .expect("the noop device imports");
     assert_ray_tracing_only_with_the_feature(device.features(), "the imported device");
+}
+
+// The error with which a device without ray tracing features refuses what
+// `record` puts into an encoder.
+fn refusal(record: impl FnOnce(&mut wgpu::CommandEncoder)) -> String {
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    record(&mut encoder);
+    drop(encoder.finish());
+    ready(scope.pop())
+        .expect("the device has no ray tracing")
+        .to_string()
+}
+
+#[test]
+fn a_device_without_ray_tracing_names_the_feature_that_a_command_needs() {
+    // A build takes either feature: a ray tracing build names the last it tried.
+    let build = refusal(|encoder| encoder.build_acceleration_structures(None, None));
+    assert!(build.contains("EXPERIMENTAL_RAY_"), "{build}");
+
+    let pass = refusal(|encoder| {
+        drop(encoder.begin_ray_tracing_pass(&wgpu::RayTracingPassDescriptor { label: None }));
+    });
+    assert!(
+        pass.contains("EXPERIMENTAL_RAY_TRACING_PIPELINES"),
+        "{pass}"
+    );
 }

@@ -29,7 +29,7 @@
 //! function, and each constant as a numbered literal, and puts the directives
 //! and the macros in their place in the written text.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use naga::{Function, Handle, Module, Span, valid};
 
@@ -88,6 +88,22 @@ pub fn module_templates(source: &str) -> Result<Vec<Template>, String> {
                 generated: generate(source, &entry.name, entry.stage)?,
             })
         })
+        .collect()
+}
+
+/// The WGSL `source` with each pipeline constant that `decided` names a constant
+/// of the value there, written in WGSL.
+pub fn with_decided(source: &str, decided: &[(&str, &str)]) -> String {
+    let line_with = |line: &str| {
+        let declared = line.strip_prefix("override ")?;
+        let (typed, _) = declared.split_once(" = ")?;
+        let (name, _) = typed.split_once(':')?;
+        let (_, value) = decided.iter().find(|(constant, _)| *constant == name)?;
+        Some(format!("const {typed} = {value};\n"))
+    };
+    source
+        .split_inclusive('\n')
+        .map(|line| line_with(line).map_or(Cow::Borrowed(line), Cow::Owned))
         .collect()
 }
 

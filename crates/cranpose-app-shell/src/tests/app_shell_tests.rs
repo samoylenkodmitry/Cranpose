@@ -6087,7 +6087,7 @@ fn graph_scene_text_y(scene: &graph_scene::Scene, needle: &str) -> Option<f32> {
             ItemRef::Layer(child) => walk(child, origin_y, needle),
             ItemRef::Leaf(leaf) => walk_items(leaf, origin_y + leaf.origin().y, needle),
             ItemRef::Text(text) if text.render_text.text() == needle => {
-                Some(origin_y + text.rect.y)
+                Some(origin_y + text.rect().y)
             }
             ItemRef::Text(_) | ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => None,
         };

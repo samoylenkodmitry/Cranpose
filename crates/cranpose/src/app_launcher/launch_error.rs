@@ -62,6 +62,22 @@ pub enum LaunchError {
 
 #[cfg(all(
     feature = "renderer-wgpu",
+    any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
+))]
+pub(crate) fn run_winit_app(
+    event_loop: winit::event_loop::EventLoop,
+    app: impl winit::application::ApplicationHandler + 'static,
+    launch_error: &std::cell::RefCell<Option<LaunchError>>,
+) -> Result<(), LaunchError> {
+    let run_result = event_loop.run_app(Box::new(app));
+    if let Some(error) = launch_error.borrow_mut().take() {
+        return Err(error);
+    }
+    run_result.map_err(LaunchError::EventLoopRun)
+}
+
+#[cfg(all(
+    feature = "renderer-wgpu",
     any(feature = "desktop-shell", feature = "ios")
 ))]
 #[expect(clippy::print_stderr, reason = "a failed launch is reported")]

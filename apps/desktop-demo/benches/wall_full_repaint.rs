@@ -619,9 +619,9 @@ fn run_long_text_screen(
     no_assert: bool,
 ) {
     let warmup = arg_or("warmup", 2).max(2);
-    // Flip one row's background after frame 0 warms `glyph_run_cache` with
-    // 64+ glyph entries, then advance only the header tick so the untouched
-    // rows re-enter retained compilation with warm long-text cache hits.
+    // Flip one row's background after frame 0 drew the texts of 64 and more
+    // glyphs, then advance only the header tick so the untouched rows enter
+    // the retained compilation again with texts drawn before.
     state.alt_bg.set(true);
     render_full(shell, target);
     state.tick.set(1);

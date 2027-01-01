@@ -15,7 +15,7 @@ use naga::ShaderStage;
 use crate::{
     PrecompileTarget,
     analyze::{AnalyzedShader, analyze_module_entries},
-    apple_sdk_for_target, ensure_apple_toolchain,
+    apple_sdk_for_target,
     external::{
         ExternalStageInput, ExternalStageOutput, ExternalStageTarget, build_module_stages_into,
         compile_module_stages,
@@ -190,10 +190,12 @@ impl ShaderModuleBundle {
         self
     }
 
-    /// Registers every fixed rendering shader in
-    /// [`cranpose_ui_graphics::framework_shaders::MODULES`].
+    /// Registers every fixed rendering shader:
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES`] and
+    /// [`cranpose_ui_graphics::framework_shaders::MODULES_WITHOUT_WEBGL`].
     pub fn add_framework_fixed_shaders(&mut self) -> &mut Self {
-        for (name, source) in framework_shaders::MODULES {
+        let every_backend = framework_shaders::MODULES.into_iter();
+        for (name, source) in every_backend.chain(framework_shaders::MODULES_WITHOUT_WEBGL) {
             self.add(name, source);
         }
         self
@@ -202,7 +204,7 @@ impl ShaderModuleBundle {
     /// Registers Cranpose's built-in fixed core modules and their finite
     /// override-specialized stages (`IMAGE`, `GLYPH_ATLAS`, `RRECT_SHADOW`,
     /// `LIQUID_GLASS_INTERIOR`, `OFFSET`, `OUTPUT_CONVERSION`, `MESH_FALLBACK`,
-    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `PROJECTIVE_BLIT`, and `BLUR`
+    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `TEXEL_BLIT`, `PROJECTIVE_BLIT`, and `BLUR`
     /// kernel/downsample/mean variants).
     pub fn add_framework_fixed_core_shaders(&mut self) -> &mut Self {
         for (name, source) in [
@@ -210,6 +212,7 @@ impl ShaderModuleBundle {
             ("GLYPH_ATLAS", framework_shaders::GLYPH_ATLAS_WGSL),
             ("RRECT_SHADOW", framework_shaders::RRECT_SHADOW_WGSL),
             ("OFFSET", framework_shaders::OFFSET_WGSL),
+            ("TEXEL_BLIT", framework_shaders::TEXEL_BLIT_WGSL),
             (
                 "OUTPUT_CONVERSION",
                 framework_shaders::OUTPUT_CONVERSION_WGSL,
@@ -252,14 +255,12 @@ impl ShaderModuleBundle {
             );
         }
 
-        for (name, value) in [("BLIT_GENERAL", 0.0), ("BLIT_UNMASKED_NEAREST", 1.0)] {
-            self.add_specialized_entries(
-                name,
-                framework_shaders::BLIT_WGSL,
-                &[("BLIT_UNMASKED_NEAREST", value)],
-                &["blit_vs", "blit_fs"],
-            );
-        }
+        self.add_specialized_entries(
+            "BLIT",
+            framework_shaders::BLIT_WGSL,
+            &[],
+            &["blit_vs", "blit_fs"],
+        );
 
         for (name, texels, rounded) in [
             ("PROJECTIVE_BLIT_FILTERED", 0.0, 0.0),
@@ -336,10 +337,9 @@ impl ShaderModuleBundle {
         let analyzed = self.analyze_all()?;
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
-        let target = resolve_target(self.target, &analyzed);
+        let target = resolve_target(self.target, &analyzed)?;
         let excluded = self.metal_excluded_rules();
         if let Some(sdk) = apple_sdk_for_target(target) {
-            ensure_apple_toolchain(sdk, target)?;
             return compile_metal(&self.name, cache_dir, sdk, &analyzed, &excluded);
         }
         match target {
@@ -387,7 +387,7 @@ impl ShaderModuleBundle {
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
     pub fn build(&self) -> Result<ModulePrecompileReport, String> {
         let report = self.build_into(&crate::cargo_out_dir()?)?;
-        spirv::check_spirv_opt_policy(report.target)?;
+        spirv::warn_without_spirv_opt(report.target);
         Ok(report)
     }
 
@@ -407,10 +407,9 @@ impl ShaderModuleBundle {
                 stage_count: 0,
             });
         }
-        let target = resolve_target(self.target, &analyzed);
+        let target = resolve_target(self.target, &analyzed)?;
         let excluded = self.metal_excluded_rules();
         let (effective, code, stage_count) = if let Some(sdk) = apple_sdk_for_target(target) {
-            ensure_apple_toolchain(sdk, target)?;
             let output =
                 metal::compile_modules_metallib(sdk, &self.name, out_dir, &analyzed, &excluded)?;
             let (code, count) = module_emit::emit_metallib_stages_rs(target, &analyzed, &output);

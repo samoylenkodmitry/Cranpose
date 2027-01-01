@@ -5,6 +5,7 @@ use cranpose_foundation::{
     Constraints, InvalidationKind, Measurable, ModifierNodeContext, NodeCapabilities, PlainElement,
     PlainIntrinsic, PlainLayout, PlainLayoutFns, PrepareAt, Size,
 };
+use cranpose_ui_graphics::float::{at_least, at_most, is_finite_positive, within};
 
 // Which of a size element's bounds a slot of its values holds, and the bit
 // of its flags that says the slot holds a bound.
@@ -135,6 +136,26 @@ impl SizeElement {
         self.flags & ((1 << min) | (1 << max)) == 0
     }
 
+    // Exact prepared fixed size when all four bounds are set as equal pairs
+    // and incoming constraints are enforced.
+    #[inline]
+    pub(crate) fn fixed_prepared_size(words: &[u32]) -> Option<Size> {
+        const FIXED_PREPARED: u32 =
+            0b1111 | ENFORCE_INCOMING | PREPARED | FIXED_WIDTH | FIXED_HEIGHT;
+        if let [w0, w1, h0, h1, flags, ..] = *words
+            && flags == FIXED_PREPARED
+            && w0 == w1
+            && h0 == h1
+        {
+            Some(Size {
+                width: f32::from_bits(w0),
+                height: f32::from_bits(h0),
+            })
+        } else {
+            None
+        }
+    }
+
     // Whether `measure_hold` reads nothing of what the content holds for.
     #[inline]
     pub(crate) fn holds_alone(&self) -> bool {
@@ -161,7 +182,7 @@ impl SizeElement {
     fn round_fixed_targets(&self, density: f32) -> Constraints {
         use cranpose_ui_layout::round_to_grid;
 
-        let valid_density = density > 0.0 && density.is_finite();
+        let valid_density = is_finite_positive(density);
         let round_axis = |raw: f32| {
             let max_v = if valid_density {
                 round_to_grid(raw, density).max(0.0)
@@ -265,6 +286,48 @@ impl SizeElement {
         target: Constraints,
     ) -> Constraints {
         if self.enforce_incoming() {
+            if constraints.min_width <= constraints.max_width
+                && constraints.min_height <= constraints.max_height
+            {
+                if (self.flags & (PREPARED | FIXED_WIDTH | FIXED_HEIGHT))
+                    == (PREPARED | FIXED_WIDTH | FIXED_HEIGHT)
+                {
+                    let width = within(
+                        target.min_width,
+                        constraints.min_width,
+                        constraints.max_width,
+                    );
+                    let height = within(
+                        target.min_height,
+                        constraints.min_height,
+                        constraints.max_height,
+                    );
+                    return Constraints {
+                        min_width: width,
+                        max_width: width,
+                        min_height: height,
+                        max_height: height,
+                    };
+                }
+                return Constraints {
+                    min_width: at_most(
+                        at_least(target.min_width, constraints.min_width),
+                        constraints.max_width,
+                    ),
+                    max_width: at_least(
+                        at_most(target.max_width, constraints.max_width),
+                        constraints.min_width,
+                    ),
+                    min_height: at_most(
+                        at_least(target.min_height, constraints.min_height),
+                        constraints.max_height,
+                    ),
+                    max_height: at_least(
+                        at_most(target.max_height, constraints.max_height),
+                        constraints.min_height,
+                    ),
+                };
+            }
             Constraints {
                 min_width: target
                     .min_width
@@ -471,6 +534,27 @@ impl PlainLayout for SizeElement {
             self.enforce_incoming(),
             kind.cross(),
             |cross| kind.at(cross).of(measurable),
+        )
+    }
+
+    fn intrinsic_range(
+        &self,
+        measurable: &dyn Measurable,
+        kind: PlainIntrinsic,
+        density: f32,
+    ) -> cranpose_ui_layout::HeldIntrinsic {
+        let target = self.target_constraints(density);
+        let (target_min, target_max) = if kind.is_width() {
+            (target.min_width, target.max_width)
+        } else {
+            (target.min_height, target.max_height)
+        };
+        if target_min.to_bits() == target_max.to_bits() && target_max.is_finite() {
+            return cranpose_ui_layout::HeldIntrinsic::any(target_max);
+        }
+        cranpose_ui_layout::HeldIntrinsic::exact(
+            self.intrinsic(measurable, kind, density),
+            kind.cross(),
         )
     }
 }

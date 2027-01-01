@@ -303,6 +303,27 @@ class DesktopRoundsTest(unittest.TestCase):
         )
         self.assertEqual(scenario['starts']['first']['summary']['fyne']['fps'], 56.2)
 
+    def test_a_start_disturbed_throughout_is_measured_again_after_the_last_app(self):
+        busy = (30.0, 6.0)
+        measured, scenario = self.rounds([busy, busy, busy, 60.0, 50.0, 50.0, 60.0, 60.0], apps=['fyne', 'egui'])
+        self.assertEqual(measured, [
+            'fyne-1-first-1', 'fyne-1-first-2', 'fyne-1-first-3', 'fyne-1-second-1',
+            'egui-1-first-1', 'egui-1-second-1', 'fyne-2-first-1', 'fyne-2-second-1'])
+        self.assertEqual(scenario['starts']['first']['summary']['fyne']['fps'], 60.0)
+
+    def test_the_round_of_disturbed_starts_takes_no_further_app_after_its_time(self):
+        clock = [100.0]
+
+        def slow_idle(_span_s):
+            clock[0] += desktop.DISTURBED_ROUND_S + 1.0
+            return 0.5
+
+        busy = (30.0, 6.0)
+        with patch.object(desktop.time, 'monotonic', side_effect=lambda: clock[0]):
+            measured, _ = self.rounds([busy, busy, busy, 60.0] * 2 + [60.0, 60.0], apps=['fyne', 'egui'],
+                                      idle=slow_idle)
+        self.assertEqual(measured[8:], ['fyne-2-first-1', 'fyne-2-second-1'])
+
     def test_a_host_that_stays_busy_never_raises_the_disturbance_bar(self):
         # 2026-11-27 browser gauntlet: idle stayed at 1.93 cores while second
         # start ran at 49.1 fps with other_cores 2.42. A busy baseline must
@@ -315,11 +336,12 @@ class DesktopRoundsTest(unittest.TestCase):
 
         with patch.object(desktop.time, 'monotonic', side_effect=lambda: clock[0]):
             measured, scenario = self.rounds(
-                [(54.1, 1.13), (49.1, 2.42), (49.5, 2.42), (49.3, 2.42)],
+                [(54.1, 1.13), (49.1, 2.42), (49.5, 2.42), (49.3, 2.42)] * 2,
                 idle=busy_idle,
                 max_idle_wait=15.0,
             )
-        self.assertEqual(measured, ['fyne-1-first-1', 'fyne-1-second-1', 'fyne-1-second-2', 'fyne-1-second-3'])
+        self.assertEqual(measured, [f'fyne-{turn}-{leg}' for turn in (1, 2)
+                                    for leg in ('first-1', 'second-1', 'second-2', 'second-3')])
         self.assertEqual(
             [(leg['start'], leg['disturbed'], leg['idle_other_cores'], leg['idle_waited_s']) for leg in scenario['legs']],
             [
@@ -327,7 +349,7 @@ class DesktopRoundsTest(unittest.TestCase):
                 ('second', True, 1.93, 15.0),
                 ('second', True, 1.93, 15.0),
                 ('second', True, 1.93, 15.0),
-            ],
+            ] * 2,
         )
         self.assertEqual(scenario['starts']['first']['summary']['fyne']['fps'], 54.1)
         self.assertEqual(scenario['starts']['second']['summary']['fyne'], {})
@@ -810,6 +832,35 @@ class FreshInstallTest(unittest.TestCase):
     def test_a_failed_leg_without_a_panic_quotes_its_last_line(self):
         self.assertEqual(desktop.last_words(['PERF first_frame']), ', last log line: PERF first_frame')
         self.assertEqual(desktop.last_words([]), ', logged nothing')
+
+
+FOOTPRINT = """#!/bin/sh
+while [ "$1" != -j ]; do shift; done
+cat > "$2" <<'JSON'
+{"total footprint": 209715200, "summary": {
+  "IOSurface": {"dirty": 50380800, "swapped": 0, "regions": 3},
+  "IOAccelerator (graphics)": {"dirty": 1048576, "swapped": 1048576, "regions": 9},
+  "Malloc Tiny": {"dirty": 104857600, "swapped": 0, "regions": 40},
+  "page table": {"dirty": 344544, "swapped": 0, "regions": 1}}}
+JSON
+"""
+
+
+class MemoryPartsTest(unittest.TestCase):
+    def test_a_run_names_the_parts_of_its_memory_largest_first_and_leaves_out_the_small_ones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            tool = stage / 'footprint'
+            tool.write_text(FOOTPRINT)
+            tool.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': f'{stage}{os.pathsep}{os.environ["PATH"]}'}):
+                held = desktop.memory({7}, stage)
+        self.assertEqual((held['ram_mb'], held['gpu_ram_mb']), (200.0, 50.0))
+        self.assertEqual(list(held['memory_parts'].items()), [
+            ('Malloc Tiny', {'mb': 100.0, 'regions': 40}),
+            ('IOSurface', {'mb': 48.0, 'regions': 3}),
+            ('IOAccelerator (graphics)', {'mb': 2.0, 'regions': 9}),
+        ])
 
 
 if __name__ == '__main__':

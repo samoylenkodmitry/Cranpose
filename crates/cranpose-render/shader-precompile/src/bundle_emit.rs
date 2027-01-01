@@ -120,6 +120,7 @@ fn format_precompiled_expr(fields: &PrecompiledExpr<'_>, shader: &AnalyzedShader
          \x20           metal_binary_archive: {},\n\
          \x20           position_independent: {},\n\
          \x20           sizes_input: {},\n\
+         \x20           operations: {}u64,\n\
          \x20       }}",
         fields.vertex_entry,
         fields.fragment_entry,
@@ -130,6 +131,7 @@ fn format_precompiled_expr(fields: &PrecompiledExpr<'_>, shader: &AnalyzedShader
         fields.metal_binary_archive,
         shader.position_independent,
         shader.sizes_input,
+        shader.operations,
     )
 }
 

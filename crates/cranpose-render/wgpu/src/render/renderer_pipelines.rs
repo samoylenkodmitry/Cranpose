@@ -22,7 +22,7 @@ use crate::{
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
-    run_store::{ArcTrig, RunDrawCall},
+    run_store::{ArcTrig, PathLayout, RunDrawCall},
     shaders,
     shape_pipelines::PipelineDemand,
 };
@@ -129,7 +129,11 @@ impl RendererPipelines {
     }
 
     fn draws_with_own_pipeline(&self, draw: &RunDrawCall) -> bool {
-        draw.arc_trig == ArcTrig::Written && self.shape_pipelines.get(draw.key).is_some()
+        draw.arc_trig == ArcTrig::Written
+            && self
+                .shape_pipelines
+                .get(draw.key, draw.path_layout())
+                .is_some()
     }
 
     /// See [`crate::WgpuRenderer::compile_pipelines_in_background`].
@@ -479,11 +483,7 @@ impl RendererPipelines {
     ) {
         let mut last = None;
         for cmd in cmds {
-            let variant = ImageVariant {
-                depth,
-                alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
-            };
+            let variant = cmd.variant(depth);
             if last.replace(variant) == Some(variant) {
                 continue;
             }
@@ -770,11 +770,17 @@ impl RendererPipelines {
     // Notes a kept shader output left to the fill of a later frame: a
     // stand-in that frame replaces, as if a pipeline it waited for landed.
     pub(crate) fn note_deferred_fill(&self, stats: &FrameStats, deferral: Deferral) {
-        let target = self.stand_ins.next_deferral();
-        self.note_placeholder(stats, PendingPipeline::deferred_fill(target));
+        self.note_painting(stats);
         if self.stand_ins.deferred.get() != Some(Deferral::NextFrame) {
             self.stand_ins.deferred.set(Some(deferral));
         }
+    }
+
+    // Notes an output that the GPU paints after the frame: a stand-in until
+    // the end of that painting makes a fill due.
+    pub(crate) fn note_painting(&self, stats: &FrameStats) {
+        let target = self.stand_ins.next_deferral();
+        self.note_placeholder(stats, PendingPipeline::deferred_fill(target));
     }
 
     /// Notes an effect drawn as its placeholder, or a draw left out, while
@@ -793,6 +799,7 @@ impl RendererPipelines {
         stats
             .placeholder_draws
             .set(stats.placeholder_draws.get() + 1);
+        self.compiler.note_missed(deps);
         self.stand_ins.note_many(deps);
         self.await_landing_over_stand_ins();
     }
@@ -806,6 +813,7 @@ impl RendererPipelines {
         deps: &[PendingPipeline],
         pixels: u64,
     ) {
+        self.compiler.note_missed(deps);
         self.stand_ins.note_many(deps);
         stats
             .kept_stand_in_pixels
@@ -866,11 +874,11 @@ impl RendererPipelines {
     // pipeline, the fill `trig` of its arcs, or both.
     pub(super) fn pending_run_draw(
         &self,
-        key: super::ShapePipelineKey,
+        (key, layout): (super::ShapePipelineKey, PathLayout),
         trig: Option<Pending<wgpu::ComputePipeline>>,
     ) -> PendingPipeline {
         let trig = trig.map(PendingPipeline::Trig);
-        if self.shape_pipelines.get(key).is_some()
+        if self.shape_pipelines.get(key, layout).is_some()
             && let Some(trig) = trig
         {
             return trig;
@@ -899,8 +907,13 @@ impl RendererPipelines {
     /// Asks for the frame after the next pipeline lands: this one drew
     /// something in place of what that pipeline draws.
     fn await_landing(&self, dep: PendingPipeline) {
-        self.stand_ins.note(dep);
+        self.note_left_out(dep);
         self.await_landing_over_stand_ins();
+    }
+
+    pub(crate) fn note_left_out(&self, dep: PendingPipeline) {
+        self.compiler.note_missed(std::slice::from_ref(&dep));
+        self.stand_ins.note(dep);
     }
 
     pub(super) fn deferred_fill_due(&self, warmup_due_in: Option<web_time::Duration>) -> bool {

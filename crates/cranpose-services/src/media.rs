@@ -60,8 +60,10 @@ use crate::{
     registry::ServiceRegistry,
 };
 
+mod byte_source;
 mod types;
 
+pub use byte_source::{MediaByteSource, MediaByteSourceRef};
 pub use types::{
     AudioFocus, ClippingConfiguration, DUCKED_GAIN, EqualizerBand, EqualizerSettings, MediaArtwork,
     MediaCapabilities, MediaCommand, MediaError, MediaItem, MediaMetadata, MediaSamples,

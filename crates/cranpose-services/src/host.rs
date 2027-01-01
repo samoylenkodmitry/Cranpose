@@ -116,6 +116,13 @@ pub trait HostController: Send + Sync {
     fn first_day_of_week(&self) -> Option<crate::DayOfWeek> {
         None
     }
+    /// Local UTC offset in seconds east of UTC at `unix_secs`, when the host
+    /// shell reads the system timezone (for example Android's ICU `TimeZone`).
+    /// `None` lets [`local_utc_offset_secs`](crate::local_utc_offset_secs) ask
+    /// the platform directly.
+    fn local_utc_offset_secs(&self, _unix_secs: i64) -> Option<i32> {
+        None
+    }
     /// How long this host will wait for durable saves before it suspends the
     /// app. Android's `onPause` and iOS's background transition each allow a
     /// short, platform-defined budget; work that overruns it keeps running

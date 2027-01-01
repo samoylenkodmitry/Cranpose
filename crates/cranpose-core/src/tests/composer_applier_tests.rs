@@ -545,74 +545,6 @@ fn slot_pass_wrapper_returns_body_result_after_finalization_error() {
 }
 
 #[test]
-fn emit_node_rejects_reuse_when_parent_did_not_own_child() {
-    let (handle, _runtime) = runtime_handle();
-    let mut slots = SlotTable::default();
-    let mut applier = test_applier();
-
-    let parent_a = applier.create(Box::new(RecordingNode::default()));
-    let parent_b = applier.create(Box::new(RecordingNode::default()));
-
-    let (composer, slots_host, applier_host) =
-        setup_composer(&mut slots, &mut applier, handle, Some(parent_a));
-
-    let (child_id, _) = composer.with_slot_host_pass(
-        Rc::clone(&slots_host),
-        slot::SlotPassMode::Compose,
-        |composer| {
-            composer.with_group(location_key(file!(), line!(), column!()), |composer| {
-                let child_id = composer.emit_node(|| TestDummyNode);
-
-                composer.push_parent(parent_b);
-
-                {
-                    let stack = composer.parent_stack();
-                    let frame = stack.last().expect("parent frame should exist");
-                    assert!(
-                        frame.previous.is_empty(),
-                        "New parent should have empty previous children"
-                    );
-                }
-
-                composer.pop_parent();
-                child_id
-            })
-        },
-    );
-    drop(composer);
-    teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
-
-    assert!(child_id > NodeId(0), "Child should have been created");
-}
-
-#[test]
-fn push_parent_uses_empty_previous_when_not_reused() {
-    let (handle, _runtime) = runtime_handle();
-    let mut slots = SlotTable::default();
-    let mut applier = test_applier();
-
-    let parent_id = applier.create(Box::new(RecordingNode::default()));
-
-    let (composer, slots_host, applier_host) =
-        setup_composer(&mut slots, &mut applier, handle, Some(parent_id));
-
-    composer.push_parent(parent_id);
-
-    {
-        let stack = composer.parent_stack();
-        let frame = stack.last().expect("parent frame should exist");
-        assert!(
-            frame.previous.is_empty(),
-            "When parent was not reused, previous children should be empty"
-        );
-    }
-
-    composer.pop_parent();
-    drop(composer);
-    teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
-}
-
-#[test]
 fn new_parent_attaches_children_immediately_without_sync_children() {
     let (handle, _runtime) = runtime_handle();
     let mut slots = SlotTable::default();
@@ -707,8 +639,8 @@ fn reused_parent_with_existing_children_still_defers_to_sync_children() {
     composer.push_parent(parent_id);
     {
         let mut stack = composer.parent_stack();
-        let frame = stack.last_mut().expect("parent frame should exist");
-        frame.new_children.push(child_id);
+        let mut top = stack.top_mut().expect("parent frame should exist");
+        top.join_made_child(child_id);
     }
     composer.pop_parent();
 
@@ -752,18 +684,9 @@ fn non_reused_parent_with_existing_children_still_defers_to_sync_children() {
 
     composer.push_parent(parent_id);
     {
-        let stack = composer.parent_stack();
-        let frame = stack.last().expect("parent frame should exist");
-        assert_eq!(
-            frame.previous.as_slice(),
-            [stale_child_id],
-            "non-reused parents must still diff existing live children",
-        );
-    }
-    {
         let mut stack = composer.parent_stack();
-        let frame = stack.last_mut().expect("parent frame should exist");
-        frame.new_children.push(new_child_id);
+        let mut top = stack.top_mut().expect("parent frame should exist");
+        top.join_made_child(new_child_id);
     }
     composer.pop_parent();
 
@@ -801,14 +724,9 @@ fn sync_children_reorders_small_child_lists_without_regressing_behavior() {
             .expect("child exists");
     }
 
-    Command::SyncChildren {
-        parent_id,
-        expected_children: Some(SmallVec::<[NodeId; 4]>::from_slice(&[
-            child_c, child_a, child_d,
-        ])),
-    }
-    .apply(&mut applier)
-    .expect("sync children");
+    let mut commands = CommandQueue::default();
+    commands.push_child_sync(parent_id, Some(&[child_c, child_a, child_d]));
+    commands.apply(&mut applier).expect("sync children");
 
     let final_children = applier
         .with_node(parent_id, |node: &mut RecordingNode| node.children.clone())
@@ -836,10 +754,7 @@ fn queued_sync_children_preserves_child_reparented_later_in_same_apply() {
     insert_child_with_reparenting(&mut applier, old_parent, child);
 
     let mut commands = CommandQueue::default();
-    commands.push(Command::SyncChildren {
-        parent_id: old_parent,
-        expected_children: Some(SmallVec::new()),
-    });
+    commands.push_child_sync(old_parent, Some(&[]));
     commands.push(Command::AttachChild {
         parent_id: new_parent,
         child_id: child,
@@ -1966,62 +1881,6 @@ fn remove_balanced_tree_uses_depth_bounded_traversal_stack() {
 }
 
 #[test]
-fn push_parent_inherits_previous_when_reused() {
-    let (handle, _runtime) = runtime_handle();
-    let mut slots = SlotTable::default();
-    let mut applier = test_applier();
-
-    let parent_id = applier.create(Box::new(RecordingNode::default()));
-    let child_id = applier.create(Box::new(RecordingNode::default()));
-
-    {
-        let (composer, slots_host, applier_host) =
-            setup_composer(&mut slots, &mut applier, handle.clone(), Some(parent_id));
-
-        composer.push_parent(parent_id);
-
-        {
-            let mut stack = composer.parent_stack();
-            let frame = stack.last_mut().expect("parent frame should exist");
-            frame.new_children.push(child_id);
-        }
-
-        composer.pop_parent();
-        drop(composer);
-        teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
-    }
-
-    applier
-        .with_node(parent_id, |node: &mut RecordingNode| {
-            if !node.children.contains(&child_id) {
-                node.children.push(child_id);
-            }
-        })
-        .expect("parent node exists");
-
-    {
-        let (composer, slots_host, applier_host) =
-            setup_composer(&mut slots, &mut applier, handle, Some(parent_id));
-
-        composer.push_parent(parent_id);
-
-        {
-            let stack = composer.parent_stack();
-            let frame = stack.last().expect("parent frame should exist");
-            assert_eq!(
-                frame.previous.as_slice(),
-                [child_id],
-                "When parent was reused, previous children should be inherited"
-            );
-        }
-
-        composer.pop_parent();
-        drop(composer);
-        teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
-    }
-}
-
-#[test]
 fn emit_node_creates_nodes_when_parent_restored_after_conditional_removal() {
     let mut composition = test_composition();
     let runtime = composition.runtime_handle();
@@ -2102,45 +1961,6 @@ fn emit_node_creates_nodes_when_parent_restored_after_conditional_removal() {
         2,
         "Should have recorded child IDs from both visible renders"
     );
-}
-
-#[test]
-fn emit_node_works_with_new_parent_having_empty_previous() {
-    let (handle, _runtime) = runtime_handle();
-    let mut slots = SlotTable::default();
-    let mut applier = test_applier();
-
-    let parent_id = applier.create(Box::new(RecordingNode::default()));
-
-    let (composer, slots_host, applier_host) =
-        setup_composer(&mut slots, &mut applier, handle, Some(parent_id));
-
-    let (_child_id, _) = composer.with_slot_host_pass(
-        Rc::clone(&slots_host),
-        slot::SlotPassMode::Compose,
-        |composer| {
-            composer.with_group(location_key(file!(), line!(), column!()), |composer| {
-                composer.push_parent(parent_id);
-
-                {
-                    let stack = composer.parent_stack();
-                    let frame = stack.last().expect("parent frame should exist");
-                    assert!(
-                        frame.previous.is_empty(),
-                        "New parent should have empty previous"
-                    );
-                }
-
-                let child_id = composer.emit_node(|| TestDummyNode);
-                assert!(child_id > NodeId(0), "Child should be emitted successfully");
-
-                composer.pop_parent();
-                child_id
-            })
-        },
-    );
-    drop(composer);
-    teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
 }
 
 #[test]

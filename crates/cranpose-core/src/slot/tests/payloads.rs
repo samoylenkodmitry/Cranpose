@@ -165,7 +165,7 @@ fn payload_location_refresh_ignores_corrupt_group_payload_range() {
 }
 
 #[test]
-fn appended_value_slots_batch_payload_location_refresh() {
+fn appended_value_slots_activate_immediately_without_suffix_refresh() {
     const GROUP_KEY: u64 = 53;
 
     let mut harness = SlotHarness::new();
@@ -185,6 +185,16 @@ fn appended_value_slots_batch_payload_location_refresh() {
             crate::slot::BRANCH_PATH_ROOT,
             || 30_i32,
         );
+        assert_eq!(
+            *session.table.read_value::<i32>(first),
+            10,
+            "appended slot must be readable immediately before finish_group_body"
+        );
+        assert_eq!(
+            *session.table.read_value::<i32>(third),
+            30,
+            "last appended slot must be readable immediately before finish_group_body"
+        );
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -196,130 +206,12 @@ fn appended_value_slots_batch_payload_location_refresh() {
     assert_eq!(after.active_payload_anchor_count, 3);
     assert_eq!(
         after.mutation.payload_location_refresh_count - before.payload_location_refresh_count,
-        1
+        0,
+        "appending payloads at the end shifts no sibling indices and needs no suffix refresh"
     );
-    assert_eq!(
-        after.mutation.payload_location_refresh_payload_count
-            - before.payload_location_refresh_payload_count,
-        3
-    );
-    assert_eq!(after.mutation.payload_location_refresh_max_span, 3);
     assert_eq!(*harness.table.read_value::<i32>(slots.0), 10);
     assert_eq!(slots.1.with(|value| *value), 20);
     assert_eq!(*harness.table.read_value::<i32>(slots.2), 30);
-}
-
-#[test]
-fn pending_payload_location_refreshes_coalesce_to_lowest_start() {
-    const GROUP_KEY: u64 = 56;
-
-    let mut harness = SlotHarness::new();
-    harness.begin_pass(SlotPassMode::Compose);
-    harness.session(|session| {
-        begin_unkeyed(session, Key(GROUP_KEY), None);
-        let _first = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 10_i32,
-        );
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        session.end_group();
-    });
-    harness.finish_pass();
-
-    harness.begin_pass(SlotPassMode::Compose);
-    let (first, second, third) = harness.session(|session| {
-        let group = begin_unkeyed(session, Key(GROUP_KEY), None);
-        let first = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 0_i32,
-        );
-        assert!(
-            !session.state.has_pending_payload_location_refreshes(),
-            "reusing an existing payload must not request a location refresh"
-        );
-
-        let second = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 20_i32,
-        );
-        assert_eq!(
-            session
-                .state
-                .pending_payload_location_refresh_start(group.anchor),
-            Some(1)
-        );
-
-        let third = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 30_i32,
-        );
-        assert_eq!(
-            session
-                .state
-                .pending_payload_location_refresh_start(group.anchor),
-            Some(1),
-            "multiple payload inserts in one group must coalesce to the lowest dirty index"
-        );
-
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        assert!(
-            !session.state.has_pending_payload_location_refreshes(),
-            "finish_group_body must flush deferred payload location refreshes"
-        );
-        assert_eq!(*session.table.read_value::<i32>(first), 10);
-        assert_eq!(*session.table.read_value::<i32>(second), 20);
-        assert_eq!(*session.table.read_value::<i32>(third), 30);
-        session.end_group();
-        (first, second, third)
-    });
-    harness.finish_pass();
-
-    assert_eq!(*harness.table.read_value::<i32>(first), 10);
-    assert_eq!(*harness.table.read_value::<i32>(second), 20);
-    assert_eq!(*harness.table.read_value::<i32>(third), 30);
-}
-
-#[test]
-fn writer_validation_rejects_pending_payload_location_refreshes() {
-    const GROUP_KEY: u64 = 57;
-
-    let mut harness = SlotHarness::new();
-    harness.begin_pass(SlotPassMode::Compose);
-    let slot = {
-        let mut session = harness
-            .table
-            .write_session(&mut harness.lifecycle, &mut harness.state);
-        begin_unkeyed(&mut session, Key(GROUP_KEY), None);
-        let slot = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 42_i32,
-        );
-        assert!(
-            session.state.has_pending_payload_location_refreshes(),
-            "appending a payload should defer the range refresh until a writer boundary"
-        );
-        slot
-    };
-    assert_eq!(
-        harness.state.validate(&harness.table),
-        Err(SlotInvariantError::WriterPendingPayloadLocationRefreshes { count: 1 })
-    );
-
-    harness
-        .state
-        .flush_payload_location_refreshes(&mut harness.table);
-    assert!(!harness.state.has_pending_payload_location_refreshes());
-    assert_eq!(harness.state.validate(&harness.table), Ok(()));
-    harness.finish_pass();
-
-    assert_eq!(*harness.table.read_value::<i32>(slot), 42);
 }
 
 #[test]
@@ -489,7 +381,11 @@ fn read_value_mut_updates_existing_slot_in_place() {
     });
     harness.finish_pass();
 
-    *harness.table.value_at_mut::<i32>(slot, None) = 77;
+    *harness
+        .table
+        .value_at_mut(slot, None)
+        .downcast_mut::<i32>()
+        .expect("an i32 slot") = 77;
 
     assert_eq!(*harness.table.read_value::<i32>(slot), 77);
 }

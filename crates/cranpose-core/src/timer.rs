@@ -83,6 +83,13 @@ struct Timer {
     wake: Condvar,
 }
 
+// The wait of a condition variable ends with a tick of the clock on Windows, and
+// ticks are 15.6 ms apart. A shorter wait is slept, for a sleep has a timer of
+// high resolution. An alarm armed during the sleep is late by a tick at most, as
+// it is in the wait.
+#[cfg(all(windows, not(feature = "host-timers")))]
+const TICK: Duration = Duration::from_millis(16);
+
 fn timer() -> &'static Timer {
     static TIMER: OnceLock<&'static Timer> = OnceLock::new();
     TIMER.get_or_init(|| {
@@ -142,6 +149,16 @@ impl Timer {
             }
 
             alarms = match next {
+                #[cfg(windows)]
+                Some(timeout) if timeout < TICK => {
+                    drop(alarms);
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "the thread of the timers sleeps, never the one of the UI"
+                    )]
+                    std::thread::sleep(timeout);
+                    self.alarms.lock().unwrap_or_else(PoisonError::into_inner)
+                }
                 Some(timeout) => {
                     self.wake
                         .wait_timeout(alarms, timeout)

@@ -29,6 +29,10 @@ if [ ! -s "$out/changes.diff" ]; then
 fi
 
 rm -f "$out/stopped"
+# cargo-mutants builds in a copy of the tree under TMPDIR: 13 GB, too much for
+# a /tmp in memory. A runner empties RUNNER_TEMP after each job.
+export TMPDIR="${RUNNER_TEMP:-$PWD/$out/tmp}"
+mkdir -p "$TMPDIR"
 cargo mutants --in-diff "$out/changes.diff" --output "$out" &
 mutants=$!
 (sleep "$((minutes * 60))" && touch "$out/stopped" && kill -INT "$mutants" 2>/dev/null) &

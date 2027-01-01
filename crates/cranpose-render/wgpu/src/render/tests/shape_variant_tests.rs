@@ -4,7 +4,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant, ViewportSnap,
+    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeProgram, ShapeTurns, ShapeVariant,
+    ViewportSnap,
 };
 use crate::{ablation::ShapeAblation, render::PassDepth};
 
@@ -120,7 +121,7 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     width: 256,
                     height: 256,
                     offset,
-                    transform: SegmentTransform::IDENTITY,
+                    transform: SegmentTransform::Identity,
                     origin: [0.0; 2],
                     depth_base: 0.0,
                     viewport: None,
@@ -135,13 +136,66 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     ViewportSnap::of(viewport.offset),
                 );
                 let vertex = snapped && offset[0].fract() == 0.0 && turns == ShapeTurns::None;
-                assert_eq!(key.variant.solid, vertex, "{snapped} {offset:?} {turns:?}");
-                assert_eq!(key.variant.dither, vertex);
+                assert_eq!(
+                    key.variant.solid(),
+                    vertex,
+                    "{snapped} {offset:?} {turns:?}"
+                );
+                assert_eq!(key.variant.dither(), vertex);
                 if !vertex {
                     assert_eq!(
                         key.variant.entries(true),
                         ("vs_record_gradient_fill", "fs_gradient_fill")
                     );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_solid_fill_draws_with_the_pipeline_of_a_run_that_holds_it() {
+    use cranpose_ui_graphics::{Color, CornerRadii, Point, Rect, ShapeRecorder};
+
+    use crate::scene::{Placement, SnapAnchor};
+
+    let fills = [
+        (8.0, None, 1.0),
+        (90.0, Some(12.0), 1.0),
+        (90.0, Some(12.0), 0.5),
+    ];
+    let clips = [
+        SegmentClip::Untested,
+        SegmentClip::Tested,
+        SegmentClip::Rounded,
+    ];
+    for (side, radius, alpha) in fills {
+        let (_, _, segment) = ShapeRecorder::solid_background_record(
+            Rect::from_size(cranpose_ui_graphics::Size::new(side, side)),
+            radius.map(CornerRadii::uniform),
+            Color(0.2, 0.4, 0.6, alpha),
+        );
+        for anchor in [None, Some(SnapAnchor::rigid(Point::default()))] {
+            let placement = Placement::at(Point::new(3.0, 4.0), anchor, None);
+            for clip in clips {
+                for turns in [ShapeTurns::None, ShapeTurns::All, ShapeTurns::Mixed] {
+                    for depth in [PassDepth::Off, PassDepth::On] {
+                        for (material, fill) in [(false, false), (true, false), (false, true)] {
+                            let ablation = ShapeAblation { material, fill };
+                            assert_eq!(
+                                ShapePipelineKey::of_solid_fill(ablation, turns, (depth, clip)),
+                                ShapePipelineKey::of_run(
+                                    &segment,
+                                    &placement,
+                                    RunTier::Arena,
+                                    ablation,
+                                    turns,
+                                    (depth, clip),
+                                    ViewportSnap::Whole,
+                                )
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -200,6 +254,23 @@ fn a_depth_pass_draws_with_the_programs_a_pass_without_one_compiled() {
         "every variant on one tier and turns lays its interiors down with one pipeline: \
          {interiors:?}"
     );
+}
+
+// The templates of a page hold these constants' values for every program of
+// the arena.
+fn assert_decided(program: &ShapeProgram) {
+    for (decided, value) in cranpose_ui_graphics::framework_shaders::WEBGL_CONSTANTS {
+        let value = match value {
+            "false" => 0.0,
+            "TIER_ARENA" => f64::from(RunTier::Arena as u8),
+            other => panic!("{decided}: {other}"),
+        };
+        assert!(
+            program.constants.contains(&(decided, value)),
+            "{decided} is {value} on WebGL: {:?}",
+            program.constants
+        );
+    }
 }
 
 #[test]
@@ -267,6 +338,9 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
     let mut lowered = HashSet::default();
     for key in keys {
         let program = key.program(webgl);
+        if key.tier == RunTier::Arena {
+            assert_decided(&program);
+        }
         let constants = naga::back::PipelineConstants::from_iter(
             program
                 .constants
@@ -284,5 +358,49 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
                     .unwrap_or_else(|error| panic!("{entry} for {key:?}: {error}"));
             }
         }
+    }
+}
+
+#[test]
+fn undithered_rounded_path_slices_widen_only_on_wasm() {
+    use cranpose_ui_graphics::FRAGMENT_KIND_TRAPEZOID;
+
+    let path_segment = |vertex_gradient: bool| RecordSegment {
+        kinds: 1 << FRAGMENT_KIND_TRAPEZOID,
+        ..fill_segment(false, vertex_gradient, false)
+    };
+    let slice_key =
+        |clip: SegmentClip, vertex_gradient: bool, turns: ShapeTurns| ShapePipelineKey {
+            blend_mode: BlendMode::SrcOver,
+            tier: RunTier::Arena,
+            variant: ShapeVariant::of_segment(
+                &path_segment(vertex_gradient),
+                clip,
+                ShapeAblation::default(),
+                false,
+                (turns == ShapeTurns::None, true),
+            ),
+            turns,
+            depth: ShapeDepth::Off,
+        };
+
+    let undithered_rounded = slice_key(SegmentClip::Rounded, false, ShapeTurns::None);
+    let dithered_rounded = slice_key(SegmentClip::Rounded, true, ShapeTurns::None);
+    assert_ne!(undithered_rounded, dithered_rounded);
+    let expected = if cfg!(target_arch = "wasm32") {
+        dithered_rounded
+    } else {
+        undithered_rounded
+    };
+    assert_eq!(undithered_rounded.drawn_with(), expected);
+    assert_eq!(dithered_rounded.drawn_with(), dithered_rounded);
+
+    // Non-rounded clips and turned slices keep their own undithered pipelines everywhere.
+    for other in [
+        slice_key(SegmentClip::Untested, false, ShapeTurns::None),
+        slice_key(SegmentClip::Tested, false, ShapeTurns::None),
+        slice_key(SegmentClip::Rounded, false, ShapeTurns::All),
+    ] {
+        assert_eq!(other.drawn_with(), other, "{other:?}");
     }
 }

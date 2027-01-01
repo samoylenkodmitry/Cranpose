@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::super::{GlyphLane, ShapeLane};
 use crate::{
     render::{GlyphDrawCmd, TargetRect},
-    scissor::target_rects_overlap,
+    scissor::{target_rect_union, target_rects_overlap},
 };
 
 const MAX_CELL_HELD: u8 = 32;
@@ -17,14 +17,6 @@ const FINE_CELL_SHIFT: u32 = 4;
 const GRID_COLS: usize = 256;
 const GRID_MAX_ROW: usize = 255;
 const NONE: u32 = u32::MAX;
-
-fn target_rect_union(a: TargetRect, b: TargetRect) -> TargetRect {
-    let left = a.0.min(b.0);
-    let top = a.1.min(b.1);
-    let right = (a.0 + a.2).max(b.0 + b.2);
-    let bottom = (a.1 + a.3).max(b.1 + b.3);
-    (left, top, right - left, bottom - top)
-}
 
 #[inline]
 fn cell_bounds(rect: TargetRect) -> (usize, usize, usize, usize) {

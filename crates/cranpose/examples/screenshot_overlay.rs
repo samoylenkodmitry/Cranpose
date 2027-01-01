@@ -14,20 +14,7 @@
 //!     --features desktop,renderer-wgpu,global-shortcuts,screen-capture-desktop
 //! ```
 
-#[expect(
-    clippy::wildcard_imports,
-    reason = "the composable macro names its runtime helpers at the root of the crate it expands in"
-)]
-use cranpose::*;
-use cranpose_core::{CollectEvents, MutableState, SideEffect, mutableStateOf, remember};
-use cranpose_services::{
-    Screen, ScreenCaptureConfig, ScreenCaptureEvent, rememberScreenCaptureEvents, screens,
-    take_screen_capture_screenshot,
-};
-use cranpose_ui::{
-    Box, BoxSpec, Color, FocusRequester, ImageBitmap, KeyEventType, Modifier, Modifiers, Text,
-    TextStyle,
-};
+use cranpose::{ApplicationPresence, WindowFocus, exit_app, prelude::*};
 
 #[derive(Clone, PartialEq)]
 struct Shot {
@@ -48,7 +35,7 @@ fn main() {
             });
             GlobalShortcut(
                 KeyShortcut::new(
-                    cranpose_ui::Key::Two,
+                    Key::Two,
                     Modifiers {
                         shift: true,
                         ..Modifiers::COMMAND
@@ -148,8 +135,7 @@ fn Overlay(shot_now: Shot, shot: MutableState<Option<Shot>>) {
             .fill_max_size()
             .background(Color::rgba(1.0, 1.0, 1.0, 0.7))
             .on_key_event(move |event| {
-                let close = event.key() == cranpose_ui::Key::Escape
-                    && event.type_() == KeyEventType::KeyDown;
+                let close = event.key() == Key::Escape && event.type_() == KeyEventType::KeyDown;
                 if close {
                     shot.set(None);
                 }

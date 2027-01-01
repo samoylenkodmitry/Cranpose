@@ -128,6 +128,8 @@ impl super::CommandEncoder {
 
         cmd_buf_data.push_with(|| -> Result<_, ClearError> {
             dst.check_is_valid()?;
+            #[cfg(webgl)]
+            clear_buffer::link();
             Ok(ArcCommand::ClearBuffer { dst, offset, size })
         })
     }
@@ -156,6 +158,8 @@ impl super::CommandEncoder {
 
         cmd_buf_data.push_with(|| -> Result<_, ClearError> {
             dst.check_valid()?;
+            #[cfg(webgl)]
+            clear_texture_cmd::link();
             Ok(ArcCommand::ClearTexture {
                 dst,
                 subresource_range: *subresource_range,
@@ -175,6 +179,7 @@ impl super::CommandEncoder {
     }
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn clear_buffer(
     state: &mut EncodingState,
@@ -184,6 +189,7 @@ pub(super) fn clear_buffer(
 ) -> Result<(), ClearError> {
     dst_buffer.same_device(state.device)?;
 
+    state.ensure_buffer_tracker_sized();
     let dst_pending = state
         .tracker
         .buffers
@@ -249,6 +255,7 @@ pub(super) fn clear_buffer(
 /// distinguish it from [`clear_texture`]. [`clear_texture`], used internally by
 /// this function, is a lower-level function that encodes a texture clear
 /// operation without validating it.
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn clear_texture_cmd(
     state: &mut EncodingState,

@@ -3,19 +3,19 @@ use std::ops::Range;
 use cranpose_ui_graphics::{MemoryHeadroom, whole};
 
 use crate::{
-    advance_scale::{AdvanceScale, letter_spacing},
+    advance_scale::AdvanceScale,
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
     break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
-    glyph_ink::{InkReach, line_band},
+    glyph_ink::InkReach,
     glyph_scratch::GlyphScratch,
     index_range::narrow,
     itemizer::{Itemizer, TextItem},
     laid_glyphs::LaidGlyphs,
     layout_body::LayoutBody,
-    layout_input::{LayoutInput, ParagraphLengths},
+    layout_input::LayoutInput,
     layout_options::TextLayoutOptions,
     line_balancer::LineBalancer,
     line_box::{LastLineBox, LineBoxInputs},
@@ -27,14 +27,15 @@ use crate::{
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
+    one_line::{self, OneLineScratch},
     paragraph::{Hyphens, ResolvedTextDirection, TextAlign},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
     script::Script,
     shaped_glyphs::ShapedGlyphs,
     shaped_item::{
-        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, set_cluster, shape_inserted,
-        shape_item, spaced_width,
+        Piece, ShapedItem, hyphen, item_at, part_glyphs, push_item_record, push_new_item,
+        set_cluster, shape_inserted, spaced_width,
     },
     shaper::Shaper,
     text_layout::{LayoutLine, TextLayout, WidthRange},
@@ -42,6 +43,15 @@ use crate::{
 };
 #[cfg(feature = "hyphenation")]
 use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator};
+
+#[path = "text_layouter/ascii.rs"]
+mod ascii;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[path = "text_layouter/short_ascii.rs"]
+mod short_ascii;
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub use short_ascii::ShortPlainAsciiRequest;
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch
 /// storage from one layout to the next.
@@ -64,6 +74,8 @@ pub struct TextLayouter {
     spare_glyphs: LaidGlyphs,
     faces: crate::small_one::SmallOneWord<Typeface>,
     line_box: LastLineBox,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    short_ascii: short_ascii::ShortAsciiCache,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
     #[cfg(feature = "hyphenation")]
@@ -204,11 +216,12 @@ impl TextLayouter {
             .filter(|&line| line <= wrap.width);
         // A lone item that fits with no ellipsis is the line, and needs no
         // cluster widths.
-        if let Some(line) = fits.filter(|&line| line <= fitting)
+        let ellipsis = ellipsis_at(&options);
+        if let Some(line) = fits.filter(|&line| line <= fitting || ellipsis.is_none())
             && let Some(piece) = lone.take()
         {
             let mut hold = fitting_hold(&options, line);
-            if ellipsis_at(&options).is_some() {
+            if ellipsis.is_some() {
                 hold.narrow(line, f32::INFINITY);
             }
             self.pending_hold = Some(hold);
@@ -373,15 +386,8 @@ impl TextLayouter {
     // glyphs and at least the paragraph's least height, and its lines align
     // across the paragraph's width.
     fn finish_lines(&mut self, input: &LayoutInput<'_>, bottom: f32, layout: &mut LayoutBody) {
-        // A relayout that added no glyphs keeps those it took.
-        if layout.glyphs.len() != self.glyphs.len() {
-            layout.glyphs =
-                LaidGlyphs::new_in(&self.glyphs, std::mem::take(&mut self.spare_glyphs));
-        }
-        self.glyphs.end_text();
-        let ParagraphLengths {
-            grid, min_height, ..
-        } = input.lengths;
+        layout.take_glyphs(&mut self.glyphs, &mut self.spare_glyphs);
+        let (grid, min_height) = (input.lengths.grid, input.lengths.min_height);
         layout.height = if min_height > bottom {
             whole::round(min_height * grid) / grid
         } else {
@@ -391,17 +397,7 @@ impl TextLayouter {
         self.built.store_into(&mut layout.lines, line_ctx);
         layout.set_shaped(self.pending_shaped);
         layout.set_line_width(input.lengths.whole_width(layout.widest));
-        let slack = input.lengths.fit_slack();
-        layout.set_hold(
-            self.pending_hold
-                .map(|hold| slack.map_or(hold, |slack| hold.less(slack))),
-        );
-        // New lines start at their indents, unstretched.
-        let align = input.paragraph.text_align;
-        if !layout.keeps_lines_at_indent(align) {
-            let width = layout.width_between(input.min_width, input.max_width);
-            layout.align_lines(width, align);
-        }
+        layout.finish_hold_and_align(input, self.pending_hold);
     }
 
     // The widest paragraph of the text measured last on one line, with its
@@ -437,6 +433,8 @@ impl TextLayouter {
     /// file of a font the app no longer has goes with its last layout.
     pub fn forget_faces(&mut self) {
         self.shaper.forget_faces();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.short_ascii.clear();
     }
 
     /// Begins a layout pass, as a frame's first layout does: sizes the
@@ -452,6 +450,8 @@ impl TextLayouter {
     /// text took.
     pub fn rest(&mut self) {
         self.glyphs.rest();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        self.short_ascii.clear();
     }
 
     /// The dictionaries `Hyphens.Auto` hyphenates words by.
@@ -475,46 +475,43 @@ impl TextLayouter {
         self.shaper.take_ink_reach();
         // A glyph takes at least a byte of text, so the glyphs grow once.
         self.glyphs.reserve(input.text.len());
+        if shaped.is_none()
+            && let Some(item) = Self::plain_ascii_item(input, resolver)
+        {
+            push_new_item(
+                (&mut self.shaper, &mut self.items, &mut self.glyphs, faces),
+                input,
+                &item,
+            );
+            return;
+        }
         let text = input.text;
         let (shaper, items, glyphs) = (&mut self.shaper, &mut self.items, &mut self.glyphs);
         let direction = input.paragraph.text_direction;
         let mut taken = shaped.map(|shaped| (shaped.body(), 0));
-        self.itemizer
-            .itemize(text, direction, input.spans, resolver, |item| {
-                let start = glyphs.len();
-                match &mut taken {
-                    Some((body, from)) => {
-                        *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
-                        shaper.note_ink_reach(body.ink_reach());
-                        shaper.note_synthesis(&item, &input.spans[item.span]);
-                    }
-                    None => {
-                        shape_item(shaper, input, &item, (text, 0..text.len()), glyphs);
-                    }
+        self.itemizer.itemize(
+            text,
+            direction,
+            input.spans,
+            resolver,
+            |item| match &mut taken {
+                Some((body, from)) => {
+                    let start = glyphs.len();
+                    *from = body.take_shaped_glyphs(*from, &item.range, glyphs);
+                    shaper.note_ink_reach(body.ink_reach());
+                    shaper.note_synthesis(&item, &input.spans[item.span]);
+                    push_item_record(items, glyphs, faces, input, &item, start);
                 }
-                items.push(ShapedItem {
-                    text: item.range,
-                    glyphs: start..glyphs.len(),
-                    face: face_index(faces, item.typeface),
-                    span: item.span,
-                    level: item.level,
-                    paragraph_level: item.paragraph_level,
-                    script: item.script,
-                    spacing: if item.script.takes_letter_spacing() {
-                        let span = &input.spans[item.span];
-                        let asked = span.letter_spacing;
-                        let spacing = asked.unwrap_or_else(|| item.typeface.tracking(span.size));
-                        letter_spacing(input, span.size, spacing)
-                    } else {
-                        0.0
-                    },
-                });
-            });
+                None => {
+                    push_new_item((shaper, items, &mut *glyphs, faces), input, &item);
+                }
+            },
+        );
         if let Some(placeholders) = input.placeholders {
             placeholders.hold(input, resolver, (faces, &mut self.items, &mut self.glyphs));
         }
         // Glyphs spaced closer than their advances overlap past a line's ends.
-        if self.items.iter().any(|item| item.spacing < 0.0) {
+        if shaped.is_some() && self.items.iter().any(|item| item.spacing < 0.0) {
             self.shaper.note_ink_reach(InkReach::Lines);
         }
     }
@@ -591,6 +588,23 @@ impl TextLayouter {
         width: f32,
         layout: &mut LayoutBody,
     ) {
+        let paragraph_level = self.paragraph_level(input, 0);
+        if one_line::try_fill(
+            input,
+            &piece,
+            &mut OneLineScratch {
+                paragraph_level,
+                pending_shaped: self.pending_shaped,
+                pending_hold: self.pending_hold,
+                line_box: &mut self.line_box,
+                shaper: &mut self.shaper,
+                glyphs: &mut self.glyphs,
+                spare_glyphs: &mut self.spare_glyphs,
+            },
+            layout,
+        ) {
+            return;
+        }
         self.built.clear();
         self.pieces.clear();
         self.pieces.push(piece);
@@ -660,9 +674,13 @@ impl TextLayouter {
             flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
-        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
-        let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
+        let reach = InkReach::of_line(
+            baseline - top.layout,
+            height,
+            extent,
+            (&self.pieces, layout.faces()),
+        );
         (bottom, reach)
     }
 

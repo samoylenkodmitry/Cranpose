@@ -43,8 +43,9 @@ impl<T> Pictures<T> {
                     }));
                 }
                 let size = (CHAT_SPINNER_SIZE * 2.) as u32;
-                let svg = resvg::usvg::Tree::from_str(CHAT_SVG, &Default::default())
-                    .expect("bundled chat spinner");
+                let svg =
+                    resvg::usvg::Tree::from_str(CHAT_SVG, &Default::default(), &Default::default())
+                        .expect("bundled chat spinner");
                 let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("spinner bitmap");
                 resvg::render(
                     &svg,

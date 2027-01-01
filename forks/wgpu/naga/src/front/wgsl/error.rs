@@ -316,7 +316,8 @@ impl core::fmt::Display for ExpectedToken<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Error, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, Error, PartialEq)]
 pub enum NumberError {
     #[error("invalid numeric literal format")]
     Invalid,

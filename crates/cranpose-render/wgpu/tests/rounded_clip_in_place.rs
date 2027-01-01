@@ -335,6 +335,8 @@ fn an_avatar_cut_to_its_bounds_near_a_corner_keeps_its_card_on_a_surface() {
         // The avatar's bounds, grown by the slack of what a layer may draw
         // past them, reach the card's corner arc at 5 and at 4: a card drawn
         // in place redraws all its content each frame, where a surface keeps it.
+        // That took 4.25 M GPU cycles of a Mate 20 X's gauntlet frame, where one
+        // cached quad a card takes 3.76 M (#3101 and its revert a0c549a7e).
         for at in [5.0, 4.0] {
             let label = format!("avatar at {at}, root_scale={root_scale}");
             let Some((frames, isolated)) = both_graphs_with_scale(

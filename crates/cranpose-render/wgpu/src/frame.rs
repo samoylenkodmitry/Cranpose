@@ -6,11 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::NodeId;
 use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
-    BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect,
+    BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RoundedCornerShape,
+    RuntimeShader, SubstrateSpec, TileMode, expand_rect, whole,
 };
 
 use crate::{
@@ -34,7 +33,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, EffectLayer, draw_op_z},
+    scene::{DrawOp, EffectLayer, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -54,9 +53,9 @@ pub(crate) struct DeviceRect {
 impl DeviceRect {
     pub(crate) fn from_logical(rect: Rect, scale: f32) -> Self {
         let pixel = |value: f32| {
-            let whole = value.round();
-            if (value - whole).abs() <= value.abs().max(1.0) * f32::EPSILON * 2.0 {
-                whole
+            let near = whole::round(value);
+            if (value - near).abs() <= value.abs().max(1.0) * f32::EPSILON * 2.0 {
+                near
             } else {
                 value
             }
@@ -133,10 +132,10 @@ impl DeviceRect {
 
     // Snaps to whole pixels, growing outward.
     pub(crate) fn snap_out(self) -> Self {
-        let left = self.x.floor();
-        let top = self.y.floor();
-        let right = (self.x + self.width).ceil();
-        let bottom = (self.y + self.height).ceil();
+        let left = whole::floor(self.x);
+        let top = whole::floor(self.y);
+        let right = whole::ceil(self.x + self.width);
+        let bottom = whole::ceil(self.y + self.height);
         Self {
             x: left,
             y: top,
@@ -145,10 +144,10 @@ impl DeviceRect {
         }
     }
 
-    fn pixel_size(self) -> (u32, u32) {
+    pub(crate) fn pixel_size(self) -> (u32, u32) {
         (
-            (self.width.ceil().max(1.0)) as u32,
-            (self.height.ceil().max(1.0)) as u32,
+            whole::ceil(self.width).max(1.0) as u32,
+            whole::ceil(self.height).max(1.0) as u32,
         )
     }
 }
@@ -267,14 +266,9 @@ fn fill_template<'a>(
     scale: f32,
 ) -> PassSegment<'a> {
     PassSegment {
-        scene,
         ops: &[],
         composites: std::slice::from_ref(fill),
-        offset: page.offset,
-        scissor: None,
-        first_run_window: None,
-        transform: SegmentTransform::IDENTITY,
-        scale,
+        ..PassSegment::plain(scene, page.offset, scale)
     }
 }
 
@@ -683,27 +677,23 @@ impl ThroughEffect<'_> {
     }
 }
 
-/// The rounded mask of `placeholder`'s shape over a layer at `layer`, drawn
-/// at `scale`; none when it fills the layer's own shape.
+// The mask keeps the placeholder within the final outline during compilation.
 fn placeholder_mask(
-    placeholder: ShaderPlaceholder,
+    outline: Option<(Rect, RoundedCornerShape)>,
     layer: DeviceRect,
     scale: f32,
 ) -> Option<RoundedCompositeMask> {
-    let shape = placeholder.shape?;
-    let (width, height) = (
-        shape.bounds.width * layer.width,
-        shape.bounds.height * layer.height,
-    );
-    let radius = (shape.corner_radius * scale).clamp(0.0, 0.5 * width.min(height));
+    let (bounds, corners) = outline?;
+    let (width, height) = (bounds.width * layer.width, bounds.height * layer.height);
+    let radii = corners.radii().clockwise();
     Some(RoundedCompositeMask {
         rect: [
-            layer.x + shape.bounds.x * layer.width,
-            layer.y + shape.bounds.y * layer.height,
+            layer.x + bounds.x * layer.width,
+            layer.y + bounds.y * layer.height,
             width,
             height,
         ],
-        radii: [radius; 4],
+        radii: radii.map(|r| (r * scale).clamp(0.0, 0.5 * width.min(height))),
     })
 }
 
@@ -717,9 +707,8 @@ fn clip_to_placeholder(
     layer: DeviceRect,
     scale: f32,
 ) {
-    if let Some(mask) = waiting
-        .and_then(RenderEffect::placeholder)
-        .and_then(|placeholder| placeholder_mask(placeholder, layer, scale))
+    if let Some(mask) =
+        waiting.and_then(|effect| placeholder_mask(effect.placeholder_outline(), layer, scale))
         && let ResolvedCompositeKind::Blit { rounded_mask, .. } = &mut composite.kind
     {
         *rounded_mask = Some(mask);
@@ -739,52 +728,6 @@ fn batched_effect(effect: &RenderEffect) -> Option<BatchedEffect<'_>> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// A backdrop effect waiting for its stage: the device rect it captures,
-/// the effect rect inside it, the pixels its composite may touch, and how it
-/// resolves.
-struct PendingBackdrop<'a> {
-    z: usize,
-    alpha: f32,
-    node_id: Option<NodeId>,
-    key: Option<LayerRasterCacheKey>,
-    capture_rect: DeviceRect,
-    layer_rect: DeviceRect,
-    visible: DeviceRect,
-    effect: &'a RenderEffect,
-    rounded_mask: Option<RoundedCompositeMask>,
-    batched: Option<BatchedEffect<'a>>,
-    stage: usize,
-    support: Option<DeviceRect>,
-}
-
-impl PendingBackdrop<'_> {
-    // The backdrop's slot: at its capture rect, showing its support or what
-    // is visible of it.
-    fn slot(&self, source: CompositeSource) -> CompositeSlot {
-        CompositeSlot {
-            z: self.z,
-            source,
-            dest: self.capture_rect,
-            visible: self.support.unwrap_or(self.visible),
-        }
-    }
-
-    /// Whether `shader`, drawing last in the effect, draws in the final pass
-    /// composited over what is beneath rather than into a texture first.
-    fn composites_tail(&self, shader: &RuntimeShader) -> bool {
-        (self.rounded_mask.is_none() && self.alpha >= 1.0) || shader.batched_source()
-    }
-
-    fn layer_pixel_rect(&self) -> [f32; 4] {
-        [
-            self.layer_rect.x - self.capture_rect.x,
-            self.layer_rect.y - self.capture_rect.y,
-            self.layer_rect.width,
-            self.layer_rect.height,
-        ]
     }
 }
 
@@ -861,66 +804,6 @@ fn log_stage(stage: usize, items: &[PendingBackdrop<'_>]) {
             item.layer_pixel_rect(),
         );
     }
-}
-
-/// Everything a layer scene resolves before its final pass, in the order
-/// it resolves: by z, and at one z a backdrop before the shadow before the
-/// effect range before the child.
-fn plan_backdrop<'a>(
-    backdrop: &'a BackdropLayer,
-    z: usize,
-    scale: f32,
-    window: &Window,
-    capture_bounds: Option<DeviceRect>,
-) -> Option<PendingBackdrop<'a>> {
-    if backdrop.alpha == 0.0 {
-        return None;
-    }
-    let snap = backdrop
-        .snap_anchor
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
-    let rect = backdrop.rect.translate(snap.x, snap.y);
-    let clip = backdrop.clip.map(|clip| clip.translate(snap.x, snap.y));
-    // The effect writes past its rect by the output padding it declares: the
-    // shadow it casts, a rim past its edge.
-    let reach = expand_rect(rect, backdrop.effect.output_padding());
-    let visible = match clip {
-        Some(clip) => reach.intersect(clip)?,
-        None => reach,
-    };
-    let visible = window.cut(DeviceRect::from_logical(visible, scale))?;
-    let support = match output_support(&backdrop.effect) {
-        Some(support) => Some(
-            DeviceRect::from_logical(support.translate(rect.x, rect.y), scale)
-                .intersect(visible)?,
-        ),
-        None => None,
-    };
-    let layer_rect = DeviceRect::from_logical(rect, scale);
-    let expanded = expanded_backdrop_rect(&backdrop.effect, visible, Some(layer_rect), scale);
-    let capture_bounds = capture_bounds.unwrap_or(expanded);
-    let reach = match backdrop.reach {
-        Some(reach) => DeviceRect::from_logical(reach.translate(snap.x, snap.y), scale)
-            .intersect(capture_bounds)?,
-        None => capture_bounds,
-    };
-    let capture_rect = expanded.intersect(reach).unwrap_or(visible).snap_out();
-    Some(PendingBackdrop {
-        z,
-        alpha: backdrop.alpha,
-        node_id: backdrop.node_id,
-        key: None,
-        capture_rect,
-        layer_rect,
-        visible,
-        effect: &backdrop.effect,
-        rounded_mask: backdrop
-            .rounded_clip
-            .map(|clip| rounded_mask(clip, snap, scale)),
-        batched: batched_effect(&backdrop.effect),
-        stage: 0,
-        support,
-    })
 }
 
 fn is_transparent_clear(load_op: Option<wgpu::LoadOp<wgpu::Color>>) -> bool {
@@ -1499,9 +1382,7 @@ fn region_tuple((x, y, width, height): TexelRect) -> (f32, f32, f32, f32) {
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
 use capture::CaptureScratch;
-use stage_plan::{
-    AtlasView, ResolveStages, StageLayout, StagePlanScratch, expanded_backdrop_rect, to_rect,
-};
+use stage_plan::{AtlasView, ResolveStages, StageLayout, StagePlanScratch, to_rect};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -1672,7 +1553,7 @@ fn flush_parts<'s>(
         complete &= push_in_place(
             &mut parts,
             (layer, child),
-            SegmentTransform::IDENTITY,
+            SegmentTransform::Identity,
             target.scale,
             scissor,
             depth,
@@ -1924,14 +1805,17 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         scale: f32,
     ) -> Option<ResolvedComposite> {
         let placeholder = item.effect.placeholder()?;
-        Some(self.placeholder_fill(
-            placeholder.color,
-            item.z,
-            item.layer_rect,
-            item.support.unwrap_or(item.visible),
-            item.alpha,
-            placeholder_mask(placeholder, item.layer_rect, scale).or(item.rounded_mask),
-        ))
+        Some(
+            self.placeholder_fill(
+                placeholder.color,
+                item.z,
+                item.layer_rect,
+                item.support.unwrap_or(item.visible),
+                item.alpha,
+                placeholder_mask(item.effect.placeholder_outline(), item.layer_rect, scale)
+                    .or(item.rounded_mask),
+            ),
+        )
     }
 
     /// The placeholder of `effect` over a child at `layer` that draws nothing
@@ -1948,7 +1832,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Option<ResolvedComposite> {
         let placeholder = effect.placeholder()?;
         uniform_scale_translation(child.transform)?;
-        let mask = placeholder_mask(placeholder, layer, scale)
+        let mask = placeholder_mask(effect.placeholder_outline(), layer, scale)
             .or_else(|| grid_rounded_mask(child, snap, scale));
         Some(self.placeholder_fill(
             placeholder.color,
@@ -2137,11 +2021,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             return;
         }
         let backdrop = &pass.layer.backdrop_layers()[index];
-        let Some(item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
+        let Some(mut item) = plan_backdrop(backdrop, z, pass.scale, window, pass.capture_bounds())
         else {
             return;
         };
-        if self.backdrop_draws_now(&item) {
+        if self.backdrop_draws_now(&mut item) {
             stages.push(item);
         } else if let Some(placeholder) = self.backdrop_placeholder(&item, pass.scale) {
             pass.pending.push(placeholder);
@@ -2174,7 +2058,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         if layer.reads_backdrop(child) {
             self.run_stages(pass, stages)?;
-            if capture::child_needs_page_flush(pass, child, z) {
+            if capture::child_needs_page_flush(pass, child, z, self.surface_budget()) {
                 self.flush_page(pass, z + 1)?;
             }
         }
@@ -2318,14 +2202,9 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let below = pass.pending_below(effect.z_end);
         let own_start = below.partition_point(|composite| composite.z_index < effect.z_start);
         let segment = PassSegment {
-            scene,
             ops: &ops,
             composites: &below[own_start..],
-            offset: [source_rect.x, source_rect.y],
-            scissor: None,
-            first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
-            scale,
+            ..PassSegment::plain(scene, [source_rect.x, source_rect.y], scale)
         };
         let target = PassTarget {
             view: &texture.view,
@@ -2480,11 +2359,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 self.render_child_surface(pass, child, z, grid, shown)?
             }
         };
-        let Some(surface) = resolved else {
+        let Some(mut surface) = resolved else {
             return Ok(());
         };
+        let through = (child, effect);
         let (source, waiting) =
-            match self.surface_through_effect((child, effect), &surface, snap, z, scale, shown)? {
+            match self.surface_through_effect(through, &mut surface, snap, z, scale, shown)? {
                 ThroughEffect::Tail(composite) => {
                     pass.pending.push(composite);
                     return Ok(());
@@ -2532,14 +2412,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         Ok(())
     }
 
-    /// Renders the child's content into its own texture. A child that reads
-    /// its backdrop is never cached and renders every frame, so when it sits
-    /// on the parent's pixel grid (a translation, or a uniform scale it
-    /// renders at) and carries no effect of its own it renders the part of
-    /// its surface the page shows (`shown`, its clip within the target),
-    /// grown by what its glasses read past it (`backdrop_reach`): a card
-    /// wider than the screen costs the screen, and every capture inside it
-    /// follows.
+    /// Renders the child's content into its own texture: all of it, or the
+    /// part `SurfacePlan::of` picks for what the page shows of it (`shown`,
+    /// its clip within the target). A child that reads its backdrop is never
+    /// cached and renders every frame, so a card wider than the screen costs
+    /// the screen, and every capture inside it follows.
     fn render_child_surface(
         &mut self,
         pass: &mut LayerPass<'_>,
@@ -2549,7 +2426,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         shown: DeviceRect,
     ) -> Result<Option<SurfaceRender>, String> {
         let layer = pass.layer;
-        let Some(plan) = SurfacePlan::of((layer, child), pass.scale, grid, shown) else {
+        let budget = self.surface_budget();
+        let Some(plan) = SurfacePlan::of((layer, child), pass.scale, grid, shown, budget) else {
             return Ok(None);
         };
         let retain = match self.source_decision((layer, child), &plan, AdmissionGate::rendered) {
@@ -2558,13 +2436,12 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let beneath = if plan.content_backdrop {
             self.start_page(pass)?;
-            let parent_rect = pass.window().bounds;
-            ensure_sorted_by_key(pass.pending, composite_z);
             let shift = plan.grid_offset.filter(|_| plan.translated);
+            let beneath_all = self.page_beneath_child(pass, z, shown, shift)?;
             capture::beneath_for_child(
                 (pass.layer, &pass.page, pass.scale, pass.beneath.base),
                 (pass.drawn, pass.pending),
-                (child, parent_rect),
+                (child, beneath_all.as_ref()),
                 z,
                 shift,
             )?
@@ -2715,7 +2592,7 @@ mod probe;
 
 #[path = "frame_surface_plan.rs"]
 mod surface_plan;
-use surface_plan::{SurfacePlan, child_surface_rect, scene_bounds};
+use surface_plan::{SurfaceBudget, SurfacePlan, child_surface_rect, scene_bounds};
 
 #[path = "frame_atlas.rs"]
 mod surface_atlas;
@@ -2736,6 +2613,10 @@ use layer_scratch::blocked_coverage;
 
 #[path = "frame_occlusion.rs"]
 mod occlusion;
+
+#[path = "frame_pending_backdrop.rs"]
+mod pending_backdrop;
+use pending_backdrop::{PendingBackdrop, plan_backdrop};
 
 #[path = "frame_projected_child.rs"]
 mod projected_child;
@@ -2760,11 +2641,16 @@ mod foreground_batch;
 #[path = "frame_kept_shader_batch.rs"]
 mod kept_shader_batch;
 
+#[path = "frame_effect_output.rs"]
+mod effect_output;
+
 #[path = "frame_stand_ins.rs"]
 mod stand_ins;
 
 #[path = "frame_shader_layers.rs"]
 mod shader_layers;
+#[path = "frame_shader_place.rs"]
+mod shader_place;
 
 #[path = "frame_surface_sources.rs"]
 pub(crate) mod surface_sources;
@@ -2775,8 +2661,8 @@ mod window_damage;
 pub(crate) use window_damage::{
     Capture, ClearedImages, Damage, DamageRects, DamageRectsPool, DamageRun, FULL_SHARE,
     FrameDamages, FrameWindow, HeadDamage, Held, ImageContent, MAX_DAMAGE_RECTS, OwnSake,
-    OwnedRects, PacketDamage, PresentedImage, Repaint, SharedRects, Since, StandInMark,
-    StandInPixels, SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter, widen,
+    OwnedRects, PacketDamage, Repaint, SharedRects, Since, StandInMark, StandInPixels,
+    SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter, widen,
 };
 
 #[cfg(test)]

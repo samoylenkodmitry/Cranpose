@@ -626,7 +626,7 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             if !fresh {
                 layout.clear_needs_semantics();
             }
-            layout.children.extend_into(child_stack);
+            layout.extend_children_into(child_stack);
             visited.reach = reach;
             visited.state = state;
             true
@@ -740,8 +740,8 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             let known = taken.is_some();
             let mut child = taken.unwrap_or_default();
             if self.child(child_id, peek, frame, &mut child, known)? {
-                if children.capacity() == 0 {
-                    children.reserve_exact((end - index).min(4));
+                if children.len() == children.capacity() {
+                    children.reserve_exact(end - index);
                 }
                 children.push(child);
             }
@@ -749,6 +749,8 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
         if in_place {
             children.truncate(kept);
         }
+        // A list that placed few of its children keeps no room for the others.
+        children.shrink_to(2 * children.len());
         self.child_stack.truncate(first_child);
         Ok(())
     }

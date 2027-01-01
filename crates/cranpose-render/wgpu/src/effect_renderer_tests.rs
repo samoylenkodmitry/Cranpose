@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::*;
 use crate::{
     draw_pass::TrackedPass,
-    frame_graph::{PassContext, WgpuFrameGraph, WgpuFrameGraphExecutor, read_uploaded_bytes},
+    frame_graph::{PassContext, WgpuFrameGraphExecutor, read_uploaded_bytes},
 };
 
 const MODES: [TileMode; 4] = [
@@ -75,9 +75,10 @@ fn capture_effect_batch(
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut graph = WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(None, &[], &[], |recorder| {
+    let mut executor = WgpuFrameGraphExecutor::new();
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |recorder| {
         record(recorder, &target);
+        recorder.record_pass();
         recorder.encoder.copy_texture_to_buffer(
             target.texture().as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -92,10 +93,8 @@ fn capture_effect_batch(
         );
         Ok(())
     });
-    let execution = WgpuFrameGraphExecutor::new()
-        .execute_recorded_graph(device, queue, graph)
-        .expect("effect batch");
-    read_uploaded_bytes(device, &readback, execution.submission)
+    let submission = execution.expect("effect batch").submission;
+    read_uploaded_bytes(device, &readback, submission)
 }
 
 fn patterned_source(device: &wgpu::Device, queue: &wgpu::Queue) -> OffscreenTarget {
@@ -142,7 +141,7 @@ fn mixed_blur_tile_modes_preserve_dynamic_shader_pixels() {
                 &device,
                 PipelineCompiler::inactive(),
                 PipelineCacheTarget::unshared(None),
-                format,
+                (format, AnvFastClear::unneeded()),
                 device.adapter_info().backend,
                 PipelineRecorder::default(),
             );
@@ -185,15 +184,18 @@ fn mixed_blur_tile_modes_preserve_dynamic_shader_pixels() {
     }
 }
 
+// Draws `options` as a pass draws a layer among others, and hands back the
+// layers that it draws as instances.
 fn record_prepared_blit(
     renderer: &mut EffectRenderer,
     recorder: &mut impl FrameCommandRecorder,
     device: &wgpu::Device,
     (source, target): (&OffscreenTarget, &OffscreenTarget),
     options: CompositePassOptions,
-) {
+) -> usize {
+    let mut layers = Vec::new();
     let draw = renderer.prepare_composite_draw(
-        recorder,
+        (recorder, &mut layers),
         device,
         options.load_op,
         &CompositeBatchItem {
@@ -207,7 +209,12 @@ fn record_prepared_blit(
             sample_mode: options.sample_mode,
             depth: None,
         },
+        &options
+            .dest_viewport
+            .expect("test destination")
+            .pixels(options.scissor),
     );
+    let instances = (!layers.is_empty()).then(|| TexelLayer::upload(&layers, recorder, device));
     let mut raw_pass = recorder.begin_color_pass("Blit Test", &target.view, options.load_op);
     let mut pass = TrackedPass::new(
         &mut raw_pass,
@@ -217,121 +224,110 @@ fn record_prepared_blit(
     let texture = source
         .cached_bind_group()
         .expect("prepared composite caches bind group");
-    renderer.draw_prepared_composite(&mut pass, (device, (64, 32)), &draw, texture);
+    renderer.draw_prepared_composite(
+        &mut pass,
+        (device, (64, 32)),
+        (&draw, 0..1),
+        (texture, instances.as_ref()),
+    );
+    layers.len()
 }
 
-fn built(pipeline: &wgpu::RenderPipeline) -> FixedPipelineJob {
-    let pipeline = pipeline.clone();
-    Box::new(move || pipeline)
+fn largest_difference(one: &[u8], other: &[u8]) -> u8 {
+    assert_eq!(one.len(), other.len());
+    let differences = one.iter().zip(other).map(|(a, b)| a.abs_diff(*b));
+    differences.max().unwrap_or(0)
 }
 
 #[test]
-fn blit_specialization_preserves_sampling_masks_and_blending() {
+fn a_layer_drawn_among_others_matches_one_blitted_alone() {
     let (_lock, device, queue) = crate::frame_graph::upload_test_device();
     let source = patterned_source(&device, &queue);
     let backend = device.adapter_info().backend;
-    let modes = [BlendMode::Src, BlendMode::SrcOver, BlendMode::DstOut];
-    for format in [
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
-    ] {
-        let mut renderers = [false, true].map(|reference| {
-            let renderer = EffectRenderer::new(
-                &device,
-                PipelineCompiler::inactive(),
-                PipelineCacheTarget::unshared(None),
-                format,
-                backend,
-                PipelineRecorder::default(),
-            );
-            if reference {
-                for mode in modes {
-                    let dynamic = renderer
-                        .blit_pipeline(&device, mode, CompositeVariant::new(false, PassDepth::Off))
-                        .expect("an inactive compiler builds the blit where it is drawn");
-                    let resources = match mode {
-                        BlendMode::Src => &renderer.blit_pipeline_src,
-                        BlendMode::DstOut => &renderer.blit_pipeline_dst_out,
-                        _ => &renderer.blit_pipeline,
-                    };
-                    resources[1].for_draw(&PipelineRecorder::default(), backend, || built(dynamic));
-                }
-            }
-            renderer
-        });
-        for sample_mode in [CompositeSampleMode::Nearest, CompositeSampleMode::Linear] {
-            for rounded_mask in [
-                None,
-                Some(RoundedCompositeMask {
-                    rect: [2.0, 3.0, 58.0, 25.0],
-                    radii: [3.0, 5.0, 7.0, 9.0],
-                }),
-            ] {
-                for blend_mode in modes {
-                    for phase in [0.0, 0.375] {
-                        for prepared in [false, true] {
-                            let options = CompositePassOptions {
-                                alpha: 0.625,
-                                load_op: wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 0.2,
-                                    g: 0.3,
-                                    b: 0.4,
-                                    a: 0.5,
-                                }),
-                                scissor: Some((1, 2, 61, 28)),
-                                rounded_mask,
-                                blend_mode,
-                                dest_viewport: Some(BlitDest {
-                                    rect: (phase, phase, 64.0 - phase, 32.0 - phase),
-                                    target: (64, 32),
-                                }),
-                                source_viewport: Some((3.0 + phase, 7.0 + phase, 13.0, 17.0)),
-                                sample_mode,
-                            };
-                            let captures: Vec<_> = renderers
-                                .iter_mut()
-                                .map(|renderer| {
-                                    capture_effect_batch(
-                                        &device,
-                                        &queue,
-                                        format,
-                                        |recorder, target| {
-                                            if prepared {
-                                                record_prepared_blit(
-                                                    renderer,
-                                                    recorder,
-                                                    &device,
-                                                    (&source, target),
-                                                    options,
-                                                );
-                                            } else {
-                                                renderer.encode_composite_to_view_pass(
-                                                    recorder,
-                                                    &device,
-                                                    &source,
-                                                    &target.view,
-                                                    options,
-                                                );
-                                            }
-                                        },
-                                    )
-                                })
-                                .collect();
-                            let differing = captures[0]
-                                .iter()
-                                .zip(&captures[1])
-                                .filter(|(a, b)| a != b)
-                                .count();
-                            assert_eq!(
-                                differing, 0,
-                                "format={format:?} sample={sample_mode:?} mask={rounded_mask:?} blend={blend_mode:?} phase={phase} prepared={prepared}"
-                            );
-                        }
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = EffectRenderer::new(
+        &device,
+        PipelineCompiler::inactive(),
+        PipelineCacheTarget::unshared(None),
+        (format, AnvFastClear::unneeded()),
+        backend,
+        PipelineRecorder::default(),
+    );
+    let stretched = |phase: f32| {
+        (
+            (phase, phase, 64.0 - phase, 32.0 - phase),
+            Some((3.0 + phase, 7.0 + phase, 13.0, 17.0)),
+        )
+    };
+    let copied = Some((3.0, 7.0, 13.0, 17.0));
+    let places = [
+        stretched(0.0),
+        stretched(0.375),
+        ((5.0, 3.0, 13.0, 17.0), copied),
+        ((-4.0, 20.0, 13.0, 17.0), copied),
+        ((0.0, 0.0, 64.0, 32.0), None),
+    ];
+    let radii = [[3.0, 5.0, 7.0, 6.0], [4.5; 4], [0.0; 4]];
+    let mut instances = 0;
+    for (place, (rect, texels)) in places.into_iter().enumerate() {
+        let inset = [rect.0 + 0.25, rect.1 + 0.5, rect.2 - 0.6, rect.3 - 0.9];
+        let masks = [[rect.0, rect.1, rect.2, rect.3], inset]
+            .into_iter()
+            .flat_map(|rect| radii.map(|radii| Some(RoundedCompositeMask { rect, radii })));
+        for rounded_mask in std::iter::once(None).chain(masks) {
+            for sample_mode in [CompositeSampleMode::Nearest, CompositeSampleMode::Linear] {
+                for blend_mode in [BlendMode::Src, BlendMode::SrcOver, BlendMode::DstOut] {
+                    for scissor in [None, Some((1, 5, 12, 21))] {
+                        let options = CompositePassOptions {
+                            alpha: 0.625,
+                            load_op: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.2,
+                                g: 0.3,
+                                b: 0.4,
+                                a: 0.5,
+                            }),
+                            scissor,
+                            rounded_mask,
+                            blend_mode,
+                            dest_viewport: Some(BlitDest {
+                                rect,
+                                target: (64, 32),
+                            }),
+                            source_viewport: texels,
+                            sample_mode,
+                        };
+                        let alone =
+                            capture_effect_batch(&device, &queue, format, |recorder, target| {
+                                renderer.encode_composite_to_view_pass(
+                                    recorder,
+                                    &device,
+                                    &source,
+                                    &target.view,
+                                    options,
+                                );
+                            });
+                        let among =
+                            capture_effect_batch(&device, &queue, format, |recorder, target| {
+                                instances += record_prepared_blit(
+                                    &mut renderer,
+                                    recorder,
+                                    &device,
+                                    (&source, target),
+                                    options,
+                                );
+                            });
+                        let apart = largest_difference(&alone, &among);
+                        assert!(
+                            apart <= 1,
+                            "place={place} sample={sample_mode:?} mask={rounded_mask:?} \
+                             blend={blend_mode:?} scissor={scissor:?}: {apart} apart"
+                        );
                     }
                 }
             }
         }
     }
+    assert_eq!(instances > 0, backend != wgpu::Backend::Gl);
 }
 
 #[test]
@@ -341,7 +337,7 @@ fn cached_blur_kernels_preserve_fractional_radii_axes_and_eviction() {
         &device,
         PipelineCompiler::inactive(),
         PipelineCacheTarget::unshared(None),
-        wgpu::TextureFormat::Rgba8Unorm,
+        (wgpu::TextureFormat::Rgba8Unorm, AnvFastClear::unneeded()),
         device.adapter_info().backend,
         PipelineRecorder::default(),
     );

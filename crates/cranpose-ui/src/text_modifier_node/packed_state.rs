@@ -58,12 +58,21 @@ pub(super) struct PackedTextState {
 }
 
 #[inline]
-pub(super) fn encode_density_id(density: Density) -> (u8, bool) {
-    let id = intern_density(density);
-    match u8::try_from(id) {
-        Ok(small) if small != DENSITY_ID_RARE => (small, false),
-        _ => (DENSITY_ID_RARE, true),
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "id < DENSITY_ID_RARE (< 255) always fits u8"
+)]
+pub(super) const fn encode_known_density_id(id: u16) -> (u8, bool) {
+    if id < DENSITY_ID_RARE as u16 {
+        (id as u8, false)
+    } else {
+        (DENSITY_ID_RARE, true)
     }
+}
+
+#[inline]
+pub(super) fn encode_density_id(density: Density) -> (u8, bool) {
+    encode_known_density_id(intern_density(density))
 }
 
 #[inline]
@@ -108,48 +117,50 @@ fn encode_overflow(overflow: crate::text::TextOverflow) -> (u8, Option<f32>) {
 #[inline(never)]
 fn box_rare_text_options(
     scale_down_min_sp: f32,
-    max_lines: u32,
-    min_lines: u16,
-    rare_density: Density,
+    max_lines: usize,
+    min_lines: usize,
+    known_density_id: u16,
     annotated_with_handlers: Option<AnnotatedString>,
 ) -> Box<RareTextOptions> {
     Box::new(RareTextOptions {
         scale_down_min_sp,
-        max_lines,
-        min_lines,
-        rare_density,
+        max_lines: u32::try_from(max_lines).unwrap_or(u32::MAX),
+        min_lines: u16::try_from(min_lines).unwrap_or(u16::MAX),
+        rare_density: crate::density::density_by_id(known_density_id),
         annotated_with_handlers,
     })
 }
 
 #[inline]
-pub(super) fn pack_text_state(
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "inline max_lines and min_lines are bounds-checked below u8 rare sentinels"
+)]
+pub(super) fn pack_text_state_with_density_id(
     text: AnnotatedString,
     options: TextLayoutOptions,
-    density: Density,
+    known_density_id: u16,
 ) -> PackedTextState {
     let (overflow_kind, scale_down) = encode_overflow(options.overflow);
-    let max_lines_u32 = u32::try_from(options.max_lines).unwrap_or(u32::MAX);
-    let min_lines_u16 = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
-    let max_inline = if max_lines_u32 == u32::MAX {
+    let max_inline = if options.max_lines == usize::MAX {
         MAX_LINES_UNBOUNDED
-    } else if max_lines_u32 > 0 && max_lines_u32 < u32::from(MAX_LINES_RARE) {
-        u8::try_from(max_lines_u32).unwrap_or(MAX_LINES_RARE)
+    } else if options.max_lines > 0 && options.max_lines < usize::from(MAX_LINES_RARE) {
+        options.max_lines as u8
     } else {
         MAX_LINES_RARE
     };
-    let min_inline = if min_lines_u16 < u16::from(MIN_LINES_RARE) {
-        u8::try_from(min_lines_u16).unwrap_or(MIN_LINES_RARE)
+    let min_inline = if options.min_lines < usize::from(MIN_LINES_RARE) {
+        options.min_lines as u8
     } else {
         MIN_LINES_RARE
     };
-    let (density_id, density_is_rare) = encode_density_id(density);
-    let has_handlers = text.has_clickable_links();
-    let (content, annotated_with_handlers) = if has_handlers {
+    let (density_id, density_is_rare) = encode_known_density_id(known_density_id);
+    let (content, annotated_with_handlers) = if text.has_clickable_links() {
         (Arc::clone(text.render_string()), Some(text))
     } else {
         (text.into_render_string(), None)
     };
+    let has_handlers = annotated_with_handlers.is_some();
     let rare = (scale_down.is_some()
         || max_inline == MAX_LINES_RARE
         || min_inline == MIN_LINES_RARE
@@ -158,9 +169,9 @@ pub(super) fn pack_text_state(
         .then(|| {
             box_rare_text_options(
                 scale_down.unwrap_or(1.0),
-                max_lines_u32,
-                min_lines_u16,
-                density,
+                options.max_lines,
+                options.min_lines,
+                known_density_id,
                 annotated_with_handlers,
             )
         });
@@ -172,4 +183,13 @@ pub(super) fn pack_text_state(
         min_lines_and_wrap: encode_min_lines_and_wrap(min_inline, options.soft_wrap),
         rare,
     }
+}
+
+#[inline]
+pub(super) fn pack_text_state(
+    text: AnnotatedString,
+    options: TextLayoutOptions,
+    density: Density,
+) -> PackedTextState {
+    pack_text_state_with_density_id(text, options, intern_density(density))
 }

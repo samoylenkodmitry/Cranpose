@@ -7,11 +7,14 @@ use cranpose_render_common::{
     scene_store::{ItemRef, LayerEntry, LayerRef},
     space::{EyeView, SeenSurface, SpaceTree, scene_of},
 };
+use smallvec::SmallVec;
 
 use super::{
-    LayerMotion, MeshChild, MeshChildren, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings,
-    collect_child, collect_inline, collect_isolated_child, collect_owned_leaf,
-    layer_has_pixel_sensitive_subtree, push_content,
+    LayerMotion, MeshChild, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings, collect_child,
+    collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
+    owned_leaf::{LeafSnap, collect_owned_leaf},
+    push_content::push_content,
+    rigid_snap::ContentMotion,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};
 
@@ -64,7 +67,7 @@ pub(super) fn collect_space_children(
     layer: LayerRef<'_>,
     motion: &mut LayerMotion,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     // Only a scene outside every other scene's space shows to the window;
     // one inside is a doorway its window scene draws.
@@ -86,7 +89,7 @@ pub(super) fn collect_space_children(
     let mut has_pixel_sensitive_subtree = context.settings.wants_pixel_sensitive
         && (layer.own_draw_facts().pixel_sensitive
             || (is_window_scene && pending.is_none() && layer_has_pixel_sensitive_subtree(layer)));
-    let allow_rigid_snap = context.translated || !layer.motion_context_animated();
+    let snap = LeafSnap::for_layer(layer, ContentMotion::from(context.translated));
     for entry in layer.entries() {
         let child = match entry {
             LayerEntry::OwnedLeaf(leaf) => {
@@ -94,7 +97,7 @@ pub(super) fn collect_space_children(
                     layer,
                     leaf,
                     (layer.content_offset(), layer.store().items(layer.id())),
-                    (&context, content, allow_rigid_snap),
+                    (&context, snap),
                     out,
                 );
                 continue;
@@ -107,7 +110,7 @@ pub(super) fn collect_space_children(
                     collect_seen_surfaces(&draw, view, motion, &context, out);
                 }
                 !(in_space && child_layer.graphics_layer().space.is_some())
-                    && collect_child(child_layer, motion, &context, out)
+                    && collect_child(child_layer, motion, (&context, None), out)
             }
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &context, out),
             ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
@@ -127,24 +130,31 @@ fn collect_seen_surfaces(
     view: EyeView<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
-    let mesh_child = |seen: SeenSurface<'_>| {
-        Arc::new(MeshChild {
-            scene: Arc::clone(draw),
-            surface: seen.surface,
-            content: seen.content,
-            seen: seen.seen,
-        })
+    let mesh_child = |seen: SeenSurface<'_>| MeshChild {
+        scene: Arc::clone(draw),
+        surface: seen.surface,
+        content: seen.content,
+        seen: seen.seen,
     };
-    let mut surfaces = view.surfaces.into_iter().peekable();
+    let mut surfaces = view.surfaces.into_iter();
     while let Some(owner) = surfaces.next() {
         let layer = owner.layer;
-        let mut meshes = MeshChildren::new();
+        let more = surfaces
+            .as_slice()
+            .iter()
+            .take_while(|next| next.mesh != 0)
+            .count();
+        let mut meshes = SmallVec::with_capacity(1 + more);
         meshes.push(mesh_child(owner));
-        while let Some(more) = surfaces.next_if(|next| next.mesh != 0) {
-            meshes.push(mesh_child(more));
-        }
-        collect_isolated_child(&Visit::of(layer), motion, context, meshes, out);
+        meshes.extend(surfaces.by_ref().take(more).map(mesh_child));
+        collect_isolated_child(
+            &Visit::of(layer),
+            motion,
+            context,
+            Some(Arc::new(meshes)),
+            out,
+        );
     }
 }

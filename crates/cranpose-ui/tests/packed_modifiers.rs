@@ -723,3 +723,97 @@ fn text_with_symmetric_and_asymmetric_padding_preserves_content_rect_and_backgro
         "asymmetric padded draw preserved"
     );
 }
+
+#[test]
+fn packed_full_float_background_matches_between_scene_and_modifier_slices() {
+    let full_color = Color(1.0 / 7.0, 0.35, 0.75, 1.0);
+    let cases = [
+        (Modifier::empty().background(full_color), true),
+        (
+            Modifier::empty()
+                .size_points(40.0, 20.0)
+                .background(full_color)
+                .rounded_corners(6.0),
+            true,
+        ),
+        (
+            Modifier::empty()
+                .rounded_corners(6.0)
+                .background(full_color),
+            true,
+        ),
+        (
+            Modifier::empty()
+                .background(full_color)
+                .size_points(40.0, 20.0)
+                .rounded_corners(6.0),
+            false,
+        ),
+    ];
+    for (modifier, expect_inline) in cases {
+        let mut composition = cranpose_ui::run_test_composition(move || {
+            Box(modifier.clone(), BoxSpec::default(), || {});
+        });
+        let root = composition.root().expect("composition root");
+        composition
+            .with_runtime_applier(|applier| {
+                cranpose_ui::measure_layout_with_options(
+                    applier,
+                    root,
+                    VIEWPORT,
+                    cranpose_ui::MeasureLayoutOptions {
+                        collect_semantics: false,
+                        build_layout_tree: false,
+                    },
+                )
+            })
+            .expect("measure layout");
+        let (scene_color, scene_shape, mod_color, mod_shape) = composition
+            .applier_mut()
+            .with_node::<LayoutNode, _>(root, |node| {
+                let size = node.layout_state().size();
+                node.update_modifier_slices();
+                let guard = node.scene_slices();
+                let scene_slices = guard.as_slices();
+                let (scene_color, scene_shape) = if let Some(bg) = scene_slices.single_background()
+                {
+                    (bg.color(), bg.shape_in(size))
+                } else {
+                    #[cfg(not(feature = "inspection"))]
+                    assert!(
+                        !expect_inline,
+                        "full-float packed background with adjacent radius synthesizes inline"
+                    );
+                    #[cfg(feature = "inspection")]
+                    let _ = expect_inline;
+                    let cranpose_ui::DrawCommand::Background(bg) =
+                        &scene_slices.general_draw_commands()[0]
+                    else {
+                        panic!("expected background draw command in general scene slices");
+                    };
+                    (bg.color(), bg.shape_in(size))
+                };
+                let slices = node.modifier_slices();
+                let cranpose_ui::DrawCommand::Background(mod_bg) = &slices.draw_commands()[0]
+                else {
+                    panic!("expected background draw command");
+                };
+                (
+                    scene_color,
+                    scene_shape,
+                    mod_bg.color(),
+                    mod_bg.shape_in(size),
+                )
+            })
+            .expect("subject layout node");
+        assert_eq!(scene_color, full_color, "inline full-float color preserved");
+        assert_eq!(
+            scene_color, mod_color,
+            "scene_slices and modifier_slices colors match"
+        );
+        assert_eq!(
+            scene_shape, mod_shape,
+            "scene_slices and modifier_slices shapes match"
+        );
+    }
+}

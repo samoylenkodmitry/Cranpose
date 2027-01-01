@@ -5,6 +5,14 @@ fn quads(count: usize) -> Vec<GlyphInstance> {
     vec![bytemuck::Zeroable::zeroed(); count]
 }
 
+impl GlyphRunArena {
+    fn insert(&mut self, device: &wgpu::Device, quads: Vec<GlyphInstance>) -> Option<GlyphRunSpan> {
+        let start = self.staged_instances.len();
+        self.staged_instances.extend(quads);
+        self.place_staged(device, start)
+    }
+}
+
 fn copied_arena() -> GlyphRunArena {
     GlyphRunArena::new(UploadMode::Copied)
 }
@@ -135,8 +143,8 @@ fn arena_frame(
     let mut spans = Vec::new();
     let mut readbacks = Vec::new();
     let mut executor = crate::frame_graph::WgpuFrameGraphExecutor::new();
-    let mut graph = crate::frame_graph::WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(Some("glyph runs"), &[], &[], |context| {
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |context| {
+        context.record_pass();
         spans = body(arena);
         arena.stage_pending(device, context);
         for span in &spans {
@@ -158,10 +166,7 @@ fn arena_frame(
         }
         Ok(())
     });
-    let submission = executor
-        .execute_recorded_graph(device, queue, graph)
-        .expect("the frame submits")
-        .submission;
+    let submission = execution.expect("the frame submits").submission;
     spans
         .into_iter()
         .zip(readbacks)
@@ -176,10 +181,10 @@ fn arena_frame(
 #[test]
 fn a_mapped_arena_writes_each_run_whole_and_leaves_earlier_frames_runs_alone() {
     let (_lock, device, queue) = upload_test_device();
-    if UploadMode::for_device(&device) != UploadMode::Mapped {
+    if UploadMode::for_device(&device) != UploadMode::MAPPED {
         return;
     }
-    let mut arena = GlyphRunArena::new(UploadMode::Mapped);
+    let mut arena = GlyphRunArena::new(UploadMode::MAPPED);
     let first = arena_frame(&device, &queue, &mut arena, |arena| {
         [(300, 1), (40, 2)]
             .map(|(count, byte)| arena.insert(&device, filled(count, byte)).expect("a run"))

@@ -76,6 +76,9 @@ pub(crate) struct GpuContextSlot {
 
 pub(crate) struct GpuContextCell {
     current: RefCell<Option<GpuContext>>,
+    // Waits for the device that opens, for a composition that reads the
+    // context before the host has set it.
+    opened: Option<Box<dyn Fn() -> Option<GpuContext>>>,
     state: RefCell<Option<OwnedMutableState<Option<GpuContext>>>>,
     replaceable: bool,
 }
@@ -85,6 +88,7 @@ impl GpuContextSlot {
         Self {
             inner: Rc::new(GpuContextCell {
                 current: RefCell::new(Some(gpu)),
+                opened: None,
                 state: RefCell::new(None),
                 replaceable: false,
             }),
@@ -104,24 +108,41 @@ impl GpuContextSlot {
     reason = "replacement methods only compile on hosts that recover lost devices"
 )]
 impl GpuContextSlot {
+    #[cfg(any(
+        feature = "desktop-shell",
+        all(feature = "ios", target_os = "ios"),
+        cranpose_web_runtime,
+        test
+    ))]
     pub(crate) fn replaceable(gpu: Option<GpuContext>) -> Self {
+        Self::with(gpu, None)
+    }
+
+    #[cfg(any(all(feature = "android", target_os = "android"), test))]
+    pub(crate) fn opening(opened: impl Fn() -> Option<GpuContext> + 'static) -> Self {
+        Self::with(None, Some(Box::new(opened)))
+    }
+
+    fn with(gpu: Option<GpuContext>, opened: Option<Box<dyn Fn() -> Option<GpuContext>>>) -> Self {
         Self {
             inner: Rc::new(GpuContextCell {
                 current: RefCell::new(gpu),
+                opened,
                 state: RefCell::new(None),
                 replaceable: true,
             }),
         }
     }
 
+    // Whether `gpu` replaces another device, whose resources are gone.
     pub(crate) fn set(&self, gpu: GpuContext) -> bool {
-        {
+        let replaced = {
             let mut current = self.inner.current.borrow_mut();
             if current.as_ref() == Some(&gpu) {
                 return false;
             }
-            *current = Some(gpu.clone());
-        }
+            current.replace(gpu.clone()).is_some()
+        };
         let handle = self
             .inner
             .state
@@ -131,7 +152,7 @@ impl GpuContextSlot {
         if let Some(handle) = handle {
             handle.set(Some(gpu));
         }
-        true
+        replaced
     }
 }
 
@@ -139,6 +160,10 @@ impl GpuContextCell {
     fn read(&self, runtime: RuntimeHandle) -> Option<GpuContext> {
         if let Some(handle) = self.state.borrow().as_ref().map(OwnedMutableState::handle) {
             return handle.get();
+        }
+        if self.current.borrow().is_none() {
+            let opened = self.opened.as_ref().and_then(|opened| opened());
+            self.current.replace(opened);
         }
         let initial = self.current.borrow().clone();
         if self.replaceable {

@@ -14,8 +14,8 @@ use cranpose_services::system_bar_icons;
 use cranpose_ui::run_test_composition;
 use cranpose_ui_graphics::Color;
 
-// The bars belong to the process, so one test at a time asks for icons.
-fn system_bars() -> MutexGuard<'static, ()> {
+// The bars belong to the process, so one test at a time shows a theme or asks for icons.
+pub(crate) fn system_bars() -> MutexGuard<'static, ()> {
     static BARS: Mutex<()> = Mutex::new(());
     BARS.lock().unwrap_or_else(PoisonError::into_inner)
 }

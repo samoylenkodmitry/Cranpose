@@ -2,16 +2,22 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     bidi_level::BidiLevel,
-    body_lines::{BodyLines, RunSlice, SingleLineContext},
+    body_lines::{BodyLines, RunSlice},
     glyph_ink::InkReach,
+    glyph_scratch::GlyphScratch,
     index_range::{narrow, widen},
     laid_glyphs::{LaidGlyphs, RunGlyphs},
+    layout_input::LayoutInput,
     paragraph::TextAlign,
+    single_line_run::SingleLineContext,
     small_one::{SmallOne, SmallOneWord},
     synthesized_style::SynthesizedStyle,
     text_layout::{GlyphRun, LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub(crate) mod short_ascii;
 
 const FLAG_DID_OVERFLOW_HEIGHT: u8 = 1 << 0;
 const FLAG_RTL: u8 = 1 << 1;
@@ -25,6 +31,12 @@ const HOLD_NONE: u8 = 0;
 const HOLD_ALL: u8 = 1;
 const HOLD_FROM_WIDEST: u8 = 2;
 const HOLD_EXTRA: u8 = 3;
+// High byte of `BodyLines::meta`: bits 0..=1 hold `InkReach`; bits 2..=3 cache
+// `synthesizes` and `has_glyphs` so `TextLayoutBody::to_layout` reads them in
+// two bit tests without walking `BodyLines` or `LaidGlyphs`.
+const META_INK_MASK: u8 = 0b11;
+const META_SYNTHESIZES: u8 = 1 << 2;
+const META_HAS_GLYPHS: u8 = 1 << 3;
 
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
@@ -103,7 +115,7 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn ink_reach(&self) -> InkReach {
-        match self.lines.meta().to_le_bytes()[1] {
+        match self.lines.meta().to_le_bytes()[1] & META_INK_MASK {
             1 => InkReach::Lines,
             2 => InkReach::Glyphs,
             _ => InkReach::Within,
@@ -112,13 +124,36 @@ impl LayoutBody {
 
     #[inline]
     pub(crate) fn set_ink_reach(&mut self, reach: InkReach) {
-        let [flags, _] = self.lines.meta().to_le_bytes();
+        let [flags, high] = self.lines.meta().to_le_bytes();
         let encoded = match reach {
             InkReach::Within => 0,
             InkReach::Lines => 1,
             InkReach::Glyphs => 2,
         };
-        self.lines.set_meta(u16::from_le_bytes([flags, encoded]));
+        let next = (high & !META_INK_MASK) | encoded;
+        self.lines.set_meta(u16::from_le_bytes([flags, next]));
+    }
+
+    #[inline]
+    pub(crate) fn draw_flags(&self) -> (bool, bool) {
+        let high = self.lines.meta().to_le_bytes()[1];
+        (
+            (high & META_SYNTHESIZES) != 0,
+            (high & META_HAS_GLYPHS) != 0,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn set_draw_flags(&mut self, (synthesizes, has_glyphs): (bool, bool)) {
+        let [flags, high] = self.lines.meta().to_le_bytes();
+        let mut next = high & !(META_SYNTHESIZES | META_HAS_GLYPHS);
+        if synthesizes {
+            next |= META_SYNTHESIZES;
+        }
+        if has_glyphs {
+            next |= META_HAS_GLYPHS;
+        }
+        self.lines.set_meta(u16::from_le_bytes([flags, next]));
     }
 
     #[inline]
@@ -220,8 +255,55 @@ impl LayoutBody {
     }
 
     #[inline]
+    pub(crate) fn id(&self) -> u32 {
+        self.lines.id()
+    }
+
+    #[inline]
+    pub(crate) fn set_id(&mut self, id: u32) {
+        self.lines.set_id(id);
+    }
+
+    #[inline]
     pub(crate) fn advance(&self) -> f32 {
         self.advance
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn max_widths_kept_at(&self, min_width: f32, wrap: f32, width: f32) -> (f32, f32) {
+        if !self.follows_max() {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else if width >= self.content_width.max(min_width) {
+            (width, f32::INFINITY)
+        } else if let Some(hold) = self
+            .hold()
+            .filter(|_| self.line_width().max(min_width) <= wrap)
+        {
+            let low = hold.min.max(width);
+            let high = hold.max.min(self.content_width).next_down();
+            if low <= high {
+                (low, high)
+            } else {
+                (wrap, wrap)
+            }
+        } else {
+            (wrap, wrap)
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn holds_wrap(&self, current_wrap: f32, target_wrap: f32) -> bool {
+        match self.hold() {
+            Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
+            None => target_wrap.to_bits() == current_wrap.to_bits(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn holds_all_finite_wrap(&self, min_width: f32) -> bool {
+        (self.flags() & (HOLD_MASK | FLAG_FOLLOWS_MAX)) == (HOLD_ALL << HOLD_SHIFT)
+            && min_width.is_finite()
+            && self.content_width.is_finite()
     }
 
     #[inline]
@@ -331,8 +413,29 @@ impl LayoutBody {
         })
     }
 
+    // Direct plain run for a single compact line and face without offsets:
+    // skips `LayoutLine`, `RunSlice`, `LineRun`, and the `glyph_runs` closure.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn single_plain_run(&self) -> Option<crate::text_layout::PlainGlyphRun<'_>> {
+        if let BodyLines::Single { single, .. } = &self.lines
+            && let Some(typeface) = self.first_face.as_ref()
+            && let LaidGlyphs::Plain(glyphs) = &self.glyphs
+        {
+            let scale = single.size / f32::from(typeface.units_per_em());
+            let plain = glyphs.all().plain_glyphs(single.left, scale)?;
+            return Some(crate::text_layout::PlainGlyphRun {
+                typeface,
+                size: single.size,
+                baseline: single.baseline,
+                glyphs: plain,
+            });
+        }
+        None
+    }
+
     // The width the lines wrap at between `min_width` and `max_width`, as
     // Compose's `finalMaxWidth` gives it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn wrap_width(&self, min_width: f32, max_width: f32) -> f32 {
         let max_width = if self.follows_max() {
             max_width
@@ -350,12 +453,22 @@ impl LayoutBody {
     // The width of the paragraph between `min_width` and `max_width`: the
     // width its lines wrap at, save that lines that wrap take the widest of
     // them when Compose's `width` does.
+    #[inline]
     pub(crate) fn width_between(&self, min_width: f32, max_width: f32) -> f32 {
         self.width_at(self.wrap_width(min_width, max_width), min_width)
     }
 
     // `width_between` for `wrap`, the width its lines wrap at.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn width_at(&self, wrap: f32, min_width: f32) -> f32 {
+        if self.lines.is_single() {
+            wrap
+        } else {
+            self.width_at_non_single(wrap, min_width)
+        }
+    }
+
+    fn width_at_non_single(&self, wrap: f32, min_width: f32) -> f32 {
         if self.lines.len() == 1 {
             wrap
         } else {
@@ -375,7 +488,7 @@ impl LayoutBody {
         &self,
         from: usize,
         range: &std::ops::Range<usize>,
-        out: &mut crate::glyph_scratch::GlyphScratch,
+        out: &mut GlyphScratch,
     ) -> usize {
         self.glyphs.take(from..self.shaped_len(), range, out)
     }
@@ -386,6 +499,63 @@ impl LayoutBody {
             self.glyphs.run(run.glyphs.range()),
             &self.faces()[widen(run.face)],
         )
+    }
+
+    // Compact visual fingerprint of `line` (horizontal placement, width,
+    // stretch, and text byte length), ignoring vertical baseline so shifted
+    // suffixes still match across consecutive frames.
+    pub(crate) fn line_fingerprint(&self, line: usize) -> u64 {
+        if line >= self.lines.len() {
+            return 0;
+        }
+        let l = self.line(line);
+        let a = u64::from(l.left.to_bits()) | (u64::from(l.width.to_bits()) << 32);
+        let b = u64::from(l.stretch.to_bits()) | ((l.text.range().len() as u64) << 32);
+        a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.rotate_left(17)
+    }
+
+    // Whether `line` in `self` and `other_line` in `other` place identical
+    // glyphs, advances, offsets, typefaces, sizes, horizontal geometry, and
+    // spacing, apart from vertical baseline position.
+    pub(crate) fn line_matches_glyphs(&self, line: usize, other: &Self, other_line: usize) -> bool {
+        if line >= self.lines.len()
+            || other_line >= other.lines.len()
+            || self.glyphs.has_offsets()
+            || other.glyphs.has_offsets()
+            || self.faces() != other.faces()
+        {
+            return false;
+        }
+        let a = self.line(line);
+        let b = other.line(other_line);
+        if a.left.to_bits() != b.left.to_bits()
+            || a.width.to_bits() != b.width.to_bits()
+            || a.stretch.to_bits() != b.stretch.to_bits()
+            || a.level != b.level
+            || a.flags.is_ellipsized() != b.flags.is_ellipsized()
+        {
+            return false;
+        }
+        let a_runs = self.line_runs(line);
+        let b_runs = other.line_runs(other_line);
+        if a_runs.len() != b_runs.len() {
+            return false;
+        }
+        for i in 0..a_runs.len() {
+            let (ra, rb) = (&a_runs[i], &b_runs[i]);
+            let ga = ra.glyphs.range();
+            let gb = rb.glyphs.range();
+            if !run_matches_geometry(ra, rb)
+                || ga.len() != gb.len()
+                || !self.glyphs.run(ga).matches_visual(
+                    other.glyphs.run(gb),
+                    ra.text.start() as i64 - rb.text.start() as i64,
+                )
+            {
+                return false;
+            }
+        }
+        true
     }
 
     #[inline]
@@ -401,6 +571,62 @@ impl LayoutBody {
             self.lines
                 .extras()
                 .map_or(&[], |extras| extras.faces.as_slice())
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn new_short_ascii(
+        face: Typeface,
+        glyphs: LaidGlyphs,
+        single: crate::single_line_run::SingleLineRun,
+        meta: u16,
+        metrics: short_ascii::ShortAsciiMetrics,
+    ) -> Self {
+        Self {
+            first_face: Some(face),
+            glyphs,
+            lines: BodyLines::from_single(single, meta, crate::text_layout::next_id()),
+            glyph_reach: metrics.glyph_reach,
+            widest: metrics.widest,
+            height: metrics.height,
+            advance: metrics.advance,
+            content_width: metrics.content_width,
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, mut made: Self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.refill(std::mem::take(&mut made.lines), made.line_context());
+        made.lines = lines;
+        *self = made;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn finish_short_ascii_rare(&mut self, rare: short_ascii::ShortAsciiRare) {
+        if let Some(hold) = rare.hold {
+            self.lines.extras_mut().hold = Some(hold);
+        }
+        if let Some(bold_size) = rare.synthesized_bold {
+            self.lines.extras_mut().synthesized_bold = Some(bold_size);
+        }
+        let aligned = !matches!(
+            rare.align,
+            TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+        );
+        if aligned {
+            self.align_lines(rare.wrap, rare.align);
+        }
+        if rare.ink_reach == InkReach::Glyphs {
+            crate::text_layout::update_glyph_reach(self, InkReach::Glyphs);
+        } else if aligned {
+            let (left, right) = self.lines_reach();
+            self.glyph_reach.x = left;
+            self.glyph_reach.width = right - left;
         }
     }
 
@@ -476,6 +702,32 @@ impl LayoutBody {
         }
     }
 
+    // Takes newly shaped glyphs from `glyphs` into `self` (using `spare_glyphs`
+    // storage), keeping existing glyphs on a relayout that added none.
+    pub(crate) fn take_glyphs(&mut self, glyphs: &mut GlyphScratch, spare_glyphs: &mut LaidGlyphs) {
+        if self.glyphs.len() != glyphs.len() {
+            self.glyphs = LaidGlyphs::new_in(glyphs, std::mem::take(spare_glyphs));
+        }
+        glyphs.end_text();
+    }
+
+    // Records `pending_hold` adjusted for rounding slack and aligns lines that
+    // do not stay at their indents.
+    pub(crate) fn finish_hold_and_align(
+        &mut self,
+        input: &LayoutInput<'_>,
+        pending_hold: Option<WidthRange>,
+    ) {
+        let slack = input.lengths.fit_slack();
+        self.set_hold(pending_hold.map(|hold| slack.map_or(hold, |slack| hold.less(slack))));
+        // New lines start at their indents, unstretched.
+        let align = input.paragraph.text_align;
+        if !self.keeps_lines_at_indent(align) {
+            let width = self.width_between(input.min_width, input.max_width);
+            self.align_lines(width, align);
+        }
+    }
+
     // Empties the body, keeping the storage of all but its shared glyphs.
     pub(crate) fn clear(&mut self) {
         self.first_face = None;
@@ -486,7 +738,8 @@ impl LayoutBody {
         self.height = 0.0;
         self.advance = 0.0;
         self.content_width = 0.0;
-        self.set_flags(0);
+        self.set_id(0);
+        self.lines.set_meta(0);
     }
 
     // Gives back the room of the faces, lines and runs past four times their
@@ -504,6 +757,17 @@ impl LayoutBody {
     #[inline(never)]
     fn give_back_spilled_room(&mut self) {
         self.lines.give_back_room();
+    }
+
+    // Whether `align` places every line at its indent and the lines are
+    // already positioned at their indent, so aligning at any width is a no-op.
+    #[inline]
+    pub(crate) fn keeps_aligned_at_indent(&self, align: TextAlign) -> bool {
+        self.flags() & (FLAG_RTL | FLAG_LINES_ALIGN_APART | FLAG_OFF_INDENT) == 0
+            && matches!(
+                align,
+                TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
+            )
     }
 
     // Whether `align` places every line at its indent whatever the width:
@@ -671,4 +935,17 @@ fn align_fraction(align: TextAlign, level: BidiLevel) -> f32 {
         TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => start,
         TextAlign::End => 1.0 - start,
     }
+}
+
+fn run_matches_geometry(ra: &LineRun, rb: &LineRun) -> bool {
+    ra.face == rb.face
+        && ra.size.to_bits() == rb.size.to_bits()
+        && ra.spacing.to_bits() == rb.spacing.to_bits()
+        && ra.word_spacing.to_bits() == rb.word_spacing.to_bits()
+        && ra.spaces == rb.spaces
+        && ra.baseline_shift.to_bits() == rb.baseline_shift.to_bits()
+        && ra.level == rb.level
+        && ra.x.to_bits() == rb.x.to_bits()
+        && ra.width.to_bits() == rb.width.to_bits()
+        && ra.shift.to_bits() == rb.shift.to_bits()
 }

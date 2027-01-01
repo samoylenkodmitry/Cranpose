@@ -1,6 +1,7 @@
 use std::{
     any::Any,
     cell::RefCell,
+    num::NonZeroU32,
     rc::{Rc, Weak},
 };
 
@@ -40,7 +41,7 @@ impl<T: Clone + 'static> ScopeWatchCell for TypedStateCell<T> {
 }
 
 struct StateArenaSlot {
-    generation: u32,
+    generation: NonZeroU32,
     cell: Option<Rc<dyn Any>>,
     watcher_cell: Option<Rc<dyn ScopeWatchCell>>,
     lease: Option<Weak<StateHandleLease>>,
@@ -120,12 +121,12 @@ impl StateArena {
             let Some(slot) = inner.free.pop() else {
                 let slot = inner.cells.len() as u32;
                 inner.cells.push(StateArenaSlot {
-                    generation: 0,
+                    generation: NonZeroU32::MIN,
                     cell: None,
                     watcher_cell: None,
                     lease: None,
                 });
-                return StateId::new(slot, 0);
+                return StateId::new(slot, NonZeroU32::MIN);
             };
 
             let Some(entry) = inner.cells.get_mut(slot as usize) else {
@@ -137,7 +138,7 @@ impl StateArena {
 
             entry.watcher_cell = None;
             entry.lease = None;
-            entry.generation = entry.generation.wrapping_add(1);
+            entry.generation = entry.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
             return StateId::new(slot, entry.generation);
         }
     }
@@ -186,7 +187,7 @@ impl StateArena {
             .borrow()
             .cells
             .get(id.slot_index())
-            .filter(|cell| cell.generation == id.generation())
+            .filter(|cell| cell.generation == id.generation)
             .and_then(|cell| cell.cell.as_ref())
             .cloned()
     }
@@ -228,7 +229,7 @@ impl StateArena {
             let Some(slot) = inner.cells.get_mut(id.slot_index()) else {
                 return;
             };
-            if slot.generation != id.generation() {
+            if slot.generation != id.generation {
                 return;
             }
             slot.lease = None;
@@ -261,7 +262,7 @@ impl StateArena {
             inner
                 .cells
                 .get(id.slot_index())
-                .filter(|cell| cell.generation == id.generation())
+                .filter(|cell| cell.generation == id.generation)
                 .and_then(|_| inner.derived.get(&id.slot()))
                 .and_then(|owner| match owner {
                     DerivedOwner::Slot(refresh) => refresh.upgrade(),
@@ -313,7 +314,7 @@ impl StateArena {
         inner
             .cells
             .get(id.slot_index())
-            .filter(|slot| slot.generation == id.generation())
+            .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.watcher_cell.as_ref())
             .cloned()
     }
@@ -324,7 +325,7 @@ impl StateArena {
         let Some(slot) = inner.cells.get_mut(id.slot_index()) else {
             return;
         };
-        if slot.generation != id.generation() {
+        if slot.generation != id.generation {
             return;
         }
         slot.lease = Some(Rc::downgrade(lease));
@@ -333,7 +334,7 @@ impl StateArena {
     pub(crate) fn retain_lease(&self, id: StateId) -> Option<Rc<StateHandleLease>> {
         let inner = self.inner.borrow();
         let slot = inner.cells.get(id.slot_index())?;
-        if slot.generation != id.generation() {
+        if slot.generation != id.generation {
             return None;
         }
         slot.lease.as_ref()?.upgrade()
@@ -344,11 +345,16 @@ impl StateArena {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StateId {
     slot: u32,
-    generation: u32,
+    generation: NonZeroU32,
 }
 
+const _: () = assert!(
+    size_of::<Option<StateId>>() == size_of::<StateId>(),
+    "Option<StateId> uses NonZeroU32 niche"
+);
+
 impl StateId {
-    const fn new(slot: u32, generation: u32) -> Self {
+    const fn new(slot: u32, generation: NonZeroU32) -> Self {
         Self { slot, generation }
     }
 
@@ -361,7 +367,7 @@ impl StateId {
     }
 
     pub(crate) const fn generation(self) -> u32 {
-        self.generation
+        self.generation.get()
     }
 }
 

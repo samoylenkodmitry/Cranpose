@@ -13,9 +13,7 @@ use cranpose_render_common::{
 use web_time::Instant;
 
 use crate::{
-    collect::{
-        LayerMotion, RetainedCollect, RetainedSkip, ShownRecord, collect_overlay, collect_root,
-    },
+    collect::{LayerMotion, RetainedCollect, RetainedSkip, collect_overlay, collect_root},
     fill_budget::FreshFillLimit,
     frame::{
         Damage, DamageRects, DamageRectsPool, ImageContent, OwnedRects, PacketDamage, SharedRects,
@@ -26,8 +24,8 @@ use crate::{
     render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage, timed_stage_start},
     retained_pass::RetainedCatalog,
     scene::Scene,
-    scenes::{FrameScenes, LayerIndex, RoomRetention, room},
-    target_state::{Prediction, TargetSetting, TargetState},
+    scenes::{FrameScenes, LayerIndex, RoomRetention, SceneView, room},
+    target_state::{ShownRecord, ShownSink, ShownWrite, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
 
@@ -57,12 +55,11 @@ pub(crate) struct RendererFrontend {
     // The scenes of packets that came back, cleared, for the next packets
     // to write: the scene returned last goes out first.
     spare_scenes: Vec<FrameScenes>,
-    // How a window walk of the root and one of the overlays drew each
-    // record, which their targets read as the walk ends: the lists stay
-    // here, as no packet in flight needs them.
+    // How a culled window walk of the root drew each record, which its target
+    // reads as the walk ends: the list stays here, as no packet in flight
+    // needs it, and remains empty on unculled walks that write directly.
     root_shown: Vec<ShownRecord>,
     root_shown_retention: RoomRetention,
-    overlay_shown: Vec<ShownRecord>,
     pub(crate) layer_motion: LayerMotion,
     pub(crate) frame_sequence: u64,
     pub(crate) transparent_background: bool,
@@ -104,6 +101,23 @@ pub(crate) struct RendererFrontend {
     pub(crate) unmounted_nodes: Vec<cranpose_core::NodeId>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_background_work: Cell<bool>,
+}
+
+// How a culled walk holds what the next image repaints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CulledWalk {
+    Whole,
+    // The image repaints past the walk's region.
+    Short,
+    // What the image repaints is no known part of the window.
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+enum RootShownMode {
+    None,
+    Direct,
+    Buffered,
 }
 
 impl RendererFrontend {
@@ -190,7 +204,6 @@ impl RendererFrontend {
             spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
             root_shown: Vec::new(),
             root_shown_retention: RoomRetention::default(),
-            overlay_shown: Vec::new(),
             layer_motion: LayerMotion::default(),
             frame_sequence: 0,
             transparent_background: false,
@@ -283,13 +296,7 @@ impl RendererFrontend {
         }
         self.scene.root_layer()?;
         let mut scenes = self.spare_scenes.pop().unwrap_or_default();
-        // The region starts from the areas the targets drew the changed
-        // records in, which their ends add the new areas to.
-        let mut cull = if window {
-            self.take_cull_region()
-        } else {
-            None
-        };
+        let mut cull = (window && self.may_cull()).then(|| self.damage_pool.take());
         let mut overlay_damage = Damage::Full;
         let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage, &mut scenes);
         let mut damage = PacketDamage::WHOLE;
@@ -357,20 +364,6 @@ impl RendererFrontend {
         Some(packet)
     }
 
-    fn take_cull_region(&mut self) -> Option<Arc<OwnedRects>> {
-        let mut region = self.damage_pool.take();
-        if self.cull_region(
-            Arc::get_mut(&mut region)
-                .expect("cull buffer is uniquely owned")
-                .rects_mut(),
-        ) {
-            Some(region)
-        } else {
-            self.damage_pool.give(region);
-            None
-        }
-    }
-
     // The overlays' scene for a frame at `root_scale` for `purpose`; writes
     // into `damage` what a window frame changes of them.
     fn collect_overlays(
@@ -382,15 +375,20 @@ impl RendererFrontend {
     ) -> Option<LayerIndex> {
         let window = purpose == PacketFor::Window;
         let records = window && self.overlay_target.records();
-        let shown = &mut self.overlay_shown;
         let overlay = self.dev_overlay.root_layer().map(|overlay| {
-            collect_overlay(overlay, (root_scale, records.then_some(shown)), scenes)
+            let mut shown = records.then(|| self.overlay_target.direct_sink(&self.dev_overlay));
+            collect_overlay(overlay, root_scale, shown.as_mut(), scenes)
         });
         if window {
+            let write = if records && overlay.is_some() {
+                ShownWrite::Direct
+            } else {
+                ShownWrite::None
+            };
             self.overlay_target.end(
                 &self.dev_overlay,
                 overlay.map(|overlay| scenes.view(overlay)),
-                recorded(&self.overlay_shown, records && overlay.is_some()),
+                write,
                 damage,
                 &mut self.damage_pool,
             );
@@ -401,13 +399,42 @@ impl RendererFrontend {
         overlay
     }
 
+    fn root_shown_mode(&self, purpose: PacketFor, cull: Option<&OwnedRects>) -> RootShownMode {
+        if purpose != PacketFor::Window || !self.target.needs_shown() {
+            RootShownMode::None
+        } else if cull.is_some() {
+            RootShownMode::Buffered
+        } else {
+            RootShownMode::Direct
+        }
+    }
+
+    fn finish_root_collect(
+        &mut self,
+        view: SceneView<'_>,
+        mode: RootShownMode,
+        damage: &mut Damage,
+    ) {
+        let store = self.scene.store();
+        let write = match mode {
+            RootShownMode::None => ShownWrite::None,
+            RootShownMode::Direct => ShownWrite::Direct,
+            RootShownMode::Buffered => ShownWrite::Buffered(&self.root_shown),
+        };
+        self.target
+            .end(store, Some(view), write, damage, &mut self.damage_pool);
+        if matches!(mode, RootShownMode::Buffered) {
+            self.trim_root_shown();
+        }
+    }
+
     // The scene's root scene for a frame of `viewport` at `root_scale` for
     // `purpose`, over `overlay` that changes `overlay_damage`. Writes into
     // `damage` what a window frame changes against the packet before. A
-    // window walk culls the root to `cull`, which the frame widens by what
-    // the next image repaints, or drops. A culled walk an image repaints
-    // past is taken again over what it repaints once, and then over every
-    // record.
+    // window walk culls the root to `cull`, which takes what the next image
+    // repaints as the target predicts it, or is dropped. A culled walk an
+    // image repaints past is taken again over what it repaints once, and
+    // then over every record.
     fn collect_scene(
         &mut self,
         (width, height, root_scale): (u32, u32, f32),
@@ -421,7 +448,7 @@ impl RendererFrontend {
         damage.since = self.since();
         let next = self.frame_sequence.wrapping_add(1);
         if let Some(region) = cull.as_mut()
-            && !self.widen_by_predicted_repaint(
+            && !self.predict_repaint(
                 Arc::get_mut(region)
                     .expect("cull buffer is uniquely owned")
                     .rects_mut(),
@@ -435,10 +462,10 @@ impl RendererFrontend {
         }
         let overlay_backdrops =
             overlay.is_some_and(|overlay| scenes.view(overlay).contains_backdrop());
-        // Whether the walk records how it draws each record: only the first
-        // walk of a window frame whose target needs updated `Shown` entries
-        // does. A still full-repaint retry keeps its `Shown` table intact.
-        let mut records = window && self.target.needs_shown();
+        // Only the first walk of a window frame whose target needs updated
+        // `Shown` entries records how it draws each record; a culled walk
+        // buffers into `root_shown`, while a full walk writes directly.
+        let mut shown_mode = self.root_shown_mode(purpose, cull.as_deref());
         let allow_skip = if std::mem::take(&mut self.recompile_retained_next) {
             RetainedSkip::Recompile
         } else {
@@ -454,24 +481,16 @@ impl RendererFrontend {
         let root = loop {
             let root = self.walk_root_layer(
                 (viewport, root_scale),
-                (window, records, allow_skip),
+                (window, shown_mode, allow_skip),
                 cull.as_deref(),
                 scenes,
             );
             if !window {
                 break root;
             }
-            let store = self.scene.store();
             let view = scenes.view(root);
             if !again {
-                self.target.end(
-                    store,
-                    Some(view),
-                    recorded(&self.root_shown, records),
-                    &mut damage.damage,
-                    &mut self.damage_pool,
-                );
-                self.trim_root_shown();
+                self.finish_root_collect(view, shown_mode, &mut damage.damage);
                 damage
                     .damage
                     .add(overlay_damage, viewport, &mut self.damage_pool);
@@ -485,31 +504,56 @@ impl RendererFrontend {
             let Some(region) = cull.as_mut() else {
                 break root;
             };
-            let repainted = !(overlay_backdrops || view.contains_backdrop())
-                && self.window.repaint(
-                    next,
-                    damage,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                );
-            if repainted && region.covers(&repaint) {
+            let walked = if overlay_backdrops || view.contains_backdrop() {
+                CulledWalk::Unknown
+            } else {
+                self.culled_walk((next, viewport, again), damage, region, &mut repaint)
+            };
+            if walked == CulledWalk::Whole {
                 break root;
             }
             scenes.restore();
-            if repainted && !again {
+            if walked == CulledWalk::Short && !again {
                 Self::grow_cull(region, &repaint);
             } else {
                 Self::drop_cull(&mut self.damage_pool, cull);
             }
             again = true;
-            records = false;
+            shown_mode = RootShownMode::None;
         };
         if cull.is_none() {
             self.backdrops = window && (overlay_backdrops || scenes.view(root).contains_backdrop());
         }
         root
+    }
+
+    // How a walk culled to `region` holds what the next image repaints for
+    // the packet `next`, which changes `damage` in a window of `viewport`.
+    // Writes into `repaint` what the image repaints when the frame changed
+    // something else than the target predicted.
+    fn culled_walk(
+        &mut self,
+        (next, viewport, again): (u64, (u32, u32), bool),
+        damage: &PacketDamage,
+        region: &DamageRects,
+        repaint: &mut DamageRects,
+    ) -> CulledWalk {
+        if !again && damage.damage.is_part(&self.predict_scratch) {
+            CulledWalk::Whole
+        } else if !self.window.repaint(
+            next,
+            damage,
+            viewport,
+            self.landings,
+            repaint,
+            &mut self.damage_pool,
+        ) {
+            CulledWalk::Unknown
+        } else if region.covers(repaint) {
+            CulledWalk::Whole
+        } else {
+            CulledWalk::Short
+        }
     }
 
     fn trim_root_shown(&mut self) {
@@ -534,19 +578,22 @@ impl RendererFrontend {
     fn walk_root_layer(
         &mut self,
         (viewport, root_scale): ((u32, u32), f32),
-        (window, records, allow_skip): (bool, bool, RetainedSkip),
+        (window, shown_mode, allow_skip): (bool, RootShownMode, RetainedSkip),
         cull: Option<&OwnedRects>,
         scenes: &mut FrameScenes,
     ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
-        let shown = records.then_some(&mut self.root_shown);
         match cull {
             Some(region) => {
+                let grid =
+                    matches!(shown_mode, RootShownMode::Buffered).then(|| self.target.pixel_grid());
                 let culled = self.target.cull(store, region);
+                self.root_shown.clear();
+                let mut shown = grid.map(|grid| ShownSink::buffered(&mut self.root_shown, grid));
                 collect_root(
                     root_layer,
-                    (store.update(), shown),
+                    (store.update(), shown.as_mut()),
                     (Some(&culled), None),
                     &mut self.layer_motion,
                     root_scale,
@@ -554,17 +601,27 @@ impl RendererFrontend {
                 )
             }
             None => {
-                let retained = (window && self.retained_ready).then(|| RetainedCollect {
+                let setting = self.target.current_setting();
+                let (validity, mut shown) = match shown_mode {
+                    RootShownMode::Direct => {
+                        let (validity, sink) = self.target.direct_walk_parts(store);
+                        (validity, Some(sink))
+                    }
+                    RootShownMode::Buffered | RootShownMode::None => {
+                        (self.target.shown_validity(), None)
+                    }
+                };
+                let retained = (window && self.retained_ready).then_some(RetainedCollect {
                     catalog: &self.retained_catalog,
-                    shown: Some(&self.target),
+                    shown: Some(validity),
                     viewport,
                     root_scale,
-                    setting: self.target.current_setting(),
+                    setting,
                     allow_skip,
                 });
                 collect_root(
                     root_layer,
-                    (store.update(), shown),
+                    (store.update(), shown.as_mut()),
                     (None, retained),
                     &mut self.layer_motion,
                     root_scale,
@@ -587,13 +644,13 @@ impl RendererFrontend {
         }
     }
 
-    // Widens `region`, which a window walk culls to, by what the next image
-    // repaints when the frame changes what the target predicts, so the walk
-    // takes in the repaint without walking again; `false`, a walk of every
-    // record, when the frame changes most of the window or that image
-    // repaints whole. Out of line: a window's first frame culls nothing.
+    // Writes into `region`, which a window walk culls to, what the next image
+    // repaints when the frame changes what the target predicts, kept in
+    // `predict_scratch`; `false`, a walk of every record, when the frame
+    // changes most of the window or that image repaints whole. Out of line: a
+    // window's first frame culls nothing.
     #[inline(never)]
-    fn widen_by_predicted_repaint(
+    fn predict_repaint(
         &mut self,
         region: &mut DamageRects,
         next: u64,
@@ -601,67 +658,32 @@ impl RendererFrontend {
         overlay_damage: &Damage,
         viewport: (u32, u32),
     ) -> bool {
-        let prediction = self
-            .target
-            .predict_damage(self.scene.store(), &mut self.predict_scratch);
-        let predicted_in_scratch = match prediction {
-            Prediction::Unknown => return true,
-            Prediction::Whole => return false,
-            Prediction::Begun => false,
-            Prediction::Scratch => true,
+        let Damage::Part(overlay) = overlay_damage else {
+            return false;
         };
-        let mut repaint = DamageRects::default();
-        let repainted = match overlay_damage {
-            Damage::Full | Damage::Skipped => return false,
-            Damage::Part(more) if more.is_empty() => {
-                let part = if predicted_in_scratch {
-                    &self.predict_scratch
-                } else {
-                    self.target.begun().expect("begun holds predicted areas")
-                };
-                let head = crate::frame::HeadDamage {
-                    frame: next,
-                    since,
-                    part,
-                };
-                self.window.repaint_rects(
-                    &head,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                )
-            }
-            Damage::Part(more) => {
-                if !predicted_in_scratch && let Some(begun) = self.target.begun() {
-                    self.predict_scratch.assign(begun);
-                }
-                if let Some(more) = more.as_rects() {
-                    self.predict_scratch.add_all(more);
-                }
-                let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
-                if self.predict_scratch.pixels() > limit {
-                    return false;
-                }
-                let head = crate::frame::HeadDamage {
-                    frame: next,
-                    since,
-                    part: &self.predict_scratch,
-                };
-                self.window.repaint_rects(
-                    &head,
-                    viewport,
-                    self.landings,
-                    &mut repaint,
-                    &mut self.damage_pool,
-                )
-            }
-        };
-        if !repainted {
+        let part = &mut self.predict_scratch;
+        if !self.target.predict_damage(self.scene.store(), part) {
             return false;
         }
-        region.add_all(&repaint);
-        true
+        if let Some(overlay) = overlay.as_rects() {
+            part.add_all(overlay);
+            let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
+            if part.pixels() > limit {
+                return false;
+            }
+        }
+        let head = crate::frame::HeadDamage {
+            frame: next,
+            since,
+            part,
+        };
+        self.window.repaint_rects(
+            &head,
+            viewport,
+            self.landings,
+            region,
+            &mut self.damage_pool,
+        )
     }
 
     // Gives back at rest the room the kept scenes took, the room of the
@@ -696,20 +718,13 @@ impl RendererFrontend {
         }
     }
 
-    // Writes into `region` the region a window walk may cull to: the damages
-    // since the oldest packet the window's targets hold, and the areas the
-    // targets drew the changed records in; `false` when the walk takes every
-    // record.
-    fn cull_region(&mut self, region: &mut DamageRects) -> bool {
-        if std::mem::take(&mut self.uncull_next) || self.backdrops {
-            return false;
-        }
-        let (Some(target), Some(overlay)) = (self.target.begun(), self.overlay_target.begun())
-        else {
-            return false;
-        };
-        self.window
-            .cull_region([target, overlay], self.landings, region)
+    // Whether a window walk may leave records out: the targets hold the areas
+    // they drew the changed records in, and no backdrop reads the rest.
+    fn may_cull(&mut self) -> bool {
+        !std::mem::take(&mut self.uncull_next)
+            && !self.backdrops
+            && self.target.begun().is_some()
+            && self.overlay_target.begun().is_some()
     }
 
     // The last window packet, when the targets knew what the images held
@@ -897,11 +912,6 @@ impl RendererFrontend {
             self.spare_scenes.push(scenes);
         }
     }
-}
-
-// What a walk recorded into `list`: nothing when it did not record.
-fn recorded(list: &[ShownRecord], records: bool) -> &[ShownRecord] {
-    if records { list } else { &[] }
 }
 
 #[cfg(test)]

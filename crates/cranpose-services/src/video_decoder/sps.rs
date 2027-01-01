@@ -4,7 +4,7 @@
 //! from Annex-B SPS NAL units without heap allocation so every decoder backend shares one
 //! source of truth for stream metadata.
 
-use super::{ColorPrimaries, ColorRange, ColorTransfer, VideoCodec};
+use super::{ChromaLocation, ColorPrimaries, ColorRange, ColorTransfer, VideoCodec};
 
 // Metadata parsed from the active sequence parameter set of an elementary stream.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,6 +12,7 @@ pub(super) struct StreamMetadata {
     pub(super) primaries: Option<ColorPrimaries>,
     pub(super) range: Option<ColorRange>,
     pub(super) transfer: Option<ColorTransfer>,
+    pub(super) chroma_location: Option<ChromaLocation>,
     pub(super) max_reorder_frames: Option<usize>,
 }
 
@@ -27,22 +28,24 @@ impl StreamMetadata {
 }
 
 // Streaming RBSP bit reader that skips H.264/HEVC emulation-prevention 0x03 bytes inline.
-struct BitReader<'a> {
+pub(super) struct BitReader<'a> {
     data: &'a [u8],
     byte_index: usize,
     zero_run: u8,
     current_byte: u8,
     bits_left: u8,
+    bits_read: usize,
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(super) fn new(data: &'a [u8]) -> Self {
         Self {
             data,
             byte_index: 0,
             zero_run: 0,
             current_byte: 0,
             bits_left: 0,
+            bits_read: 0,
         }
     }
 
@@ -64,16 +67,29 @@ impl<'a> BitReader<'a> {
         None
     }
 
-    fn read_bit(&mut self) -> Option<u8> {
+    // The number of payload bits read so far, without the emulation-prevention bytes.
+    #[cfg(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
+    ))]
+    pub(super) fn bits_read(&self) -> usize {
+        self.bits_read
+    }
+
+    pub(super) fn read_bit(&mut self) -> Option<u8> {
         if self.bits_left == 0 {
             self.current_byte = self.next_rbsp_byte()?;
             self.bits_left = 8;
         }
         self.bits_left -= 1;
+        self.bits_read += 1;
         Some((self.current_byte >> self.bits_left) & 1)
     }
 
-    fn read_flag(&mut self) -> Option<bool> {
+    pub(super) fn read_flag(&mut self) -> Option<bool> {
         Some(self.read_bit()? != 0)
     }
 
@@ -85,7 +101,7 @@ impl<'a> BitReader<'a> {
         Some(value)
     }
 
-    fn skip_bits(&mut self, count: usize) -> Option<()> {
+    pub(super) fn skip_bits(&mut self, count: usize) -> Option<()> {
         for _ in 0..count {
             self.read_bit()?;
         }
@@ -117,20 +133,25 @@ impl<'a> BitReader<'a> {
 
 fn parse_h264_sps(nal: &[u8]) -> Option<StreamMetadata> {
     let mut reader = BitReader::new(nal.get(1..)?);
-    let profile_idc = reader.read_bits(8)?;
-    reader.skip_bits(16)?;
-    reader.read_exp_golomb()?;
-    if is_h264_high_profile(profile_idc) {
-        skip_h264_chroma_and_scaling(&mut reader)?;
-    }
-    reader.read_exp_golomb()?;
-    skip_h264_poc(&mut reader)?;
-    skip_h264_geometry(&mut reader)?;
+    skip_h264_to_vui(&mut reader)?;
     let mut meta = StreamMetadata::default();
     if reader.read_flag()? {
         parse_h264_vui(&mut reader, &mut meta)?;
     }
     Some(meta)
+}
+
+// Reads an SPS payload up to the flag that says whether usability information follows.
+pub(super) fn skip_h264_to_vui(reader: &mut BitReader<'_>) -> Option<()> {
+    let profile_idc = reader.read_bits(8)?;
+    reader.skip_bits(16)?;
+    reader.read_exp_golomb()?;
+    if is_h264_high_profile(profile_idc) {
+        skip_h264_chroma_and_scaling(reader)?;
+    }
+    reader.read_exp_golomb()?;
+    skip_h264_poc(reader)?;
+    skip_h264_geometry(reader)
 }
 
 fn skip_h264_geometry(reader: &mut BitReader<'_>) -> Option<()> {
@@ -214,9 +235,7 @@ fn skip_h264_poc(reader: &mut BitReader<'_>) -> Option<()> {
 fn parse_h264_vui(reader: &mut BitReader<'_>, meta: &mut StreamMetadata) -> Option<()> {
     skip_vui_aspect_and_overscan(reader)?;
     parse_vui_video_signal_type(reader, meta)?;
-    if reader.read_flag()? {
-        reader.skip_exp_golombs(2)?;
-    }
+    parse_vui_chroma_location(reader, meta)?;
     if reader.read_flag()? {
         reader.skip_bits(65)?;
     }
@@ -344,6 +363,7 @@ fn parse_hevc_sps_tail(
     if reader.read_flag()? {
         skip_vui_aspect_and_overscan(reader)?;
         parse_vui_video_signal_type(reader, meta)?;
+        let _: Option<()> = parse_vui_chroma_location(reader, meta);
     }
     Some(())
 }
@@ -426,7 +446,7 @@ fn skip_hevc_intra_rps(reader: &mut BitReader<'_>) -> Option<usize> {
     Some(neg + pos)
 }
 
-fn skip_vui_aspect_and_overscan(reader: &mut BitReader<'_>) -> Option<()> {
+pub(super) fn skip_vui_aspect_and_overscan(reader: &mut BitReader<'_>) -> Option<()> {
     if reader.read_flag()? {
         let idc = reader.read_bits(8)?;
         if idc == 255 {
@@ -456,10 +476,21 @@ fn parse_vui_video_signal_type(
         let primaries = u8::try_from(reader.read_bits(8)?).ok()?;
         let transfer = u8::try_from(reader.read_bits(8)?).ok()?;
         let matrix = u8::try_from(reader.read_bits(8)?).ok()?;
-        meta.primaries = ColorPrimaries::from_h273(primaries)
-            .or_else(|| ColorPrimaries::from_matrix_h273(matrix));
+        // The matrix decides how a picture turns into RGB, so it goes before the primaries.
+        meta.primaries = ColorPrimaries::from_matrix_h273(matrix)
+            .or_else(|| ColorPrimaries::from_h273(primaries));
         meta.transfer = ColorTransfer::from_h273(transfer);
     }
+    Some(())
+}
+
+fn parse_vui_chroma_location(reader: &mut BitReader<'_>, meta: &mut StreamMetadata) -> Option<()> {
+    if !reader.read_flag()? {
+        return Some(());
+    }
+    let top = reader.read_exp_golomb()?;
+    let _bottom = reader.read_exp_golomb()?;
+    meta.chroma_location = ChromaLocation::from_vui_type(top);
     Some(())
 }
 

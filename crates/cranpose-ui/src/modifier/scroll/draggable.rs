@@ -10,7 +10,7 @@ use super::{
 use crate::{
     anchored_draggable::AnchoredDraggableState,
     draggable::DraggableState,
-    local_layout_direction,
+    layout_direction::composed_right_to_left,
     modifier::Modifier,
     scroll::{ScrollMotionContextKey, scroll_motion_context_for_key},
 };
@@ -92,12 +92,6 @@ fn anchored_drag<T: Copy + PartialEq + 'static>(
         fling_behavior,
     };
     draggable_impl(axis, identity, drag, reverse, None)
-}
-
-// Whether the composition building this modifier lays out right to left.
-fn composed_right_to_left() -> bool {
-    cranpose_core::composer_context::current_composer().is_some()
-        && local_layout_direction().current().is_rtl()
 }
 
 // The drag of `state` along `axis`, keyed by its `identity`. A

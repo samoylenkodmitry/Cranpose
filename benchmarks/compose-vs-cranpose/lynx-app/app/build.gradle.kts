@@ -2,9 +2,9 @@ plugins {
     id("com.android.application")
 }
 
-val lynx = "4.2.0"
+val lynx = "4.3.0"
 // PrimJS, Lynx's JavaScript engine, has releases of its own.
-val primjs = "4.1.1"
+val primjs = "4.3.0"
 
 android {
     namespace = "dev.perfcompare.lynx"

@@ -53,12 +53,16 @@ pub mod scene_builder;
 /// Which mesh surface of a 3D scene a window point shows.
 pub mod scene_pick;
 pub mod scene_store;
+/// What a shape draws of its rectangle.
+pub mod shape_outline;
 pub mod shape_sdf;
 /// Where a window's scenes put their 3D layers: frames, spaces, doorways
 /// and what the eye sees.
 pub mod space;
 /// Colors, brushes and corner radii resolved against the properties of a graphics layer.
 pub mod style_shared;
+#[cfg(feature = "installed-fonts")]
+pub mod system_fallback;
 /// A laid-out text's glyphs placed for a renderer that draws from an atlas.
 pub mod text_atlas;
 /// The pixels a text's glyph masks are painted into.
@@ -93,6 +97,9 @@ pub enum NodeUpdate {
     /// Its layout, children or draw commands changed: the scene records it
     /// again.
     Content,
+    /// Its own size or place changed, while its children stay the same and lie
+    /// where they lay in it: the scene records it again and looks at no child.
+    Resized,
     /// Only its draws changed: state they read, or a draw modifier updated
     /// in place, such as a background's color. Its layer keeps its children
     /// and records the node's draws again.
@@ -109,16 +116,17 @@ pub enum NodeUpdate {
 
 impl NodeUpdate {
     /// The update a node named with both `self` and `other` needs: content
-    /// wins over the others, draws with any other change need the content,
-    /// and a move with a layer change moves the layer with its new
-    /// properties.
+    /// wins over the others, a new size takes draws and a move with it, draws
+    /// with any other change need the content, and a move with a layer change
+    /// moves the layer with its new properties.
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
-        use NodeUpdate::{Content, Draws, Layer, Moved, MovedLayer};
+        use NodeUpdate::{Content, Draws, Layer, Moved, MovedLayer, Resized};
         match (self, other) {
             (Content, _) | (_, Content) => Content,
             (Draws, Draws) => Draws,
-            (Draws, _) | (_, Draws) => Content,
+            (Resized, Resized | Draws | Moved) | (Draws | Moved, Resized) => Resized,
+            (Draws | Resized, _) | (_, Draws | Resized) => Content,
             (Moved, Moved) => Moved,
             (Layer, Layer) => Layer,
             (Moved | Layer | MovedLayer, Moved | Layer | MovedLayer) => MovedLayer,
@@ -477,6 +485,13 @@ pub trait Renderer {
     /// Returns whether renderer-side cache materialization needs a visible follow-up frame.
     fn needs_frame_warmup(&self) -> bool {
         false
+    }
+
+    /// Returns whether the frame that [`Self::needs_frame_warmup`] asks for draws something new,
+    /// such as an effect whose pipeline landed. Another one only ends work of the renderer, so it
+    /// may wait for the next vsync.
+    fn warmup_draws(&self) -> bool {
+        self.needs_frame_warmup()
     }
 
     /// Returns how long until the renderer needs a frame for cache work it held back, such as

@@ -1,24 +1,32 @@
 //! [`SelectionContainer`] and [`DisableSelection`]: read-only text a person
 //! can select and copy.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_core::{
-    CompositionLocal, CompositionLocalProvider, DisposableEffect, remember, rememberMutableStateOf,
-    with_current_composer,
+    CompositionLocal, CompositionLocalProvider, DisposableEffect, MutableState, remember,
+    rememberMutableStateOf, with_current_composer,
 };
 use cranpose_foundation::modifier_element;
+use cranpose_ui_graphics::{Color, CursorIcon, Point};
 
 use crate::{
     PointerEventKind, PointerInputScope, composable,
     modifier::{Brush, Modifier},
     modifier_nodes::SelectableTextElement,
+    safe_area::local_safe_area_insets,
     selection_container::{
-        SelectableGeometry, SelectionGesture, SelectionRegistrar, TextSelection,
+        SelectableGeometry, SelectableHandleEdge, SelectionGesture, SelectionRegistrar,
+        TextSelection,
     },
     text::{AnnotatedString, SharedTextStyle, TextLayoutOptions},
+    text_selection::{HANDLE_RADIUS, HandleGrabOffset, HandleKind},
     widgets::{
-        Box, BoxSpec, LiquidTextMenu, MenuAnchor, TextMenuItem,
+        Box, BoxSpec, LiquidTextMenu, MenuAnchor, SelectionHandle, SelectionLoupe, TextMenuItem,
+        loupe_target_for_drag,
         text_selection_menu::{ClickedTextMenu, MenuPlace},
     },
 };
@@ -33,20 +41,31 @@ pub fn local_selection_registrar() -> CompositionLocal<Option<SelectionRegistrar
 }
 
 fn new_selection_registrar_local() -> CompositionLocal<Option<SelectionRegistrar>> {
+    crate::thread_state::cells(|cells| cells.has_selection_registrar.set(true));
     cranpose_core::compositionLocalOf(|| None)
+}
+
+#[inline]
+pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
+    if !crate::thread_state::cells(|cells| cells.has_selection_registrar.get()) {
+        return None;
+    }
+    current_selection_registrar_slow()
 }
 
 // The container a text composed here selects in. Out of line: the read of a
 // composition local is 3 KB of wasm, and each text function that asked took a
 // copy of it.
+#[cold]
 #[inline(never)]
-pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
+fn current_selection_registrar_slow() -> Option<SelectionRegistrar> {
     crate::environment_locals::current_optional_local(|locals| &locals.selection_registrar)
 }
 
 /// Lets users select and copy text across the content. A mouse drag selects a
-/// range; double and triple clicks select a word and a line. A touch hold starts
-/// selection and a release opens the text menu. Ctrl+C and Ctrl+A use the copy and
+/// range; double and triple clicks select a word and a line; Shift+Click
+/// extends the selection. A touch hold starts selection with draggable start
+/// and end handles and opens the text menu. Ctrl+C and Ctrl+A use the copy and
 /// select-all actions; macOS uses Cmd. Escape clears the selection.
 ///
 /// Wrap excluded content in [`DisableSelection`]. The content reads its
@@ -71,15 +90,51 @@ pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
 /// ```
 #[composable]
 pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
+    SelectableContent(modifier, None, content);
+}
+
+/// Adds application actions to the same menu as Copy and Select All.
+/// The builder receives the current byte offsets, including reversed selections.
+/// Cranpose closes the selection before invoking an action. Secondary clicks
+/// and keyboard menu requests use this menu too.
+#[composable]
+pub fn SelectionContainerWithActions(
+    modifier: Modifier,
+    actions: impl Fn(TextSelection) -> Vec<TextMenuItem> + 'static,
+    content: impl FnMut() + 'static,
+) {
+    SelectableContent(modifier, Some(Rc::new(actions)), content);
+}
+
+type SelectionActions = Rc<dyn Fn(TextSelection) -> Vec<TextMenuItem>>;
+
+#[composable(no_skip)]
+fn SelectableContent(
+    modifier: Modifier,
+    actions: Option<SelectionActions>,
+    content: impl FnMut() + 'static,
+) {
     let selection = rememberMutableStateOf(|| None::<TextSelection>);
     let menu = rememberMutableStateOf(|| None);
+    let direct_manipulation = rememberMutableStateOf(|| false);
+    let drag_pos = rememberMutableStateOf(|| None::<(HandleKind, Point)>);
     let registrar = remember(move || SelectionRegistrar::new(selection)).with(Clone::clone);
     let frame_clock = with_current_composer(|composer| composer.runtime_handle()).frame_clock();
     let gesture = {
         let registrar = registrar.clone();
-        remember(move || Rc::new(SelectionGesture::new(registrar, frame_clock, menu)))
-            .with(Rc::clone)
+        remember(move || {
+            let gesture = Rc::new(SelectionGesture::new(
+                registrar.clone(),
+                frame_clock,
+                menu,
+                direct_manipulation,
+            ));
+            registrar.bind_gesture(&gesture);
+            gesture
+        })
+        .with(Rc::clone)
     };
+    gesture.custom_menu.set(actions.is_some());
     {
         let gesture = Rc::clone(&gesture);
         crate::UnhandledKeyEvents(move |event| gesture.on_key(event));
@@ -101,19 +156,139 @@ pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
             );
         },
     );
+    if direct_manipulation.get() {
+        SelectionContainerHandles(&registrar, &gesture, drag_pos);
+    }
     if let Some(place) = menu.get() {
-        selection_menu(&registrar, &gesture, place);
+        let menu_visible = drag_pos.get().is_none();
+        selection_menu(&registrar, &gesture, place, menu_visible, actions);
     }
 }
 
-/// Feeds the container's pointer input to its selection gesture.
+struct HandleContext<'a> {
+    registrar: &'a SelectionRegistrar,
+    gesture: &'a Rc<SelectionGesture>,
+    handle_color: Color,
+    top_inset: f32,
+    drag_pos: MutableState<Option<(HandleKind, Point)>>,
+    drag_bias: &'a Rc<Cell<Option<HandleGrabOffset>>>,
+}
+
+#[composable(no_skip)]
+fn ContainerSelectionHandle(
+    kind: HandleKind,
+    edge: &SelectableHandleEdge,
+    ctx: &HandleContext<'_>,
+) {
+    let local_tip = edge.local_tip;
+    let tip_registrar = ctx.registrar.clone();
+    let tip = move || {
+        tip_registrar
+            .live_handle_edge(kind)
+            .map_or(local_tip, |live| live.local_tip)
+    };
+    let geometry_for_window = Rc::clone(&edge.geometry);
+    let window_registrar = ctx.registrar.clone();
+    let to_window = move || {
+        window_registrar.live_handle_edge(kind).map_or_else(
+            || geometry_for_window.content_to_window(),
+            |live| live.geometry.content_to_window(),
+        )
+    };
+    let sight_registrar = ctx.registrar.clone();
+    let top_inset = ctx.top_inset;
+    let in_sight = move |at: Point| {
+        at.y >= top_inset
+            && sight_registrar
+                .live_handle_edge(kind)
+                .is_some_and(|live| live.geometry.shows_window_point(at))
+    };
+    let drag_registrar = ctx.registrar.clone();
+    let grab_bias = Rc::clone(ctx.drag_bias);
+    let edge_for_drag = edge.clone();
+    let drag_pos = ctx.drag_pos;
+    let on_drag = move |pos: Point| {
+        let drifts = kind != HandleKind::SelectionStart;
+        let tip_y = drag_registrar
+            .live_handle_edge(kind)
+            .map_or_else(|| edge_for_drag.window_tip().y, |live| live.window_tip().y);
+        let mut grab = grab_bias
+            .get()
+            .unwrap_or_else(|| HandleGrabOffset::begin_for(tip_y, pos.y, drifts));
+        let bias = grab.track(pos.y);
+        grab_bias.set(Some(grab));
+        drag_pos.set(Some((kind, pos)));
+        drag_registrar.drag_handle(kind, Point::new(pos.x, pos.y + bias));
+    };
+    let end_bias = Rc::clone(ctx.drag_bias);
+    let on_drag_end = move || {
+        drag_pos.set(None);
+        end_bias.set(None);
+    };
+    let open_lp = Rc::clone(ctx.gesture);
+    let open_tap = Rc::clone(ctx.gesture);
+    SelectionHandle(
+        kind,
+        tip,
+        to_window,
+        in_sight,
+        edge.line_height,
+        HANDLE_RADIUS,
+        ctx.handle_color,
+        on_drag,
+        on_drag_end,
+        move || open_lp.open_text_menu(),
+        move || open_tap.open_text_menu(),
+    );
+}
+
+#[composable(no_skip)]
+fn SelectionContainerHandles(
+    registrar: &SelectionRegistrar,
+    gesture: &Rc<SelectionGesture>,
+    drag_pos: MutableState<Option<(HandleKind, Point)>>,
+) {
+    let Some((start, end)) = registrar.handle_edges() else {
+        return;
+    };
+    let handle_color = crate::local_text_selection_colors().current().handle_color;
+    let top_inset = local_safe_area_insets().current().top;
+    let drag_bias: Rc<Cell<Option<HandleGrabOffset>>> =
+        remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
+    let ctx = HandleContext {
+        registrar,
+        gesture,
+        handle_color,
+        top_inset,
+        drag_pos,
+        drag_bias: &drag_bias,
+    };
+
+    ContainerSelectionHandle(HandleKind::SelectionStart, &start, &ctx);
+    ContainerSelectionHandle(HandleKind::SelectionEnd, &end, &ctx);
+
+    let loupe = drag_pos.get().and_then(|(kind, finger)| {
+        let active = match kind {
+            HandleKind::SelectionStart => &start,
+            HandleKind::SelectionEnd | HandleKind::Cursor => &end,
+        };
+        loupe_target_for_drag(finger, active.window_tip().y, active.line_height)
+    });
+    SelectionLoupe(loupe);
+}
+
 async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGesture>) {
     scope
         .await_pointer_event_scope(|events| async move {
             loop {
                 let event = events.await_pointer_event().await;
+                // Clickable text can see the release before its selection container.
+                if event.kind == PointerEventKind::Up && gesture.owns_release() {
+                    gesture.on_up();
+                    event.consume();
+                    continue;
+                }
                 if event.is_consumed() {
-                    // A control in the content took the press.
                     if event.kind == PointerEventKind::Up {
                         gesture.on_cancel();
                     }
@@ -139,12 +314,12 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
         .await;
 }
 
-// The menu of the container at `place`: Copy and Select all, each of them only
-// where it can act.
 fn selection_menu(
     registrar: &SelectionRegistrar,
     gesture: &Rc<SelectionGesture>,
     place: MenuPlace,
+    visible: bool,
+    actions: Option<SelectionActions>,
 ) {
     let line = registrar.first_highlight_in_window();
     let mut items = Vec::new();
@@ -160,6 +335,20 @@ fn selection_menu(
                 }
             },
         ));
+    }
+    if line.is_some()
+        && let Some(actions) = actions
+        && let Some(selection) = registrar.selection()
+    {
+        for item in actions(selection) {
+            let owner = Rc::clone(gesture);
+            items.push(TextMenuItem::new(item.label, move || {
+                if owner.accepts(selection) {
+                    owner.dismiss();
+                    (item.action)();
+                }
+            }));
+        }
     }
     if registrar.leaves_out() {
         let (everything, gesture) = (registrar.clone(), Rc::clone(gesture));
@@ -184,7 +373,7 @@ fn selection_menu(
                 line_top: line.y,
                 line_bottom: line.y + line.height,
             };
-            LiquidTextMenu(anchor, true, items);
+            LiquidTextMenu(anchor, visible, items);
         }
         (MenuPlace::Text, None) => {}
     }
@@ -197,12 +386,10 @@ pub fn DisableSelection(content: impl FnOnce()) {
     CompositionLocalProvider([local_selection_registrar().provides(None)], content);
 }
 
-/// What a `Text` in a [`SelectionContainer`] adds in front of its text: it
-/// tells the container what it shows and where, and draws its part of the
-/// selection behind its glyphs.
 #[composable]
 pub(crate) fn selectable_text(
     registrar: SelectionRegistrar,
+    modifier: Modifier,
     text: AnnotatedString,
     style: SharedTextStyle,
     options: TextLayoutOptions,
@@ -225,12 +412,15 @@ pub(crate) fn selectable_text(
     let highlight = crate::local_text_selection_colors()
         .current()
         .background_color;
-    reporter.draw_behind(move |scope| {
-        geometry.set_content_size(scope.size());
-        for line in registrar.highlight(key) {
-            scope.draw_rect_at(line, Brush::solid(highlight));
-        }
-    })
+    Modifier::empty()
+        .cursor(CursorIcon::Text)
+        .then(modifier)
+        .then(reporter.draw_behind(move |scope| {
+            geometry.set_content_size(scope.size());
+            for line in registrar.highlight(key) {
+                scope.draw_rect_at(line, Brush::solid(highlight));
+            }
+        }))
 }
 
 #[cfg(test)]

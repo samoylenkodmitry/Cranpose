@@ -1,30 +1,56 @@
 #![expect(unsafe_code, reason = "Objective-C messages to UIKit")]
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    ptr::NonNull,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use block2::RcBlock;
-use cranpose_core::collections::map::HashMap;
 use cranpose_services::{Notifier, NotifyRequest, publish_opened_link, set_platform_notifier};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{Bool, ProtocolObject},
 };
-use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSArray, NSError, NSMutableDictionary, NSObject, NSObjectProtocol, NSString,
+};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-fn deeplink_map() -> &'static Mutex<HashMap<String, String>> {
-    static MAP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::default()))
-}
+const LINK_KEY: &str = "dev.cranpose.notification.link";
 
 pub(crate) fn register() {
     set_platform_notifier(Arc::new(IosNotifier));
     install_delegate();
+    refresh_allowed();
+}
+
+// The system answers on a thread of its own, so a caller reads its last answer.
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn refresh_allowed() {
+    let answered = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the system passes settings that live as long as this call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let allowed = matches!(
+            status,
+            UNAuthorizationStatus::Authorized
+                | UNAuthorizationStatus::Provisional
+                | UNAuthorizationStatus::Ephemeral
+        );
+        ALLOWED.store(allowed, Ordering::Relaxed);
+        cranpose_services::publish_notification_permission();
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&answered);
 }
 
 struct IosNotifier;
@@ -35,32 +61,21 @@ impl Notifier for IosNotifier {
         let options = UNAuthorizationOptions::Alert
             | UNAuthorizationOptions::Sound
             | UNAuthorizationOptions::Badge;
-        let handler = RcBlock::new(|_granted: Bool, _error: *mut NSError| {});
+        let handler = RcBlock::new(|_granted: Bool, _error: *mut NSError| refresh_allowed());
         center.requestAuthorizationWithOptions_completionHandler(options, &handler);
+    }
+
+    fn allowed(&self) -> bool {
+        ALLOWED.load(Ordering::Relaxed)
     }
 
     fn notify(&self, request: NotifyRequest) {
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&request.title));
-        content.setBody(&NSString::from_str(&request.body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
-        if let Some(link) = request.deeplink.as_deref()
-            && let Ok(mut map) = deeplink_map().lock()
-        {
-            map.insert(request.id.clone(), link.to_owned());
-        }
-
-        let id = NSString::from_str(&request.id);
-        let un_request =
-            UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let un_request = notification_request(&request);
         center.addNotificationRequest_withCompletionHandler(&un_request, None);
     }
 
     fn cancel(&self, id: &str) {
-        if let Ok(mut map) = deeplink_map().lock() {
-            map.remove(id);
-        }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let ids = NSArray::from_retained_slice(&[NSString::from_str(id)]);
         center.removePendingNotificationRequestsWithIdentifiers(&ids);
@@ -106,7 +121,10 @@ define_class!(
             response: &UNNotificationResponse,
             completion: &block2::DynBlock<dyn Fn()>,
         ) {
-            if let Some(link) = deeplink_of(response) {
+            // SAFETY: UserNotifications exports this immutable system action identifier.
+            if *response.actionIdentifier() == *unsafe { UNNotificationDefaultActionIdentifier }
+                && let Some(link) = notification_link(&response.notification().request())
+            {
                 publish_opened_link(link);
             }
             completion.call(());
@@ -123,7 +141,39 @@ impl NotificationDelegate {
     }
 }
 
-fn deeplink_of(response: &UNNotificationResponse) -> Option<String> {
-    let identifier = response.notification().request().identifier().to_string();
-    deeplink_map().lock().ok()?.remove(&identifier)
+/// Builds the immediate local request that an iOS host passes to UserNotifications.
+pub fn notification_request(request: &NotifyRequest) -> Retained<UNNotificationRequest> {
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(&request.title));
+    content.setBody(&NSString::from_str(&request.body));
+    content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if let Some(link) = &request.deeplink {
+        let info: Retained<NSMutableDictionary> = NSMutableDictionary::new();
+        let key = NSString::from_str(LINK_KEY);
+        let value = NSString::from_str(link);
+        // SAFETY: Both strings are property list objects. The dictionary copies
+        // the key and retains the value. UserNotifications copies the dictionary.
+        unsafe {
+            info.setObject_forKey(&value, ProtocolObject::from_ref(&*key));
+            content.setUserInfo(&info);
+        }
+    }
+    let id = NSString::from_str(&request.id);
+    UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None)
+}
+
+/// Reads the launch link of a local notification from a delegate's request.
+pub fn notification_link(request: &UNNotificationRequest) -> Option<String> {
+    // Only immediate local requests come from this notifier. A push
+    // payload cannot supply a local launch link.
+    if request.trigger().is_some() {
+        return None;
+    }
+    request
+        .content()
+        .userInfo()
+        .objectForKey(&NSString::from_str(LINK_KEY))?
+        .downcast::<NSString>()
+        .ok()
+        .map(|link| link.to_string())
 }

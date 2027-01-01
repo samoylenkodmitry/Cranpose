@@ -12,7 +12,7 @@ use super::{
     alignment_line_reads::lines_of_node,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
-    direct_chain::{DirectMeasure, HeldLinks},
+    direct_chain::{DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     live_layout_node::{
         LiveLayoutNode, live_layout_node, live_layout_node_cold, live_layout_node_with_generation,
         live_subcompose_layout_node, live_subcompose_layout_node_with_generation,
@@ -199,54 +199,14 @@ impl LayoutBuilderState {
                     composed,
                 })
             }
-            SubcomposeChainPlan::Direct { density, offset } => {
-                let entry = parts
-                    .runtime_state()
-                    .borrow()
-                    .coordinator_chain
-                    .enter_direct(constraints, density, HeldLinks::Outer(0));
-                let (result, composed) = self.subcompose_policy_result(
-                    node_handle,
-                    node_id,
-                    entry.inner,
+            SubcomposeChainPlan::Direct { density, offset } => self
+                .measure_subcompose_direct_chain(
+                    (node_handle, parts, node_id),
+                    (density, offset),
+                    constraints,
                     measured_children,
                     &measure_error,
-                )?;
-                if let Some(err) = measure_error.borrow_mut().take() {
-                    return Err(err);
-                }
-                let mut measure =
-                    DirectMeasure::of_policy(result.size, result.alignment_lines, None);
-                measure.center_on(entry.inner, density);
-                let (content_offset, moved_coordinators) = {
-                    let runtime_state = parts.runtime_state().borrow();
-                    runtime_state
-                        .coordinator_chain
-                        .exit_direct(&entry, &mut measure);
-                    let content_offset = Point {
-                        x: measure.content_offset.x - offset.x,
-                        y: measure.content_offset.y - offset.y,
-                    };
-                    let state = parts.layout_state();
-                    runtime_state.coordinator_chain.note_measured_geometry(
-                        (state.size(), state.content_offset()),
-                        (measure.size, content_offset),
-                        Some(result.size),
-                    );
-                    (content_offset, runtime_state.take_moved_coordinators())
-                };
-                Ok(SubcomposeChainMeasurement {
-                    size: measure.size,
-                    offset,
-                    content_offset,
-                    explicit_lines: measure.alignment_lines,
-                    inner_constraints: entry.inner,
-                    placements: result.placements,
-                    moved_coordinators,
-                    invalidations: 0,
-                    composed,
-                })
-            }
+                ),
             SubcomposeChainPlan::General { density, offset } => self
                 .measure_subcompose_general_chain(
                     (node_handle, parts, node_id),
@@ -256,6 +216,67 @@ impl LayoutBuilderState {
                     &measure_error,
                 ),
         }
+    }
+
+    fn measure_subcompose_direct_chain(
+        self: &Rc<Self>,
+        (node_handle, parts, node_id): (&SubcomposeLayoutNodeHandle, &LayoutParts, NodeId),
+        (density, offset): (f32, Point),
+        constraints: Constraints,
+        measured_children: &MeasuredChildren,
+        measure_error: &RefCell<Option<NodeError>>,
+    ) -> Result<SubcomposeChainMeasurement, NodeError> {
+        let entry = parts
+            .runtime_state()
+            .borrow()
+            .coordinator_chain
+            .enter_direct(
+                constraints,
+                density,
+                HeldLinks::None,
+                &DirectIntrinsicLeaf::Zero,
+            );
+        let (result, composed) = self.subcompose_policy_result(
+            node_handle,
+            node_id,
+            entry.inner,
+            measured_children,
+            measure_error,
+        )?;
+        if let Some(err) = measure_error.borrow_mut().take() {
+            return Err(err);
+        }
+        let mut hold = crate::widgets::nodes::MeasuredHold::None;
+        let mut measure = DirectMeasure::of_policy(result.size, result.alignment_lines, &mut hold);
+        measure.center_on(entry.inner, density);
+        let (content_offset, moved_coordinators) = {
+            let runtime_state = parts.runtime_state().borrow();
+            runtime_state
+                .coordinator_chain
+                .exit_direct(&entry, &mut measure);
+            let content_offset = Point {
+                x: measure.content_offset.x - offset.x,
+                y: measure.content_offset.y - offset.y,
+            };
+            let state = parts.layout_state();
+            runtime_state.coordinator_chain.note_measured_geometry(
+                (state.size(), state.content_offset()),
+                (measure.size, content_offset),
+                Some(result.size),
+            );
+            (content_offset, runtime_state.take_moved_coordinators())
+        };
+        Ok(SubcomposeChainMeasurement {
+            size: measure.size,
+            offset,
+            content_offset,
+            explicit_lines: measure.alignment_lines,
+            inner_constraints: entry.inner,
+            placements: result.placements,
+            moved_coordinators,
+            invalidations: 0,
+            composed,
+        })
     }
 
     #[inline(never)]
@@ -464,12 +485,36 @@ impl LayoutBuilderState {
         composed_children: Option<&MeasuredChildren>,
     ) -> Result<(), NodeError> {
         self.place_listed_children(target, placements, placed_roots, composed_children)?;
-        if let Some(measured) = composed_children
-            && measured.borrow().has_entries()
-        {
+        let Some(measured) = composed_children else {
+            return Ok(());
+        };
+        let (left_out, placed_twice) = {
+            let mut measured = measured.borrow_mut();
+            (measured.has_entries(), measured.take_placed_twice())
+        };
+        if left_out {
             self.unplace_left_out(measured);
         }
+        if placed_twice {
+            self.keep_last_placements(target.0);
+        }
         Ok(())
+    }
+
+    // Lists each child of `node_id` once, where the pass placed it last: a
+    // node that the scene drew twice would leave it twice.
+    #[cold]
+    #[inline(never)]
+    fn keep_last_placements(&self, node_id: NodeId) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            log::warn!("a subcompose layout placed one child twice: it stays at the last place");
+        });
+        if let Ok(applier) = self.applier.try_borrow()
+            && let Some(node) = applier.typed_ref::<SubcomposeLayoutNode>(node_id)
+        {
+            node.handle().keep_last_placements();
+        }
     }
 
     // Unplaces the children that the policy measured and did not place: the
@@ -855,4 +900,25 @@ fn subcompose_placement(placement: &Placement, child: &MeasuredNode) -> ChildPla
         y: placement.y + child.offset.y,
     };
     ChildPlacement::new(position, placement.z_index)
+}
+
+type MeasureSubcomposeFn =
+    fn(&Rc<LayoutBuilderState>, NodeId, Constraints) -> Result<MeasuredNode, NodeError>;
+
+static MEASURE_SUBCOMPOSE: std::sync::OnceLock<MeasureSubcomposeFn> = std::sync::OnceLock::new();
+
+pub(crate) fn register() {
+    MEASURE_SUBCOMPOSE.get_or_init(|| LayoutBuilderState::measure_subcompose_node);
+}
+
+#[inline]
+pub(super) fn measure_if_registered(
+    state: &Rc<LayoutBuilderState>,
+    node_id: NodeId,
+    constraints: Constraints,
+) -> Result<MeasuredNode, NodeError> {
+    match MEASURE_SUBCOMPOSE.get() {
+        Some(measure) => measure(state, node_id, constraints),
+        None => Ok(MeasuredNode::default()),
+    }
 }

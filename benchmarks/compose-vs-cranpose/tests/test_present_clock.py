@@ -32,7 +32,7 @@ class RecordedPhone(measure.Device):
         package = self.output.split('cmp=', 1)[1].split('/', 1)[0]
         if args[:1] == ('pidof',):
             return self.output.split('PIDS ', 1)[1].split()[0]
-        return f'mCurrentFocus=Window{{1a2b u0 {package}/x}}' if args == ('dumpsys', 'window') else ''
+        return f'mCurrentFocus=Window{{1a2b u0 {package}/x}}' if args[:2] == ('dumpsys', 'window') else ''
 
     def adb(self, *args, **kwargs):
         return ''

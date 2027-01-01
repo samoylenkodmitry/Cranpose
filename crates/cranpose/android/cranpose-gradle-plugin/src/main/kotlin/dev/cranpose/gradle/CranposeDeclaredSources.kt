@@ -29,7 +29,14 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
         receivers = listOf("dev.cranpose.android.CranposeAppUpdate"),
     ),
     "heart-rate" to DeclaredService(javaSource = "java-heart-rate"),
+    "contacts" to DeclaredService(javaSource = "java-contacts"),
+    "location" to DeclaredService(javaSource = "java-location"),
     "device-auth" to DeclaredService(javaSource = "java-device-auth"),
+    "passkeys" to DeclaredService(javaSource = "java-passkeys"),
+    "call-ui" to DeclaredService(
+        javaSource = "java-call-ui",
+        manifest = "manifests/call-ui.xml",
+    ),
     "device-motion" to DeclaredService(javaSource = "java-device-motion"),
     "network-request" to DeclaredService(javaSource = "java-network-request"),
     "microphone" to DeclaredService(javaSource = "java-microphone"),
@@ -47,6 +54,10 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
         manifest = "manifests/screen-capture.xml",
     ),
     "media-captures" to DeclaredService(javaSource = "java-media-captures"),
+    "speech-recognition" to DeclaredService(
+        javaSource = "java-speech",
+        manifest = "manifests/speech-recognition.xml",
+    ),
 )
 
 /**

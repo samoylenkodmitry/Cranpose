@@ -6,7 +6,7 @@
 # one image and one version of this script, so few jobs read a mirror.
 set -euo pipefail
 
-check="${1:?usage: provision_hosted.sh lint|clippy|dylint}"
+check="${1:?usage: provision_hosted.sh lint|clippy|docs|dylint}"
 if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
     echo "provision_hosted: this machine is not one of GitHub's; it installs with sudo there alone" >&2
     exit 1
@@ -49,7 +49,7 @@ packages=(
 fetch just 4a5cc2f53e6f0f8c59092a6cc38291eb729d46a7dd95d3ae582008881b84931d \
     casey/just/releases/download/1.58.0/just-1.58.0-x86_64-unknown-linux-musl.tar.gz
 case "$check" in
-    clippy) ;;
+    clippy | docs) ;;
     dylint)
         fetch cargo-dylint 12d8c0ae11ed901f1d8b80d9a2e1974a3b06be1202823989dbf8dccff94593e7 \
             trailofbits/dylint/releases/download/v6.7.0/cargo-dylint-x86_64-unknown-linux-gnu-v6.7.0.tar.gz
@@ -80,7 +80,7 @@ case "$check" in
         echo "CHROME=/usr/bin/google-chrome" >> "$GITHUB_ENV"
         ;;
     *)
-        echo "provision_hosted: unknown check \`$check\`; use lint, clippy or dylint" >&2
+        echo "provision_hosted: unknown check \`$check\`; use lint, clippy, docs or dylint" >&2
         exit 2
         ;;
 esac

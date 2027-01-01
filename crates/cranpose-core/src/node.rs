@@ -64,6 +64,38 @@ pub trait Node: Any {
             self.insert_child(child);
         }
     }
+    /// Sets `children` on a freshly created parent node whose children were
+    /// created and mounted under it during the same composition pass. Returns
+    /// `true` when the node accepted the children (and `false` when it keeps
+    /// its own children, as a subcompose host does).
+    fn join_made_children(&mut self, children: &[NodeId]) -> bool {
+        if self.keeps_own_children() {
+            return false;
+        }
+        self.update_children(children);
+        self.mark_needs_layout();
+        self.mark_needs_measure();
+        true
+    }
+    /// Binds freshly mounted `children` on a newly created parent right after
+    /// [`Node::join_made_children`] returned `true`, with shared access to the
+    /// owning [`MemoryApplier`](crate::MemoryApplier).
+    fn bind_joined_made_children(&self, _children: &[NodeId], _applier: &crate::MemoryApplier) {}
+    /// Typed fast path for [`Node::bind_joined_made_children`] when the parent
+    /// lives in the primary typed slab, reusing that slab borrow through
+    /// `nodes` without downcasting again. Returns `false` to fall back to
+    /// [`Node::bind_joined_made_children`].
+    fn bind_joined_made_children_typed(
+        &self,
+        _parent_id: NodeId,
+        _children: &[NodeId],
+        _nodes: &mut crate::TypedNodes<'_, Self>,
+    ) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
     /// Whether the node adds and drops its children itself, as a
     /// subcomposition host does with its slot hosts: the child sync a
     /// composition pass ends with then leaves its list alone. The default
@@ -333,11 +365,7 @@ pub fn bubble_measure_dirty_in_composer(node_id: NodeId) {
     with_current_composer(|composer| {
         composer.queue_command(Command::BubbleDirty {
             node_id,
-            bubble: DirtyBubble {
-                layout: false,
-                measure: true,
-                semantics: false,
-            },
+            bubble: DirtyBubble::MEASURE,
         });
     });
 }

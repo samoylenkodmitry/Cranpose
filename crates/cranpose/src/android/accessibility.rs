@@ -60,7 +60,7 @@ fn accessibility_sync_override() -> Option<bool> {
         })
 }
 
-fn accessibility_bridge_enabled() -> bool {
+fn bridge_enabled() -> bool {
     accessibility_sync_override()
         .unwrap_or_else(|| PLATFORM_ACCESSIBILITY_ENABLED.load(Ordering::Relaxed))
 }
@@ -145,7 +145,7 @@ fn speak(
 }
 
 fn reader() -> Reader {
-    if !accessibility_bridge_enabled() {
+    if !bridge_enabled() {
         Reader::None
     } else if screen_reader_running() {
         Reader::TouchExplorer

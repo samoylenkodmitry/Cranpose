@@ -365,9 +365,17 @@ impl MftSession {
             self.output_format.transfer,
             crop.height.max(size.1),
         );
-        let frame = VideoFrame::new(info, size, crop, color, self.shared.rotation, image);
-        self.shared.enqueue_frame(frame);
-        self.shared.queue.stats.decoded(info.decode_time);
+        let chroma_location = self.shared.resolve_chroma_location();
+        let frame = VideoFrame::new(
+            info,
+            size,
+            crop,
+            color,
+            chroma_location,
+            self.shared.rotation(),
+            image,
+        );
+        self.shared.deliver_decoded(frame);
         Ok(())
     }
 

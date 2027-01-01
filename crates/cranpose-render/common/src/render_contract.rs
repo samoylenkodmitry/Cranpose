@@ -17,6 +17,7 @@ use crate::{
 
 mod draw_groups;
 mod draw_text_brush;
+mod far_path;
 mod text_fixtures;
 
 use text_fixtures::{
@@ -89,6 +90,9 @@ pub enum SharedRenderCase {
     AnnularSector,
     /// A filled path.
     FilledPath,
+    /// Paths with a coordinate far off the frame, or an infinite one: filled,
+    /// stroked, dashed and as a clip.
+    FarPath,
     /// Draws a `DrawScope` transform or clip places: scaled, turned, cut to
     /// a rect and to a path, moved, inset, text scaled, and a grouped
     /// overlay over the overlay before it.
@@ -101,7 +105,7 @@ pub enum SharedRenderCase {
 }
 
 /// Every `SharedRenderCase`, for running the whole contract.
-pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 13] = [
+pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 14] = [
     SharedRenderCase::RoundedRect,
     SharedRenderCase::PrimitiveClip,
     SharedRenderCase::TranslatedSubtree,
@@ -112,6 +116,7 @@ pub const ALL_SHARED_RENDER_CASES: [SharedRenderCase; 13] = [
     SharedRenderCase::StrokedRoundRect,
     SharedRenderCase::AnnularSector,
     SharedRenderCase::FilledPath,
+    SharedRenderCase::FarPath,
     SharedRenderCase::DrawScopeGroups,
     SharedRenderCase::PaintedDrawGroups,
     SharedRenderCase::GradientDrawText,
@@ -131,6 +136,7 @@ impl SharedRenderCase {
             Self::StrokedRoundRect => "stroked_round_rect",
             Self::AnnularSector => "annular_sector",
             Self::FilledPath => "filled_path",
+            Self::FarPath => "far_path",
             Self::DrawScopeGroups => "draw_scope_groups",
             Self::PaintedDrawGroups => "painted_draw_groups",
             Self::GradientDrawText => "gradient_draw_text",
@@ -171,6 +177,7 @@ impl SharedRenderCase {
             Self::StrokedRoundRect => vec![stroked_round_rect_fixture()],
             Self::AnnularSector => vec![annular_sector_fixture()],
             Self::FilledPath => vec![filled_path_fixture()],
+            Self::FarPath => vec![far_path::far_path_fixture()],
             Self::DrawScopeGroups => vec![draw_groups::draw_groups_fixture()],
             Self::PaintedDrawGroups => vec![draw_groups::painted_groups_fixture()],
             Self::GradientDrawText => vec![draw_text_brush::gradient_text_fixture()],
@@ -231,6 +238,12 @@ impl SharedRenderCase {
                     panic!("filled_path expects exactly one rendered frame");
                 };
                 assert_filled_path_frame(&frame.pixels, frame.width, frame.height);
+            }
+            Self::FarPath => {
+                let [frame] = frames else {
+                    panic!("far_path expects exactly one rendered frame");
+                };
+                far_path::assert_far_path_frame(&frame.pixels, frame.width, frame.height);
             }
             Self::DrawScopeGroups => {
                 let [frame] = frames else {

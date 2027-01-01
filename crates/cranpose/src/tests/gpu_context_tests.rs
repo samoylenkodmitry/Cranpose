@@ -114,3 +114,47 @@ fn first_read_inside_remember_survives_unmount_and_updates_on_replacement() {
         &[Some(first), Some(second)]
     );
 }
+
+#[composable]
+fn Reader(seen: Rc<RefCell<Vec<Option<GpuContext>>>>) {
+    seen.borrow_mut().push(gpu_context());
+}
+
+// Composes a reader of `slot`, has the host set `gpu` in it and returns what
+// the reader saw and whether the host heard that a device was replaced.
+fn read_then_set(slot: &GpuContextSlot, gpu: &GpuContext) -> (Vec<Option<GpuContext>>, bool) {
+    let runtime = Runtime::new(Arc::new(DefaultScheduler));
+    let mut composition = Composition::with_runtime(MemoryApplier::new(), runtime);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let reader_seen = Rc::clone(&seen);
+    let mut root = provide_gpu_context_slot(slot.clone(), move || Reader(Rc::clone(&reader_seen)));
+    let key = location_key(file!(), line!(), column!());
+    composition.render(key, &mut root).expect("initial render");
+    let replaced = slot.set(gpu.clone());
+    composition
+        .process_invalid_scopes()
+        .expect("recompose after the host set its device");
+    let seen = seen.borrow().clone();
+    (seen, replaced)
+}
+
+#[test]
+fn a_composition_ahead_of_the_host_waits_for_the_device_that_opens() {
+    let Some(gpu) = headless_gpu_context() else {
+        return;
+    };
+    let opened = gpu.clone();
+    let slot = GpuContextSlot::opening(move || Some(opened.clone()));
+    assert_eq!(
+        read_then_set(&slot, &gpu),
+        (vec![Some(gpu.clone())], false),
+        "the reader sees the device at once and composes once"
+    );
+
+    let slot = GpuContextSlot::opening(|| None);
+    assert_eq!(
+        read_then_set(&slot, &gpu),
+        (vec![None, Some(gpu)], false),
+        "a device that opens later reaches the reader, and nothing was replaced"
+    );
+}

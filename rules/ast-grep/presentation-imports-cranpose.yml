@@ -1,0 +1,10 @@
+id: presentation-imports-cranpose
+language: rust
+severity: warning
+message: Presentation view models expose coroflow flows and intent methods without importing Cranpose crates.
+files:
+  - "**/presentation/**/*.rs"
+  - "**/presentation.rs"
+rule:
+  kind: use_declaration
+  regex: \bcranpose(_[a-z0-9_]+)?\b

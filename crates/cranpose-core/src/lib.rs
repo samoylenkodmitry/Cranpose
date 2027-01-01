@@ -27,10 +27,10 @@ pub(crate) use command::{
 };
 mod command_queue;
 pub(crate) use command_queue::{
-    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, CHILD_LIST_INLINE,
-    COMMAND_FLUSH_THRESHOLD, ChildList, CommandQueue, DisposalBatch, PassCommands,
-    SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
-    TeardownAnchorTarget, same_weak_applier_host,
+    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, COMMAND_FLUSH_THRESHOLD, ChildList,
+    CommandQueue, DisposalBatch, PassCommands, SMALL_CHILD_SYNC_LINEAR_THRESHOLD,
+    StagedRetainGuard, StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget,
+    same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};
@@ -132,9 +132,7 @@ pub use recompose_scope::{RecomposeOptions, RecomposeScope, RecomposeScopeRegist
 mod recycle_pool;
 mod recycled_node;
 use recycle_pool::{PooledNode, RecyclePool, RecyclePools};
-pub use recycled_node::{
-    RecyclableEmit, RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion,
-};
+pub use recycled_node::{RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
 mod retention;
 /// The runtime in which a composition runs: state cells, UI tasks, frame callbacks and the queue of
 /// invalidated scopes.
@@ -195,10 +193,10 @@ pub use callbacks::{
 };
 pub use composer::{
     __branch_group_scope_advance, __branch_group_scope_deferred, BranchGroupGuard,
-    CapturedCompositionContext, ComposableGroup, Composer, ParameterChange, ScopedBranchGroupGuard,
-    ValueSlotHandle,
+    CapturedCompositionContext, ComposableGroup, ComposedScopes, Composer, ParameterChange,
+    ScopedBranchGroupGuard, ValueSlotHandle,
 };
-pub(crate) use composer::{ComposerCore, ParentAttachMode, ParentFrame};
+pub(crate) use composer::{ComposerCore, ParentAttachMode};
 #[cfg(any(test, feature = "leak-debug"))]
 pub use composition::CompositionPassDebugStats;
 pub use composition::{Composition, LayoutBudget, ROOT_RENDER_REPLAY_LIMIT};

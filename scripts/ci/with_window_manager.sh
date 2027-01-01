@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=scripts/ci/end_child.sh
+source "$(dirname "$0")/end_child.sh"
+
 # Runs a command on the current X server with xfwm4 as its window manager.
 #
 #   with_window_manager.sh command [args...]
@@ -20,8 +23,7 @@ wm_pid=""
 
 cleanup() {
     if [[ -n "$wm_pid" ]]; then
-        kill "$wm_pid" 2>/dev/null || true
-        wait "$wm_pid" 2>/dev/null || true
+        end_child "$wm_pid"
     fi
     rm -r -- "$work_dir" 2>/dev/null || true
 }

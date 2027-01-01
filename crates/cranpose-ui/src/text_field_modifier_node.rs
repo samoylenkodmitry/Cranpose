@@ -12,7 +12,9 @@ use cranpose_foundation::{
     SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, Point, Rect, WindowCoordinates};
+use cranpose_ui_graphics::{
+    Brush, Color, Point, Rect, WindowCoordinates, float::is_finite_positive,
+};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
@@ -54,35 +56,6 @@ pub(crate) fn intersect_rect(rect: Rect, bounds: Rect) -> Option<Rect> {
     })
 }
 
-fn build_focus_handler(
-    state: TextFieldState,
-    refs: &TextFieldRefs,
-    line_limits: TextFieldLineLimits,
-    style: &TextStyle,
-) -> Rc<dyn crate::text_field_focus::FocusedTextFieldHandler> {
-    crate::text_field_handler::TextFieldHandler::new(
-        state,
-        refs.node_id.get(),
-        refs.focus_node.get(),
-        line_limits,
-        refs.focus_options.get().show_keyboard_on_focus,
-        crate::text_field_handler::InputRefs {
-            keyboard_options: Rc::clone(&refs.keyboard_options),
-            keyboard_action: Rc::clone(&refs.keyboard_action),
-            transformation: Rc::clone(&refs.input_transformation),
-            secure: refs.is_secure(),
-        },
-        crate::text_field_handler::CaretGeometryRefs {
-            window: Rc::clone(&refs.window),
-            content_origin: Rc::clone(&refs.content_origin),
-            pan: Rc::clone(&refs.pan),
-            wrap_width: Rc::clone(&refs.wrap_width),
-            presentation: Rc::clone(&refs.presentation),
-            style: style.clone(),
-        },
-    )
-}
-
 pub(crate) fn request_pointer_focus(
     state: TextFieldState,
     refs: &TextFieldRefs,
@@ -100,7 +73,7 @@ pub(crate) fn request_pointer_focus(
     if !routed {
         crate::text_field_focus::request_focus(
             Rc::clone(&refs.is_focused),
-            build_focus_handler(state, refs, line_limits, style),
+            crate::text_field_handler::TextFieldHandler::from_refs(state, refs, line_limits, style),
             modal_depth,
         );
     }
@@ -138,7 +111,12 @@ impl crate::focus_dispatch::FocusTargetHandle for TextFieldFocusBridge {
         if state.is_focused() {
             crate::text_field_focus::request_focus(
                 Rc::clone(&self.refs.is_focused),
-                build_focus_handler(self.state, &self.refs, self.line_limits, &self.style),
+                crate::text_field_handler::TextFieldHandler::from_refs(
+                    self.state,
+                    &self.refs,
+                    self.line_limits,
+                    &self.style,
+                ),
                 self.refs.focus_options.get().modal_depth,
             );
         } else if crate::text_field_focus::focused_field_node() == self.refs.node_id.get() {
@@ -169,7 +147,7 @@ pub(crate) struct TextFieldRefs {
     pub focus_node: Rc<Cell<Option<cranpose_core::NodeId>>>,
     pub(crate) pan: Rc<FieldPan>,
     pub direct_manipulation: Rc<Cell<bool>>,
-    /// The field's size and window transform, written by layout.
+    pub(crate) menu_open: Rc<Cell<bool>>,
     pub window: Rc<Cell<WindowCoordinates>>,
     pub line_height: Rc<Cell<f32>>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
@@ -182,6 +160,8 @@ pub(crate) struct TextFieldRefs {
     /// The field's text as shown, shared by its layout, drawing, pointer
     /// input, handles and platform caret geometry.
     pub(crate) presentation: Rc<PresentationCache>,
+    pub(crate) caret_geometry_cache:
+        Rc<RefCell<Option<crate::text_field_handler::CachedCaretGeometry>>>,
 }
 
 impl TextFieldRefs {
@@ -195,6 +175,7 @@ impl TextFieldRefs {
             focus_node: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             pan: Rc::default(),
             direct_manipulation: Rc::new(Cell::new(false)),
+            menu_open: Rc::new(Cell::new(false)),
             window: Rc::new(Cell::new(WindowCoordinates::default())),
             line_height: Rc::new(Cell::new(DEFAULT_LINE_HEIGHT)),
             wrap_width: Rc::new(Cell::new(None::<f32>)),
@@ -207,6 +188,7 @@ impl TextFieldRefs {
             keyboard_action: Rc::default(),
             input_transformation: Rc::default(),
             presentation: Rc::default(),
+            caret_geometry_cache: Rc::default(),
         }
     }
 
@@ -216,9 +198,12 @@ impl TextFieldRefs {
         Rc::as_ptr(&self.is_focused) as usize as u64
     }
 
-    /// Whether the field holds a secret.
     pub(crate) fn is_secure(&self) -> bool {
         self.focus_options.get().secure
+    }
+
+    pub(crate) fn show_keyboard_on_focus(&self) -> bool {
+        self.focus_options.get().show_keyboard_on_focus
     }
 }
 
@@ -429,7 +414,7 @@ impl TextFieldModifierNode {
     }
 
     fn wrap_width(&self, available_width: f32) -> Option<f32> {
-        (!self.line_limits.is_single_line() && available_width.is_finite() && available_width > 0.0)
+        (!self.line_limits.is_single_line() && is_finite_positive(available_width))
             .then_some(available_width)
     }
 
@@ -657,7 +642,7 @@ impl DrawModifierNode for TextFieldModifierNode {
     fn create_draw_closure(
         &self,
     ) -> Option<Rc<dyn Fn(&mut cranpose_ui_graphics::DrawScopeDefault)>> {
-        use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
+        use cranpose_ui_graphics::DrawScope as _;
 
         let is_focused = Rc::clone(&self.refs.is_focused);
         let state = self.state;
@@ -691,8 +676,6 @@ impl DrawModifierNode for TextFieldModifierNode {
                 }
                 return;
             }
-
-            let mut primitives = Vec::new();
 
             let presentation = presentation_cache.get(state);
             let text = presentation.text();
@@ -734,11 +717,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                             height: underline_height,
                         };
                         if let Some(clipped) = intersect_rect(underline_rect, clip_bounds) {
-                            primitives.push(DrawPrimitive::Rect {
-                                rect: clipped,
-                                brush: underline_brush.clone(),
-                                stroke: None,
-                            });
+                            scope.draw_rect_at(clipped, underline_brush.clone());
                         }
                     }
                 }
@@ -756,22 +735,16 @@ impl DrawModifierNode for TextFieldModifierNode {
                 };
 
                 if let Some(clipped) = intersect_rect(cursor_rect, clip_bounds) {
-                    primitives.push(DrawPrimitive::Rect {
-                        rect: clipped,
-                        brush: cursor_brush.clone(),
-                        stroke: None,
-                    });
+                    scope.draw_rect_at(clipped, cursor_brush.clone());
                 }
             }
-
-            scope.push_recorded(primitives);
         }))
     }
 
     fn create_behind_draw_closure(
         &self,
     ) -> Option<Rc<dyn Fn(&mut cranpose_ui_graphics::DrawScopeDefault)>> {
-        use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
+        use cranpose_ui_graphics::DrawScope as _;
 
         let is_focused = Rc::clone(&self.refs.is_focused);
         let state = self.state;
@@ -797,7 +770,6 @@ impl DrawModifierNode for TextFieldModifierNode {
             let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
             let clip_bounds = Rect::from_size(viewport);
 
-            let mut primitives = Vec::new();
             let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
             for sel_rect in lines.range_rects(selection_start..selection_end) {
                 let sel_rect = Rect {
@@ -806,14 +778,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                     ..sel_rect
                 };
                 if let Some(clipped) = intersect_rect(sel_rect, clip_bounds) {
-                    primitives.push(DrawPrimitive::Rect {
-                        rect: clipped,
-                        brush: selection_brush.clone(),
-                        stroke: None,
-                    });
+                    scope.draw_rect_at(clipped, selection_brush.clone());
                 }
             }
-            scope.push_recorded(primitives);
         }))
     }
 }

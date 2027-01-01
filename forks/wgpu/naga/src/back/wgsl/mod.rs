@@ -16,7 +16,8 @@ pub use writer::{Writer, WriterFlags};
 
 use crate::common::wgsl;
 
-#[derive(Error, Debug)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error)]
 pub enum Error {
     #[error(transparent)]
     FmtError(#[from] core::fmt::Error),

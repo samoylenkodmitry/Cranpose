@@ -1,10 +1,60 @@
-use std::cell::RefCell;
+use std::{any::TypeId, cell::RefCell};
 
 use super::{
-    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNodeChain,
-    ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry, NodeCapabilities, NodeHeld,
-    NodeMaker, TypedModifierElement, modifier_element, new_entry, new_node_entry,
+    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNode,
+    ModifierNodeChain, ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry,
+    NodeCapabilities, NodeHeld, NodeMaker, SlabNode, TypedModifierElement, WeakNodeHandle,
+    modifier_element, new_entry, new_node_entry, packed::ChainEntries,
 };
+use crate::DelegatableNode;
+
+pub(super) struct EntryMatchQuery<'a> {
+    pub(super) element_type: TypeId,
+    pub(super) node_type: TypeId,
+    pub(super) key: Option<u64>,
+    pub(super) hash_code: u64,
+    pub(super) element: &'a DynModifierElement,
+}
+
+// The first old entry no element took yet that `query` may take over: one
+// of its types and key, or, for an unkeyed element, an equal unkeyed one of
+// its types, else any unkeyed one of its types. A chain holds a few entries,
+// so a scan takes less than an index would.
+pub(super) fn find_match(
+    entries: &[ModifierNodeEntry],
+    used: &[bool],
+    query: &EntryMatchQuery<'_>,
+) -> Option<usize> {
+    let candidates = || {
+        entries
+            .iter()
+            .zip(used)
+            .enumerate()
+            .filter(|(_, (entry, used))| {
+                let held = entry.held();
+                !**used
+                    && held.element_type() == query.element_type
+                    && held.node_type() == query.node_type
+            })
+            .map(|(index, (entry, _))| (index, entry))
+    };
+    match query.key {
+        Some(key) => candidates()
+            .find(|(_, entry)| entry.key() == Some(key))
+            .map(|(index, _)| index),
+        None => {
+            let mut unkeyed = candidates().filter(|(_, entry)| entry.key().is_none());
+            let first = unkeyed.next()?;
+            std::iter::once(first)
+                .chain(unkeyed)
+                .find(|(_, entry)| {
+                    let held = entry.held();
+                    held.hash_code() == query.hash_code && held.equals(&**query.element)
+                })
+                .map_or(Some(first.0), |(index, _)| Some(index))
+        }
+    }
+}
 
 // Buffers the reconciliation of a chain reuses, held per thread rather than
 // per chain: a chain kept its own after its first reconciliation, a few
@@ -326,4 +376,129 @@ pub(super) fn request_auto_invalidations(
     capabilities: NodeCapabilities,
 ) {
     context.invalidate_capabilities(capabilities);
+}
+
+pub(super) fn init_single_node_with<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    build: impl FnOnce(WeakNodeHandle<E::Node>) -> E::Node,
+) -> bool {
+    if !chain.entries.is_empty() || chain.entries.header().attached() {
+        return false;
+    }
+    let Some(held) = NodeHeld::of::<E>() else {
+        return false;
+    };
+    let node: std::rc::Rc<RefCell<E::Node>> = std::rc::Rc::new_cyclic(|weak| {
+        let handle = WeakNodeHandle::from_weak(std::rc::Weak::clone(weak));
+        let built = build(handle);
+        built.node_state().set_capabilities(capabilities);
+        RefCell::new(built)
+    });
+    let node: std::rc::Rc<RefCell<dyn ModifierNode>> = node;
+    let mut header = chain.entries.header().clone_meta();
+    header.set_capabilities(capabilities);
+    let old = std::mem::replace(
+        &mut chain.entries,
+        ChainEntries::OneNode {
+            header,
+            element: EntryElement::InNode(held),
+            node,
+        },
+    );
+    if matches!(old, ChainEntries::Empty(_)) {
+        std::mem::forget(old);
+    } else {
+        drop(old);
+    }
+    true
+}
+
+pub(super) fn init_single_slab_node<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+) -> bool {
+    init_single_slab_with::<E>(chain, capabilities, slab, |slab| {
+        slab.cell()
+            .borrow()
+            .node_state()
+            .set_capabilities(capabilities);
+    })
+}
+
+pub(super) fn init_prepared_single_slab_node<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+) -> bool {
+    init_single_slab_with::<E>(chain, capabilities, slab, |slab| {
+        debug_assert_eq!(
+            slab.cell().borrow().node_state().capabilities(),
+            capabilities,
+            "prepared slab node must already carry its capabilities"
+        );
+    })
+}
+
+#[inline]
+fn init_single_slab_with<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    capabilities: NodeCapabilities,
+    slab: SlabNode,
+    prepare: impl FnOnce(&SlabNode),
+) -> bool {
+    let ChainEntries::Empty(header) = &chain.entries else {
+        return false;
+    };
+    if header.attached() {
+        return false;
+    }
+    let Some(held) = NodeHeld::of::<E>() else {
+        return false;
+    };
+    prepare(&slab);
+    let mut header = chain.entries.header().clone_meta();
+    header.set_capabilities(capabilities);
+    let old = std::mem::replace(
+        &mut chain.entries,
+        ChainEntries::OneSlab { header, held, slab },
+    );
+    if matches!(old, ChainEntries::Empty(_)) {
+        std::mem::forget(old);
+    } else {
+        drop(old);
+    }
+    true
+}
+
+pub(super) fn attach_unattached_single_leaf<N: ModifierNode + 'static>(
+    chain: &mut ModifierNodeChain,
+) -> bool {
+    if chain.entries.header().attached() {
+        return false;
+    }
+    let header = match &mut chain.entries {
+        ChainEntries::OneSlab { header, slab, .. } => {
+            if !slab.chunk().attach_node_state(
+                slab.slot(),
+                TypeId::of::<N>(),
+                crate::modifier::SlabAttachToken::new(),
+            ) {
+                return false;
+            }
+            header
+        }
+        ChainEntries::OneNode { header, node, .. } => {
+            let borrowed = node.borrow();
+            if !borrowed.as_any().is::<N>() {
+                return false;
+            }
+            borrowed.node_state().set_attached(true);
+            header
+        }
+        _ => return false,
+    };
+    header.set_attached(true);
+    true
 }

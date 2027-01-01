@@ -764,12 +764,39 @@ fn the_indicator_counts_the_vertical_padding_this_list_was_given() {
 }
 
 #[test]
-fn a_list_that_fits_on_its_screen_has_no_indicator_at_all() {
+fn a_list_that_cannot_scroll_has_no_indicator_at_all() {
+    for rows in [Vec::new(), vec![ROW_HEIGHT]] {
+        let (mut composition, captured_state) = compose_fixed_rows(rows, settings_spec());
+        let root = composition.root().expect("list root");
+        drop(tree(&mut composition, root));
+        let list = state(&captured_state);
+        assert_eq!(list.layout_info().travel(), 0.0);
+        assert_eq!(indicator_for_scaling_list(&list), None);
+    }
+}
+
+#[test]
+fn a_short_list_that_fits_on_screen_still_shows_an_indicator_when_it_scrolls() {
     let (mut composition, captured_state) =
         compose_fixed_rows(vec![ROW_HEIGHT; 2], settings_spec());
     let root = composition.root().expect("list root");
-    let _ = tree(&mut composition, root);
-    assert_eq!(indicator_for_scaling_list(&state(&captured_state)), None);
+    drop(tree(&mut composition, root));
+    let list = state(&captured_state);
+    let info = list.layout_info();
+    assert!(info.content <= info.viewport, "{info:?}");
+    assert!(info.travel() > 0.0, "{info:?}");
+    let at_rest = indicator_for_scaling_list(&list).expect("a scrollable short list shows a thumb");
+    assert!(at_rest.thumb.is_finite() && at_rest.offset.is_finite());
+    assert!(at_rest.offset > 0.0, "{at_rest:?}");
+
+    list.scroll_by(-info.travel());
+    composition
+        .process_invalid_scopes()
+        .expect("scroll recomposition");
+    drop(tree(&mut composition, root));
+    let at_top = indicator_for_scaling_list(&list).expect("indicator at top");
+    assert_eq!(at_top.thumb, at_rest.thumb);
+    assert!(at_top.offset < at_rest.offset, "{at_top:?} vs {at_rest:?}");
 }
 
 #[test]

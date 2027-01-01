@@ -1,5 +1,4 @@
-#[cfg(test)]
-use std::any::Any;
+use std::{any::Any, rc::Rc};
 
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
@@ -46,6 +45,17 @@ impl PayloadStore {
     #[inline]
     pub(in crate::slot) fn end(&self) -> u32 {
         self.names.end()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn raw_len(&self) -> usize {
+        self.names.raw_len()
+    }
+
+    #[inline]
+    pub(in crate::slot) fn push_at_end(&mut self, payload: PayloadRecord) {
+        let slot = Self::occupy(&mut self.slots, &mut self.free, payload);
+        self.names.push_at_end(slot);
     }
 
     pub(in crate::slot) fn get(&self, place: usize) -> Option<&PayloadRecord> {
@@ -179,16 +189,10 @@ impl PayloadStore {
     }
 
     #[inline]
-    pub(in crate::slot) fn resolve_owned<T: 'static>(
-        &self,
-        record: &PayloadRecord,
-    ) -> Option<crate::Owned<T>> {
-        match &record.value {
-            PayloadValue::Owned(slot) => self
-                .slabs
-                .owned(*slot)
-                .and_then(crate::Owned::<T>::from_any_rc),
-            PayloadValue::Boxed(value) => value.downcast_ref::<crate::Owned<T>>().cloned(),
+    pub(in crate::slot) fn resolve_owned(&self, record: &PayloadRecord) -> Option<&Rc<dyn Any>> {
+        match record.value {
+            PayloadValue::Owned(slot) => self.slabs.owned(slot),
+            PayloadValue::Boxed(_) => None,
         }
     }
 
@@ -360,7 +364,21 @@ impl PayloadStore {
             + self.slabs.heap_bytes()
     }
 
+    #[inline]
     fn occupy(
+        slots: &mut ChunkedSlots<PayloadRecord>,
+        free: &mut Vec<u32>,
+        payload: PayloadRecord,
+    ) -> u32 {
+        if !free.is_empty() {
+            return Self::occupy_free(slots, free, payload);
+        }
+        checked_usize_to_u32(slots.push(Some(payload)), "payload slot")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn occupy_free(
         slots: &mut ChunkedSlots<PayloadRecord>,
         free: &mut Vec<u32>,
         payload: PayloadRecord,

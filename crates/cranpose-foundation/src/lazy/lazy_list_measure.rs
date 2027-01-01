@@ -6,6 +6,7 @@
 
 use std::{collections::VecDeque, convert::Infallible};
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use cranpose_ui_layout::Axis;
 
 use super::{
@@ -82,6 +83,15 @@ impl Default for LazyListMeasureConfig {
             vertical_arrangement: None,
             horizontal_arrangement: None,
         }
+    }
+}
+
+impl LazyListMeasureConfig {
+    /// Whether the items run from the bottom or the right edge of the
+    /// viewport: those of a reversed layout, and those of a row in a
+    /// right-to-left one.
+    pub fn reverse_scrolling(&self) -> bool {
+        self.reverse_layout ^ (self.is_rtl && !self.axis.is_vertical())
     }
 }
 
@@ -287,6 +297,7 @@ pub struct MeasuredLazyList {
     padding: (f32, f32),
     spacing: f32,
     reverse_layout: bool,
+    reverse_scrolling: bool,
     // The telemetry line of the pass, without its cycle number.
     telemetry: Option<String>,
 }
@@ -338,6 +349,7 @@ impl MeasuredLazyList {
             main_axis_item_spacing: self.spacing,
             snap_anchor_offset: 0.0,
             reverse_layout: self.reverse_layout,
+            reverse_scrolling: self.reverse_scrolling,
         });
 
         state.update_scroll_bounds();
@@ -570,6 +582,7 @@ impl FinalPosition {
             padding: (config.before_content_padding, config.after_content_padding),
             spacing: config.spacing,
             reverse_layout: config.reverse_layout,
+            reverse_scrolling: config.reverse_scrolling(),
             telemetry,
         }
     }
@@ -654,6 +667,7 @@ pub(super) fn publish_without_items(
         main_axis_item_spacing: config.spacing,
         snap_anchor_offset: 0.0,
         reverse_layout: config.reverse_layout,
+        reverse_scrolling: config.reverse_scrolling(),
     });
     state.update_scroll_bounds();
     LazyListMeasureResult::default()
@@ -723,6 +737,7 @@ where
         main_axis_item_spacing: config.spacing,
         snap_anchor_offset: 0.0,
         reverse_layout: config.reverse_layout,
+        reverse_scrolling: config.reverse_scrolling(),
     });
     state.update_scroll_bounds();
 
@@ -777,7 +792,7 @@ fn adaptive_scroll_beyond_bounds_item_count(
             base_count
         };
     }
-    let item_extent = if average_item_size.is_finite() && average_item_size > 0.0 {
+    let item_extent = if is_finite_positive(average_item_size) {
         average_item_size
     } else {
         DEFAULT_ITEM_SIZE_ESTIMATE

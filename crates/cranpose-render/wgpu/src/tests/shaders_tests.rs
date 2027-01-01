@@ -2,7 +2,7 @@ use super::{wgsl::SHAPE_WGSL as SHADER, *};
 
 #[test]
 fn every_built_in_module_validates_for_webgpu() {
-    for (name, source) in wgsl::MODULES {
+    for (name, source) in wgsl::MODULES.into_iter().chain(wgsl::MODULES_WITHOUT_WEBGL) {
         validate_wgsl_module(source).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
@@ -104,13 +104,9 @@ fn shape_vertices_receive_every_record_field_from_its_column() {
         "vs_record",
         "vs_record_solid",
         "vs_record_plain_fill",
-        "vs_record_clipped_fill",
         "vs_record_rounded_fill",
         "vs_record_rounded_stroke",
         "vs_record_dithered_fill",
-        "vs_record_slice",
-        "vs_record_gradient_slice",
-        "vs_record_rounded_slice",
         "vs_record_gradient_fill",
         "vs_record_interior",
     ] {
@@ -173,6 +169,11 @@ fn shape_shader_validates_for_webgl() {
         "vs_record_solid",
         "vs_record_dithered_fill",
         "vs_record_gradient_fill",
+        "vs_side",
+        "vs_side_solid",
+        "vs_side_slice",
+        "vs_side_gradient_slice",
+        "vs_side_rounded_slice",
     ] {
         if let Err(err) = validate_glsl_portability(SHADER, entry, ShaderStage::Vertex) {
             panic!("shape.wgsl `{entry}` must lower to GLSL ES 300: {err}");
@@ -249,7 +250,6 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
     for entry_point in [
         "fs_main",
         "fs_solid",
-        "fs_clipped_fill",
         "fs_rounded_fill",
         "fs_rounded_stroke",
         "fs_plain_fill",
@@ -277,15 +277,10 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
          and nothing of the brush"
     );
     assert_eq!(
-        fragment_input_locations(SHADER, "fs_clipped_fill").len(),
-        4,
-        "a clipped fill drawn flat carries its colour, rect, radii and clip"
-    );
-    assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_fill").len(),
         6,
-        "a fill drawn flat under a rounded clip adds the clip's radius and the interior both \
-         distance fields leave whole"
+        "a fill drawn flat under a clip carries its colour, rect, radii, clip, the clip's radius \
+         and the interior both distance fields leave whole"
     );
     assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_stroke").len(),
@@ -503,7 +498,9 @@ fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() 
     );
     for entry in [
         "mesh_shaded_fs",
+        "mesh_shaded_opaque_fs",
         "mesh_shaded_shadowed_fs",
+        "mesh_shaded_shadowed_opaque_fs",
         "mesh_shaded_shadowed_soft_fs",
         "mesh_shaded_shadowed_soft_masked_fs",
         "mesh_shaded_portal_fs",

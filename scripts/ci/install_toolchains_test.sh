@@ -23,11 +23,13 @@ trap 'rm -r -- "$work_dir" 2>/dev/null || true' EXIT
 mkdir -p "$work_dir/bin"
 
 # A fake rustup: `component list` prints $FAKE_INSTALLED; `toolchain install`
-# logs the call and fails while $FAKE_FAILS counts down.
+# and `toolchain uninstall` log the call, and an install fails while $FAKE_FAILS
+# counts down.
 cat > "$work_dir/bin/rustup" <<'RUSTUP'
 #!/usr/bin/env bash
 case "$1 $2" in
     "component list") printf '%b' "${FAKE_INSTALLED:-}" ;;
+    "toolchain uninstall") echo uninstall >> "$FAKE_LOG" ;;
     "toolchain install")
         echo install >> "$FAKE_LOG"
         left=$(cat "$FAKE_FAILS")
@@ -46,14 +48,19 @@ run() {
     shift
     local status=0
     PATH="$work_dir/bin:$PATH" CRANPOSE_TOOLCHAIN_INSTALL_ATTEMPTS=3 CRANPOSE_TOOLCHAIN_RETRY_SECS=0 bash "$SCRIPT" "$@" > /dev/null 2>&1 || status=$?
-    echo "$(wc -l < "$FAKE_LOG" | tr -d ' ') installs, exit $status"
+    echo "$(grep -c '^install' "$FAKE_LOG") installs, exit $status"
 }
 
-export FAKE_INSTALLED='clippy-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n'
+base='cargo-aarch64-apple-darwin\nrustc-aarch64-apple-darwin\nrust-std-aarch64-apple-darwin\n'
+export FAKE_INSTALLED="${base}clippy-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n"
 expect "toolchains that hold every component install nothing" "0 installs, exit 0" "$(run 0)"
 expect "a component that only the caller asks for goes into the nightly" "1 installs, exit 0" "$(run 0 rustc-dev)"
-export FAKE_INSTALLED='rustfmt-aarch64-apple-darwin\nrust-src\n'
+export FAKE_INSTALLED="${base}rustfmt-aarch64-apple-darwin\nrust-src\n"
 expect "a missing component installs the stable toolchain only" "1 installs, exit 0" "$(run 0)"
+expect "a whole toolchain that lacks a component stays" "0" "$(grep -c uninstall "$FAKE_LOG" || true)"
+export FAKE_INSTALLED='clippy-aarch64-apple-darwin\nrustfmt-aarch64-apple-darwin\nrust-src\n'
+expect "toolchains without a compiler are installed again" "2 installs, exit 0" "$(run 0)"
+expect "each of them is removed before that" "uninstall install uninstall install" "$(paste -sd ' ' - < "$FAKE_LOG")"
 export FAKE_INSTALLED=''
 expect "a failed download is tried again" "4 installs, exit 0" "$(run 2)"
 expect "three failed downloads fail the job" "3 installs, exit 1" "$(run 9)"

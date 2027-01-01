@@ -10,7 +10,11 @@ use crate::{
     ablation::ShapeAblation,
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
-    render::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant},
+    render::{
+        PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+        ShapeVariant,
+    },
+    run_store::PathLayout,
 };
 
 /// A rect fill's key in `tier`, plain or with a gradient: specialized keys
@@ -35,7 +39,7 @@ fn fill(tier: RunTier, gradient: bool) -> ShapePipelineKey {
         tier,
         variant: ShapeVariant::of_segment(
             &segment,
-            SegmentClip::Tested,
+            SegmentClip::Untested,
             ShapeAblation::default(),
             false,
             (true, true),
@@ -129,7 +133,7 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
     );
     let drawn = |pipelines: &ShapePipelines<BrowserBuilder>, key| {
         pipelines
-            .get(key)
+            .get(key, PathLayout::Sides)
             .map(|((built, _, _), fallback)| (*built, fallback))
     };
     assert_eq!(
@@ -175,12 +179,12 @@ fn settled_failed_universal_pipeline_stops_reporting_unavailable_on_draw() {
     let plain = fill(RunTier::Arena, false);
     let general = plain.universal();
     pipelines.ensure(plain);
-    assert!(pipelines.get(plain).is_none());
+    assert!(pipelines.get(plain, PathLayout::Sides).is_none());
     lists.settled.lock().expect("settled keys").push(general);
     pipelines.ensure(plain);
     assert_eq!(
         pipelines
-            .get(plain)
+            .get(plain, PathLayout::Sides)
             .map(|((key, _, _), fallback)| (*key, fallback)),
         Some((general, true))
     );
@@ -334,7 +338,7 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
             "superset must satisfy draw synchronously"
         );
         assert_eq!(
-            gl.get(narrow)
+            gl.get(narrow, PathLayout::Sides)
                 .map(|((key, _, _), fallback)| (*key, fallback)),
             Some((expected, false)),
             "narrower clip variant must reuse built superset without stand-in fallback"
@@ -353,27 +357,23 @@ fn webgl_reuses_built_clip_superset_without_building_narrower_clip_variant() {
         .collect();
     assert_eq!(
         recorded_shapes,
-        vec![rounded_stroke.to_bits(), rounded_trap.to_bits()],
+        [rounded_stroke, rounded_trap].map(|key| PackedShapeKey::from(key).bits()),
         "recorder must note the reused superset keys, not unbuilt narrow keys"
     );
 
     // When both Tested and Rounded are built, Untested picks the narrower Tested variant.
-    let tested_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Tested, false);
-    let rounded_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Rounded, false);
-    let untested_fill = shape_key(FRAGMENT_KIND_FILL, SegmentClip::Untested, false);
-    gl.build_ahead(tested_fill);
-    gl.build_ahead(rounded_fill);
-    assert!(!gl.ensure(untested_fill));
+    gl.build_ahead(tested_stroke);
+    assert!(!gl.ensure(untested_stroke));
     assert_eq!(
-        gl.get(untested_fill)
+        gl.get(untested_stroke, PathLayout::Sides)
             .map(|((key, _, _), fallback)| (*key, fallback)),
-        Some((tested_fill, false))
+        Some((tested_stroke, false))
     );
 
     // Depth interior keys have no rounded variant and never map to a clip superset.
     let interior_key = ShapePipelineKey {
         depth: ShapeDepth::Interior,
-        ..tested_fill
+        ..tested_stroke
     };
     assert_eq!(interior_key.clip_supersets(), [None, None]);
 
@@ -436,7 +436,7 @@ fn parallel_gl_clip_superset_latches_readiness_and_reports_pending_without_rebui
     landed.lock().expect("landed keys").push(rounded_stroke);
     assert!(!gl.ensure(tested_stroke));
     assert_eq!(
-        gl.get(tested_stroke)
+        gl.get(tested_stroke, PathLayout::Sides)
             .map(|((key, _), fallback)| (*key, fallback)),
         Some((rounded_stroke, false))
     );

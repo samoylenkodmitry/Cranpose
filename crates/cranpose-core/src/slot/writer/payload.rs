@@ -1,21 +1,18 @@
-#[cfg(test)]
-use super::super::payload_make;
+use std::{any::Any, rc::Rc};
+
 use super::super::{
-    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadSlabs, PayloadValue,
-    SlotWriteSession, ValueSlotId, payload_make_owned,
+    GroupKeySeed, PayloadAnchor, PayloadInit, PayloadKind, PayloadRecord, SlotWriteSession,
+    ValueSlotId,
 };
-use crate::{Key, Owned};
+#[cfg(test)]
+use super::super::{payload_make, payload_make_owned};
+use crate::Key;
+#[cfg(test)]
+use crate::Owned;
 
 const RECOVERY_VALUE_SLOT_STATIC_KEY: Key = Key(u64::MAX);
 
 impl SlotWriteSession<'_> {
-    pub(in crate::slot) fn flush_payload_location_refreshes(&mut self) {
-        self.table.flush_payload_location_refreshes(self.state);
-        #[cfg(any(test, debug_assertions))]
-        self.state
-            .debug_assert_no_pending_payload_location_refreshes("payload location flush");
-    }
-
     #[cfg(test)]
     pub(crate) fn value_slot_with_kind<T: 'static>(
         &mut self,
@@ -30,11 +27,12 @@ impl SlotWriteSession<'_> {
 
     /// The value slot at the cursor, its payload record's index and its
     /// value, found by one lookup.
-    pub(crate) fn value_slot_and_value<T: 'static>(
+    #[inline]
+    pub(crate) fn value_slot_and_value(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> (ValueSlotId, Option<usize>, &mut T) {
+    ) -> (ValueSlotId, Option<usize>, &mut dyn Any) {
         let (slot, record_index) = self.active_value_slot(kind, init);
         (
             slot,
@@ -44,17 +42,17 @@ impl SlotWriteSession<'_> {
     }
 
     // The remembered value that `init` names.
-    pub(crate) fn remember_value<T: 'static>(
+    #[inline]
+    pub(crate) fn remembered(
         &mut self,
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
-    ) -> Owned<T> {
+    ) -> Rc<dyn Any> {
         let (slot, record_index) = self.active_value_slot(kind, init);
-        self.table.owned_at::<T>(slot, record_index)
+        Rc::clone(self.table.owned_at(slot, record_index))
     }
 
-    // The lookup of every remember and value read: a copy for each value type
-    // holds only the typed slab/downcast read.
+    // The lookup of every remember and value read.
     #[inline]
     fn active_value_slot(
         &mut self,
@@ -87,22 +85,63 @@ impl SlotWriteSession<'_> {
         // its payloads. This is what the general path below does in that
         // case, reading each record once.
         if let Some(frame) = self.state.group_stack.last_mut()
-            && let Some(group) = self.table.groups.get(frame.group_index)
+            && let Some(group) = self.table.groups.get_mut(frame.group_index)
             && group.anchor == frame.group_anchor
-            && frame.payload_cursor < group.payload_len as usize
         {
-            let record_index = group.payload_start as usize + frame.payload_cursor;
-            let storage_id = self.table.storage_id();
-            if let Some(payload) = self.table.payloads.get_mut(record_index)
-                && init.matches(payload)
+            let cursor = frame.payload_cursor;
+            let len = group.payload_len as usize;
+            if cursor < len {
+                let record_index = group.payload_start as usize + cursor;
+                let storage_id = self.table.storage_id();
+                if let Some(payload) = self.table.payloads.get_mut(record_index)
+                    && init.matches(payload)
+                {
+                    payload.set_kind(kind);
+                    let anchor = payload.anchor();
+                    frame.advance_payload_cursor();
+                    return (
+                        ValueSlotId::new_for_table(anchor, storage_id),
+                        Some(record_index),
+                    );
+                }
+            } else if cursor == len
+                && len < u32::MAX as usize
+                && self.table.payload_anchors.can_allocate()
             {
-                payload.set_kind(kind);
-                let anchor = payload.anchor();
-                frame.advance_payload_cursor();
-                return (
-                    ValueSlotId::new_for_table(anchor, storage_id),
-                    Some(record_index),
-                );
+                let record_index = self.table.payloads.raw_len();
+                let at_end = (len == 0 && record_index < u32::MAX as usize)
+                    || group.payload_start as usize + len == record_index;
+                if at_end {
+                    let value = init.make_value(self.table.payloads.slabs_mut());
+                    if let Some(anchor) = self
+                        .table
+                        .payload_anchors
+                        .try_allocate_active(frame.group_anchor, len)
+                    {
+                        self.table.payloads.push_at_end(PayloadRecord::new(
+                            anchor,
+                            init.payload_type,
+                            init.source,
+                            kind,
+                            value,
+                        ));
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "record_index and len are bounded below u32::MAX above"
+                        )]
+                        {
+                            if len == 0 {
+                                group.payload_start = record_index as u32;
+                            }
+                            group.payload_len = (len as u32) + 1;
+                        }
+                        frame.advance_payload_cursor();
+                        return (
+                            ValueSlotId::new_for_table(anchor, self.table.storage_id()),
+                            Some(record_index),
+                        );
+                    }
+                }
             }
         }
         let Some((group_anchor, group_index, payload_cursor)) = self.live_value_slot_frame() else {
@@ -138,17 +177,13 @@ impl SlotWriteSession<'_> {
         kind: PayloadKind,
         init: &mut PayloadInit<'_>,
     ) -> (ValueSlotId, Option<usize>) {
-        let (slot, record_index, location_refresh) = self.table.use_value_payload_at_cursor(
+        let (slot, record_index) = self.table.use_value_payload_at_cursor(
             group_anchor,
             group_index,
             payload_cursor,
             kind,
             init,
         );
-        if let Some(location_refresh) = location_refresh {
-            self.state
-                .note_payload_location_refresh(location_refresh.owner, location_refresh.start);
-        }
         if slot.anchor() == PayloadAnchor::INVALID {
             log::error!(
                 "slot writer returned an invalid value slot after payload allocation failed"
@@ -198,6 +233,7 @@ impl SlotWriteSession<'_> {
         slot
     }
 
+    #[cfg(test)]
     pub(crate) fn remember<T: 'static>(
         &mut self,
         source: Key,
@@ -206,17 +242,7 @@ impl SlotWriteSession<'_> {
         self.remember_with_kind(PayloadKind::Remember, source, init)
     }
 
-    pub(crate) fn remember_effect<T: Default + 'static>(&mut self, source: Key) -> Owned<T> {
-        let mut made = false;
-        let mut make = move |slabs: &mut PayloadSlabs| -> PayloadValue {
-            assert!(!made, "payload init must run at most once");
-            made = true;
-            slabs.insert_owned(Owned::new(T::default()).into_any_rc())
-        };
-        let mut init = PayloadInit::new_effect::<T>(source, &mut make);
-        self.remember_value(PayloadKind::Effect, &mut init)
-    }
-
+    #[cfg(test)]
     pub(crate) fn remember_with_kind<T: 'static>(
         &mut self,
         kind: PayloadKind,
@@ -224,6 +250,7 @@ impl SlotWriteSession<'_> {
         init: impl FnOnce() -> T,
     ) -> Owned<T> {
         let mut make = payload_make_owned(init);
-        self.remember_value(kind, &mut PayloadInit::new::<Owned<T>>(source, &mut make))
+        let mut init = PayloadInit::new::<Owned<T>>(source, &mut make);
+        Owned::from_any_rc(self.remembered(kind, &mut init)).expect("the remembered type")
     }
 }

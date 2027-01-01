@@ -77,7 +77,6 @@ impl Host {
         );
         shell.set_buffer_size(320, 900);
         shell.set_viewport(320.0, 900.0);
-        shell.set_semantics_enabled(true);
         shell.update();
         let page = PAGE.take().expect("the page composed");
         Self {
@@ -162,6 +161,7 @@ fn a_service_that_never_reads_learns_of_changes_and_holds_no_tree() {
         assert!(host.labels().is_empty());
     }
     assert_eq!(host.tree.wake_deadline(), None, "an idle app sleeps");
+    assert!(!host.shell.semantics_active(), "nobody reads semantics");
 }
 
 #[test]
@@ -241,6 +241,7 @@ fn a_service_that_comes_back_holds_no_tree_until_it_reads() {
     host.sync(Reader::Service, ASKED);
     assert_eq!(host.labels().len(), 22);
     assert_eq!(host.sync(Reader::None, HostNews::default()), None);
+    assert!(!host.shell.semantics_active(), "no service is left");
     assert_eq!(
         host.sync(Reader::Service, HostNews::default()),
         Some(Reach::Focused)
@@ -264,7 +265,6 @@ fn a_read_before_the_first_layout_gets_the_tree_with_that_layout() {
         location_key(file!(), line!(), column!()),
         PageContent,
     );
-    host.shell.set_semantics_enabled(true);
     let asked = host.sync(Reader::Service, ASKED);
     assert_ne!(asked, Some(Reach::Whole));
     host.shell.set_buffer_size(320, 900);

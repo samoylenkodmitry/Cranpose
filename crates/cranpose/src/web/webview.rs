@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use cranpose_ui::Rect;
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Document, HtmlCanvasElement, HtmlElement, HtmlIFrameElement, Window};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{Document, HtmlCanvasElement, HtmlElement, HtmlIFrameElement, MessageEvent, Window};
 
 use crate::{
     native_view::NativeViewHost,
@@ -11,7 +11,9 @@ use crate::{
 
 pub(crate) struct BrowserFrame {
     frame: HtmlIFrameElement,
+    window: Window,
     _loaded: Closure<dyn FnMut()>,
+    message: Closure<dyn FnMut(MessageEvent)>,
 }
 
 impl BrowserView for BrowserFrame {
@@ -27,10 +29,25 @@ impl BrowserView for BrowserFrame {
         ));
         Ok(())
     }
+
+    fn eval_js(&mut self, script: &str) -> Result<(), String> {
+        if let Some(target) = self.frame.content_window() {
+            target
+                .post_message(&JsValue::from_str(script), "*")
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for BrowserFrame {
     fn drop(&mut self) {
+        drop(
+            self.window.remove_event_listener_with_callback(
+                "message",
+                self.message.as_ref().unchecked_ref(),
+            ),
+        );
         self.frame.set_onload(None);
         self.frame.remove();
     }
@@ -59,35 +76,10 @@ impl BrowserViews {
         if host.is_empty() && self.views.is_empty() {
             return;
         }
+        let container_slot = &mut self.container;
         self.views
-            .sync(host, shell.layout_tree(), |id, url, bounds, events| {
-                let document = canvas.owner_document().ok_or("canvas has no document")?;
-                let container = browser_container(&mut self.container, &document, wake)?;
-                let frame: HtmlIFrameElement = document
-                    .create_element("iframe")
-                    .map_err(|error| format!("{error:?}"))?
-                    .dyn_into()
-                    .map_err(|_| "could not create iframe")?;
-                frame.set_title("Embedded website");
-                let events = events.clone();
-                let callback_frame = frame.clone();
-                let wake = Rc::clone(wake);
-                let loaded = Closure::wrap(Box::new(move || {
-                    let _ = events.send((id, format!("loaded:{}", callback_frame.src())));
-                    wake();
-                }) as Box<dyn FnMut()>);
-                frame.set_onload(Some(loaded.as_ref().unchecked_ref()));
-                container
-                    .element
-                    .append_child(&frame)
-                    .map_err(|error| format!("{error:?}"))?;
-                let mut view = BrowserFrame {
-                    frame,
-                    _loaded: loaded,
-                };
-                view.place(bounds)?;
-                view.navigate(url)?;
-                Ok(view)
+            .sync(host, shell.layout_tree(), |id, url, _, bounds, events| {
+                create_browser_frame(container_slot, canvas, wake, id, url, bounds, events)
             });
         if self.views.is_empty() {
             self.container = None;
@@ -95,6 +87,86 @@ impl BrowserViews {
             container.place(canvas);
         }
     }
+}
+
+fn create_browser_frame(
+    container_slot: &mut Option<BrowserContainer>,
+    canvas: &HtmlCanvasElement,
+    wake: &Rc<dyn Fn()>,
+    id: u64,
+    url: &str,
+    bounds: Rect,
+    events: &std::sync::mpsc::Sender<(u64, String)>,
+) -> Result<BrowserFrame, String> {
+    let document = canvas.owner_document().ok_or("canvas has no document")?;
+    let container = browser_container(container_slot, &document, wake)?;
+    let window = document.default_view().ok_or("document has no window")?;
+    let frame: HtmlIFrameElement = document
+        .create_element("iframe")
+        .map_err(|error| format!("{error:?}"))?
+        .dyn_into()
+        .map_err(|_| "could not create iframe")?;
+    frame.set_title("Embedded website");
+
+    let loaded = attach_load_listener(&frame, id, events, wake);
+    let message = attach_message_listener(&window, &frame, id, events, wake)?;
+
+    container
+        .element
+        .append_child(&frame)
+        .map_err(|error| format!("{error:?}"))?;
+    let mut view = BrowserFrame {
+        frame,
+        window,
+        _loaded: loaded,
+        message,
+    };
+    view.place(bounds)?;
+    view.navigate(url)?;
+    Ok(view)
+}
+
+fn attach_load_listener(
+    frame: &HtmlIFrameElement,
+    id: u64,
+    events: &std::sync::mpsc::Sender<(u64, String)>,
+    wake: &Rc<dyn Fn()>,
+) -> Closure<dyn FnMut()> {
+    let load_events = events.clone();
+    let callback_frame = frame.clone();
+    let load_wake = Rc::clone(wake);
+    let loaded = Closure::wrap(Box::new(move || {
+        drop(load_events.send((id, format!("loaded:{}", callback_frame.src()))));
+        load_wake();
+    }) as Box<dyn FnMut()>);
+    frame.set_onload(Some(loaded.as_ref().unchecked_ref()));
+    loaded
+}
+
+fn attach_message_listener(
+    window: &Window,
+    frame: &HtmlIFrameElement,
+    id: u64,
+    events: &std::sync::mpsc::Sender<(u64, String)>,
+    wake: &Rc<dyn Fn()>,
+) -> Result<Closure<dyn FnMut(MessageEvent)>, String> {
+    let msg_events = events.clone();
+    let msg_frame = frame.clone();
+    let msg_wake = Rc::clone(wake);
+    let message = Closure::wrap(Box::new(move |event: MessageEvent| {
+        let matches_source = msg_frame
+            .content_window()
+            .zip(event.source())
+            .is_some_and(|(win, src)| JsValue::from(win) == JsValue::from(src));
+        if matches_source && let Some(payload) = event.data().as_string() {
+            drop(msg_events.send((id, format!("message:{payload}"))));
+            msg_wake();
+        }
+    }) as Box<dyn FnMut(MessageEvent)>);
+    window
+        .add_event_listener_with_callback("message", message.as_ref().unchecked_ref())
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(message)
 }
 
 fn browser_container<'a>(

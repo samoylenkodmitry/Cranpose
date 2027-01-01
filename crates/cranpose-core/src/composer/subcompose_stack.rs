@@ -1,11 +1,14 @@
 // The frames of the subcompositions a composer runs, the innermost last.
 
-use crate::{NodeId, RecomposeScope};
+use std::rc::Rc;
+
+use super::{ComposedScopes, ComposerCore};
+use crate::NodeId;
 
 #[derive(Default)]
 pub(crate) struct SubcomposeFrame {
     pub(crate) nodes: Vec<NodeId>,
-    pub(crate) scopes: Vec<RecomposeScope>,
+    pub(crate) scopes: ComposedScopes,
 }
 
 // A composer core runs one subcomposition at a time in nearly every pass, so
@@ -45,5 +48,28 @@ impl SubcomposeStack {
     pub(crate) fn clear(&mut self) {
         self.first = None;
         self.nested.clear();
+    }
+}
+
+pub(super) fn take_subcompose_frame(core: &ComposerCore, operation: &str) -> SubcomposeFrame {
+    match core.subcompose_stack.borrow_mut().pop() {
+        Some(frame) => frame,
+        None => {
+            log::error!("subcompose stack underflow while finishing {operation}");
+            SubcomposeFrame::default()
+        }
+    }
+}
+
+pub(super) struct SubcomposeStackGuard {
+    pub(super) core: Rc<ComposerCore>,
+    pub(super) leaked: bool,
+}
+
+impl Drop for SubcomposeStackGuard {
+    fn drop(&mut self) {
+        if !self.leaked {
+            self.core.subcompose_stack.borrow_mut().pop();
+        }
     }
 }

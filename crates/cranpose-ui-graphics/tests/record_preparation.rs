@@ -233,12 +233,12 @@ fn scope_shape(scope: &mut DrawScopeDefault, expected: &mut CommandRecorder, ind
     match index % 13 {
         0 => {
             scope.draw_rect_at_blend(rect, brush.clone(), blend);
-            expected.push_rect(rect, &brush, None, blend);
+            expected.push_rect(rect, brush.in_scope(rect), None, blend);
         }
         1 => {
             let radii = CornerRadii::uniform(20.0);
             scope.draw_round_rect_at_stroked_blend(rect, brush.clone(), radii, stroke, blend);
-            expected.push_round_rect(rect, &brush, radii, Some(stroke), blend);
+            expected.push_round_rect(rect, brush.in_scope(rect), radii, Some(stroke), blend);
         }
         _ => {
             let center = Point::new(0.125, -0.25);
@@ -250,7 +250,7 @@ fn scope_shape(scope: &mut DrawScopeDefault, expected: &mut CommandRecorder, ind
             let sweep = [TAU, 0.0625, -0.25, -0.0][index % 4];
             scope.draw_arc_blend(brush.clone(), center, radius, start, sweep, stroke, blend);
             let args = ArcRecordArgs {
-                brush: &brush,
+                brush: brush.in_scope(rect),
                 center,
                 radius,
                 start_angle: start,
@@ -421,9 +421,20 @@ fn solid_background_span_matches_general_rect_and_round_rect_recording() {
         let start = general.all_segments().end;
         let shape_start = general.tables().shapes.len();
         if let Some(radii) = radii {
-            general.push_round_rect(rect, &Brush::Solid(color), radii, None, BlendMode::SrcOver);
+            general.push_round_rect(
+                rect,
+                Brush::Solid(color).in_scope(rect),
+                radii,
+                None,
+                BlendMode::SrcOver,
+            );
         } else {
-            general.push_rect(rect, &Brush::Solid(color), None, BlendMode::SrcOver);
+            general.push_rect(
+                rect,
+                Brush::Solid(color).in_scope(rect),
+                None,
+                BlendMode::SrcOver,
+            );
         }
         general.end_segment();
         let general_segments = start..general.all_segments().end;

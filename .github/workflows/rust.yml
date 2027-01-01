@@ -2,26 +2,30 @@ name: Rust
 
 # Every pull_request job rejects fork heads before allocating a runner.
 #
-# `lint + gates`, `clippy + docs (linux)` and `dylint (linux)` need no GPU and no
-# device, so GitHub's machines take them. `.github/actions/checks-machine`
+# `lint + gates`, `clippy (linux)`, `docs (linux)` and `dylint (linux)` need no GPU
+# and no device, so GitHub's machines take them. `.github/actions/checks-machine`
 # prepares one. Its caches come from the pushes to main; a pull request only
-# reads them. The repository variable CRANPOSE_CHECKS_RUNNER sends the three to
+# reads them. The repository variable CRANPOSE_CHECKS_RUNNER sends the four to
 # other runners without a commit; samarch-1 takes them again with
 #   gh variable set CRANPOSE_CHECKS_RUNNER --body '["self-hosted","Linux","cranpose-linux"]'
 # and `gh variable delete CRANPOSE_CHECKS_RUNNER` sends them back to GitHub.
 #
-# The three wasm jobs run on `cranpose-wasm` runners, macm3's: a wasm build is
-# the same on every host, and samarch-1 has the one Linux GPU. The other three
-# jobs run on samarch-1. On main all nine run. A pull request that is no draft
-# runs the four that found faults before a merge:
-#   - `clippy + docs (linux)`: Linux clippy of the workspace and the robots, docs
+# The three wasm jobs and the lints of the other platforms run on
+# `cranpose-wasm` runners, macm3's: a wasm build is the same on every host, and
+# samarch-1 has the one Linux GPU. The other three jobs run on samarch-1. On
+# main all eleven run. A pull request that is no draft runs the six that found
+# faults before a merge:
+#   - `clippy (linux)`: Linux clippy of the workspace and the robots
+#   - `docs (linux)`: the documentation of the published crates with every feature,
+#     and on a pull request the source budgets, which take ten seconds
 #   - `dylint (linux)`: the type-aware lints of lints/
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
-#   - `wasm build (cpu)`: what a page of one text downloads. On main and with the
-#     `ci-full` label it also builds the release CPU fallback web demo and checks
-#     its size budget and feature floor. That build takes two thirds of the job,
-#     and it failed in none of 170 jobs in 72 hours up to 2026-12-23. The page
-#     failed in 19.
+#   - `clippy (Mac, iOS, Android, Windows)`: the code that Linux clippy does not see
+#   - `wasm build (cpu)`: what a page of one text downloads. On main, with the
+#     `ci-full` label and with a change of `Cargo.lock` it also builds the release
+#     CPU fallback web demo and checks its size budget and feature floor. That
+#     build takes two thirds of the job, and it failed in none of 170 jobs in 72
+#     hours up to 2026-12-23. The page failed in 19.
 # The other five run there with the `ci-full` label. In 60 hours up to
 # 2026-12-23 the first three of them failed on none of 248 pull request jobs,
 # and the checks in Chrome on 3 of 40:
@@ -118,6 +122,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just versions
 
+      - name: Check the lock files of the apps
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just lock-files
+
       - name: Spell check
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just typos
@@ -204,7 +212,7 @@ jobs:
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   clippy-linux:
-    name: clippy + docs (linux)
+    name: clippy (linux)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
     timeout-minutes: 65
@@ -247,11 +255,6 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just clippy-robot
 
-      - name: Build documentation
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A broken intra-doc link fails here even on a docs-only pull request.
-        run: just doc
-
       - name: Keep the target for the next run
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
         uses: ./.github/actions/checks-machine
@@ -261,6 +264,59 @@ jobs:
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  # Every feature is on here, so this build shares no unit with clippy's. A change
+  # in a low crate builds most of it again, which takes about as long as clippy.
+  docs-linux:
+    name: docs (linux)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
+    timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Prepare the machine
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        uses: ./.github/actions/checks-machine
+        with:
+          check: docs
+
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # A broken intra-doc link fails here even on a docs-only pull request.
+        run: just doc
+
+      - name: Check the source budgets of the merge
+        # `lint + gates` checks them on main. Two pull requests can each fit a
+        # budget that their merge exceeds.
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'pull_request' }}
+        run: just source-budgets
+
+      - name: Keep the target for the next run
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
+        uses: ./.github/actions/checks-machine
+        with:
+          check: docs
+          save: "true"
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
@@ -464,6 +520,78 @@ jobs:
           path: apps/desktop-demo/pkg
           retention-days: 3
 
+  platform-lints:
+    name: clippy (Mac, iOS, Android, Windows)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    # Linux clippy sees none of this code. macm3 holds the SDKs of all four.
+    runs-on: cranpose-wasm
+    timeout-minutes: 65
+    env:
+      CARGO_BUILD_JOBS: "6"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Detect a docs-only change
+        id: changes
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/docs_only_change.sh
+
+      # The target it names lasts between runs, and the Android jobs of the main
+      # lane build into it too.
+      - name: Configure machine-local SDK and cache paths
+        if: steps.memo.outputs.passed != 'true' && steps.changes.outputs.docs_only != 'true'
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true' && steps.changes.outputs.docs_only != 'true'
+        run: |
+          scripts/ci/provision_toolchain.sh
+          scripts/ci/rustup_locked.sh target add \
+            aarch64-apple-ios-sim \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-pc-windows-msvc
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+          command -v cargo-xwin >/dev/null || cargo install cargo-xwin --locked
+
+      # A samarch-1 runner takes the label while macm3 is down, without Xcode.
+      - name: Clippy iOS simulator
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && runner.os == 'macOS' }}
+        run: just clippy-ios
+
+      - name: Clippy Android ABIs
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-android
+
+      - name: Clippy Mac with the optional backends
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && runner.os == 'macOS' }}
+        run: just clippy-optional-backends
+
+      - name: Clippy Windows
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-windows
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
   wasm-cpu:
     name: wasm build (cpu)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
@@ -495,6 +623,12 @@ jobs:
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
           cargo install wasm-pack --version 0.15.0 --locked
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
+
+      # Another version of one crate can add 100 KB to the demo.
+      - name: Take the web demo along when the lock file changes
+        if: github.event_name == 'pull_request'
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: git diff --quiet HEAD^1 HEAD -- Cargo.lock || echo "WITH_WEB_DEMO=true" >> "$GITHUB_ENV"
 
       - name: Build CPU fallback web demo
         if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}

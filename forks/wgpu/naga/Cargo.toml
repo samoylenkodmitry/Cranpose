@@ -136,6 +136,9 @@ default-features = false
 [dependencies.log]
 version = "0.4.29"
 
+[dependencies.macro_rules_attribute]
+version = "0.2"
+
 [dependencies.naga-types]
 version = "31.0.0"
 

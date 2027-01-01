@@ -3,7 +3,7 @@
 // swapchain, which hands its images out in turn and keeps what each
 // presented, as a surface that keeps presented images does.
 
-use crate::frame::{ImageContent, PresentedImage};
+use crate::frame::ImageContent;
 
 /// How a test target hands out the images its frames draw into.
 #[doc(hidden)]
@@ -123,10 +123,11 @@ impl TestSwapchain {
     // The texture of the image at `index` and what it holds.
     fn target(&self, index: usize) -> (&wgpu::Texture, ImageContent) {
         let few = |count: usize| u32::try_from(count).expect("a test swapchain holds few images");
-        let image = PresentedImage {
+        let image = wgpu::SurfaceImage {
             index: few(index),
             kept: self.kept[index],
             images: few(self.images.len()),
+            ..Default::default()
         };
         (&self.images[index], ImageContent::Numbered(image))
     }

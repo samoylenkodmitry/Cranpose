@@ -6,8 +6,9 @@ use crate::{CallbackHolder, NodeId, RecomposeScope, SlotsHost};
 // kept slot reads all of it.
 #[derive(Default)]
 pub(super) struct SlotRecord {
-    // The root nodes the slot's content composed, once it composed.
-    pub(super) nodes: Option<Vec<NodeId>>,
+    // The root nodes the slot's content composed, keeping capacity across
+    // empty toggles while avoiding inline/heap tag checks on every read.
+    pub(super) nodes: Vec<NodeId>,
     // The recompose scopes of the slot's content.
     pub(super) scopes: Option<Vec<RecomposeScope>>,
     // The slot is active: the last pass kept it, or the current one did.
@@ -42,7 +43,7 @@ impl SlotRecord {
 
     // Whether the record holds nothing a later pass reads.
     pub(super) fn is_empty(&self) -> bool {
-        self.nodes.is_none()
+        self.nodes.is_empty()
             && self.scopes.is_none()
             && !self.live
             && self.reusable_nodes == 0
@@ -55,14 +56,9 @@ impl SlotRecord {
     }
 
     pub(super) fn remove_node(&mut self, node_id: NodeId) {
-        if let Some(nodes) = self.nodes.as_mut() {
-            if let Some(index) = nodes.iter().position(|candidate| *candidate == node_id) {
-                nodes.remove(index);
-            }
-            if nodes.is_empty() {
-                self.nodes = None;
-                self.scopes = None;
-            }
+        self.nodes.retain(|candidate| *candidate != node_id);
+        if self.nodes.is_empty() {
+            self.scopes = None;
         }
     }
 
@@ -83,19 +79,25 @@ impl SlotRecord {
         node_id: NodeId,
         composition: Option<Rc<SlotsHost>>,
         callback: Option<CallbackHolder>,
-    ) {
-        let nodes = self.nodes.get_or_insert_default();
-        if !nodes.contains(&node_id) {
-            nodes.push(node_id);
+    ) -> Option<Rc<SlotsHost>> {
+        if !self.nodes.contains(&node_id) {
+            self.nodes.push(node_id);
         }
         self.capture_key = None;
         self.composed_generation = None;
-        if composition.is_some() {
-            self.composition = composition;
-        }
+        let displaced = if let Some(new_host) = composition {
+            self.composition.replace(new_host).filter(|old| {
+                self.composition
+                    .as_ref()
+                    .is_none_or(|cur| !Rc::ptr_eq(old, cur))
+            })
+        } else {
+            None
+        };
         if callback.is_some() {
             self.callback = callback;
         }
+        displaced
     }
 }
 

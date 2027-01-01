@@ -4,10 +4,14 @@ use std::sync::{
 };
 
 use super::{
-    CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, WorkerRole, note_jobs_queued,
-    note_jobs_skipped,
+    CompileLane, FinishInFlight, Job, Landing, QueueState, Queues, Release, WorkerRole,
+    heap_release::{release_heap, releases_heap},
+    note_jobs_queued, note_jobs_skipped,
 };
-use crate::pipeline_persist::DormantWatcher;
+use crate::{
+    fast_cores::{FramePriority, JobPriority},
+    pipeline_persist::DormantWatcher,
+};
 
 // How long the last handle waits for a lane to finish the pipeline it is
 // building. Exiting while a thread is inside a driver compile can crash driver
@@ -137,7 +141,7 @@ pub(super) enum CallerWake {
 
 enum NextStep {
     Service,
-    Run(Job),
+    Run(Job, FramePriority),
     Exit,
 }
 
@@ -291,30 +295,40 @@ impl Pool {
     // `RELEASE_AFTER_IDLE_FRAMES`th in a row asks the idle threads to let go.
     #[inline]
     pub(super) fn note_frame(&self) {
-        if self.idle_frames.load(Ordering::Relaxed) >= RELEASE_AFTER_IDLE_FRAMES
-            || !self.has_live_worker()
-        {
+        if self.idle_frames.load(Ordering::Relaxed) >= RELEASE_AFTER_IDLE_FRAMES {
             return;
         }
         if self.landing.in_flight() {
             self.idle_frames.store(0, Ordering::Relaxed);
         } else if self.idle_frames.fetch_add(1, Ordering::Relaxed) + 1 == RELEASE_AFTER_IDLE_FRAMES
+            && self.release_when_idle()
         {
-            self.release_when_idle();
+            crate::thread_state::note_frame_needs_start();
         }
     }
 
     // Asks the threads to let go once no job is left: see
     // `RELEASE_AFTER_IDLE_FRAMES`. A job queued after it takes the ask back.
+    // Returns whether a thread has to start for it: a start whose pipelines
+    // all came from a cache has none left to release the heap.
     #[cold]
-    pub(super) fn release_when_idle(&self) {
+    pub(super) fn release_when_idle(&self) -> bool {
         let mut queues = self.queues();
-        if queues.closed || queues.release {
-            return;
+        if queues.closed || queues.release != Release::Unasked {
+            return false;
         }
-        queues.release = true;
+        let alive = queues.primary_alive || queues.warm_up_alive > 0;
+        let starts = !alive && releases_heap();
+        queues.release = if alive || starts {
+            Release::Asked
+        } else {
+            Release::Done
+        };
+        queues.start_pending |= starts;
+        self.sync_flags(&queues);
         drop(queues);
         self.queued.notify_all();
+        starts
     }
 
     pub(super) fn finish_job(&self) {
@@ -384,7 +398,7 @@ impl Pool {
             return CallerWake::None;
         }
         if !any_alive {
-            if !queues.has_any_job() {
+            if !queues.has_work() {
                 queues.start_pending = false;
                 self.sync_flags(queues);
                 return CallerWake::None;
@@ -433,7 +447,7 @@ impl Pool {
                 self.queued.notify_all();
                 return true;
             }
-            if !queues.has_any_job() {
+            if !queues.has_work() {
                 queues.start_pending = false;
                 self.sync_flags(&queues);
                 drop(queues);
@@ -479,7 +493,9 @@ impl Pool {
                 queues.active_jobs += 1;
                 drop(queues);
                 self.idle_frames.store(0, Ordering::Relaxed);
-                return NextStep::Run(job);
+                // The first frame shows once these are there, and later ones draw
+                // with them while other pipelines compile.
+                return NextStep::Run(job, FramePriority::Equal);
             }
             if queues.stand_ins_pending == 0 {
                 let demanded_before = queues.demanded.len();
@@ -491,25 +507,35 @@ impl Pool {
                     queues.active_jobs += 1;
                     drop(queues);
                     self.idle_frames.store(0, Ordering::Relaxed);
-                    return NextStep::Run(job);
+                    return NextStep::Run(job, FramePriority::Behind);
                 }
             }
-            if queues.release {
+            if queues.release != Release::Unasked {
                 // A primary that never ran a demanded job goes once every
                 // warm-up thread waits idle or went.
                 if role == WorkerRole::WarmUp
                     || (!queues.ran_demanded && queues.idle_warm_ups == queues.warm_up_alive)
                 {
                     self.mark_worker_exited(&mut queues, role);
+                    let releases_heap = queues.takes_heap_release();
                     drop(queues);
                     self.queued.notify_all();
                     clear_parsed_shaders_if_all_idle();
+                    if releases_heap {
+                        release_heap();
+                    }
                     return NextStep::Exit;
                 }
                 if !cleared && crate::shared_shader::has_parsed_cache() {
                     cleared = true;
                     drop(queues);
                     clear_parsed_shaders_if_all_idle();
+                    queues = self.queues();
+                    continue;
+                }
+                if queues.takes_heap_release() {
+                    drop(queues);
+                    release_heap();
                     queues = self.queues();
                     continue;
                 }
@@ -766,7 +792,7 @@ impl Pool {
             let mut later = std::mem::take(&mut queues.later);
             queues.warm_up.extend(later.drain(..));
             queues.later = later;
-            queues.release = false;
+            queues.release = Release::Unasked;
             self.has_later.store(false, Ordering::Release);
             queues.spawn_dirty = true;
             let wake = self.decide_wake(&mut queues, context);
@@ -924,13 +950,16 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
             exited_cleanly: false,
         };
         crate::render::mark_thread_off_frame();
+        crate::fast_cores::use_every_core();
+        let mut priority = JobPriority::of_current_thread();
         register_active_pool(&pool);
         let mut persist_scratch = Vec::new();
         loop {
             pool.service_off_frame(role, &mut persist_scratch);
             match pool.take(role) {
                 NextStep::Service => {}
-                NextStep::Run(job) => {
+                NextStep::Run(job, needed) => {
+                    priority.change_to(needed);
                     let started = (pool.max_warm_ups > INITIAL_WARM_UPS
                         && !pool.expanded_warm_ups.load(Ordering::Relaxed))
                     .then(web_time::Instant::now);

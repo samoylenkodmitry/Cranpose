@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_ui::{Brush, DrawCommand};
 use cranpose_ui_graphics::{
-    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, GraphicsLayer, Size,
+    Color, ColorFilter, CommandRecording, CornerRadii, DrawPlacement, GraphicsLayer, Point, Size,
 };
 
 pub use crate::graph::quad_bounds;
@@ -72,114 +72,34 @@ fn scale_brush_geometry(brush: Brush, layer: &GraphicsLayer) -> Brush {
     let scale_x = layer_scale_x(layer);
     let scale_y = layer_scale_y(layer);
     let uniform_scale = layer_uniform_scale(layer);
+    brush.map_geometry(
+        |point| Point::new(point.x * scale_x, point.y * scale_y),
+        |radius| radius * uniform_scale,
+    )
+}
 
+/// The borrowed `brush` as [`apply_layer_to_brush`] resolves it against `layer`, apart from a
+/// solid brush under a layer that changes nothing: its color stays as it is, without the snap to
+/// eight bits.
+pub fn resolve_layer_brush(brush: &Brush, layer: &GraphicsLayer) -> Brush {
     match brush {
-        Brush::Solid(color) => Brush::Solid(color),
-        Brush::LinearGradient {
-            colors,
-            stops,
-            mut start,
-            mut end,
-            tile_mode,
-        } => {
-            start.x *= scale_x;
-            start.y *= scale_y;
-            end.x *= scale_x;
-            end.y *= scale_y;
-            Brush::LinearGradient {
-                colors,
-                stops,
-                start,
-                end,
-                tile_mode,
-            }
-        }
-        Brush::RadialGradient {
-            colors,
-            stops,
-            mut center,
-            mut radius,
-            tile_mode,
-        } => {
-            center.x *= scale_x;
-            center.y *= scale_y;
-            radius *= uniform_scale;
-            Brush::RadialGradient {
-                colors,
-                stops,
-                center,
-                radius,
-                tile_mode,
-            }
-        }
-        Brush::SweepGradient {
-            colors,
-            stops,
-            mut center,
-        } => {
-            center.x *= scale_x;
-            center.y *= scale_y;
-            Brush::SweepGradient {
-                colors,
-                stops,
-                center,
-            }
-        }
+        Brush::Solid(color) => Brush::Solid(layer_solid(*color, layer)),
+        other => apply_layer_to_brush(other.clone(), layer),
     }
 }
 
-/// A layer-resolved brush, split at the solid/gradient boundary.
-///
-/// The per-frame shape emit produces one of these for every draw: the solid
-/// case — effectively all of a heavy animated scene — carries its color
-/// inline, so emitting a shape neither clones a `Brush` nor leaves an enum
-/// with heap-carrying variants for frame teardown to walk. Only the rare
-/// gradient still travels as a cloned [`Brush`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum ResolvedBrush {
-    /// A solid color, already layer-resolved.
-    Solid(Color),
-    /// A non-solid brush (gradients), already layer-resolved.
-    Other(Brush),
-}
-
-impl ResolvedBrush {
-    /// Wraps `brush` as `Solid` when it is a solid color and as `Other` otherwise.
-    pub fn from_brush(brush: Brush) -> Self {
-        match brush {
-            Brush::Solid(color) => Self::Solid(color),
-            other => Self::Other(other),
-        }
-    }
-
-    /// The plain `Brush` this resolved form stands for — same values,
-    /// reassembled for consumers that keep speaking `Brush`.
-    pub fn into_brush(self) -> Brush {
-        match self {
-            Self::Solid(color) => Brush::Solid(color),
-            Self::Other(brush) => brush,
-        }
-    }
-}
-
-/// [`apply_layer_to_brush`] without the solid-brush clone: the borrowed
-/// brush's color is copied (or layer-adjusted) inline, and only gradients
-/// are cloned. Produces exactly the values `apply_layer_to_brush` would —
-/// both branches below mirror its fast path and its `Solid` arm verbatim.
-pub fn resolve_layer_brush(brush: &Brush, layer: &GraphicsLayer) -> ResolvedBrush {
-    match brush {
-        Brush::Solid(color) => {
-            if layer.alpha == 1.0
-                && layer.color_filter.is_none()
-                && layer_scale_x(layer) == 1.0
-                && layer_scale_y(layer) == 1.0
-            {
-                ResolvedBrush::Solid(*color)
-            } else {
-                ResolvedBrush::Solid(apply_layer_to_color(*color, layer))
-            }
-        }
-        other => ResolvedBrush::Other(apply_layer_to_brush(other.clone(), layer)),
+// The colour of a solid brush under `layer`. A layer that changes nothing
+// leaves it as it is, without the snap to eight bits.
+#[inline]
+pub(crate) fn layer_solid(color: Color, layer: &GraphicsLayer) -> Color {
+    if layer.alpha == 1.0
+        && layer.color_filter.is_none()
+        && layer_scale_x(layer) == 1.0
+        && layer_scale_y(layer) == 1.0
+    {
+        color
+    } else {
+        apply_layer_to_color(color, layer)
     }
 }
 

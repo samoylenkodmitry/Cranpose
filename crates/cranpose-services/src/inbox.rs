@@ -68,11 +68,19 @@ impl<T: Clone + Send + 'static> Inbox<T> {
 
     /// Hands `item` to every observer, or keeps it for the next one.
     pub(crate) fn publish(&self, item: T) {
+        self.dispatch(item, VecDeque::push_back);
+    }
+
+    /// Wakes live readers of a value that a future reader can query directly.
+    pub(crate) fn notify_observers(&self, item: T) {
+        self.dispatch(item, |_, _| {});
+    }
+
+    fn dispatch(&self, item: T, absent: impl FnOnce(&mut VecDeque<T>, T)) {
         let observers: Vec<Observer<T>> = {
             let mut state = self.state();
             if state.observers.is_empty() {
-                state.backlog.push_back(item);
-                log::info!("{}: no observer yet, the item waits", self.name);
+                absent(&mut state.backlog, item);
                 return;
             }
             state

@@ -15,11 +15,11 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "miniz_oxide",
-        reason: "flate2 1.1.11 moved to ^0.9 while png 0.18.1 (latest) is still on ^0.8",
+        reason: "flate2 1.2.0 moved to ^0.9 while png 0.18.1 (latest) is still on ^0.8",
     },
     DuplicateDebt {
         family: "objc2",
-        reason: "accesskit_macos 0.27 holds objc2 0.5 while winit-appkit 0.31.0-beta.4 is on 0.6 (AccessKit/accesskit#616)",
+        reason: "accesskit_macos 0.27 holds objc2 0.5 while winit-appkit 0.31.0-beta.5 is on 0.6 (AccessKit/accesskit#616)",
     },
     DuplicateDebt {
         family: "objc2-app-kit",
@@ -47,7 +47,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "x11rb",
-        reason: "arboard 3.7.0 (latest) holds x11rb ^0.13 while winit-x11 0.31.0-beta.4 is on ^0.14",
+        reason: "arboard 3.7.0 (latest) holds x11rb ^0.13 while winit-x11 0.31.0-beta.5 is on ^0.14",
     },
     DuplicateDebt {
         family: "x11rb-protocol",
@@ -67,7 +67,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "quick-xml",
-        reason: "wayland-scanner 0.31.11 (latest), a build-time proc macro of winit's Wayland backend, holds quick-xml ^0.41 while xtask is on 0.42",
+        reason: "wayland-scanner 0.31.11 (latest), a build-time proc macro of winit's Wayland backend, holds quick-xml ^0.41 while xtask is on 0.43",
     },
     DuplicateDebt {
         family: "system-deps",
@@ -75,7 +75,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "windows-sys",
-        reason: "cranpose, cranpose-xr, anstyle-query 1.1.6, anstyle-wincon 3.0.12 and dirs-sys 0.5.0 are on windows-sys 0.101 while winit-win32 0.31.0-beta.4, tokio, mio, socket2, arboard and gpu-allocator 0.28.0 (latest) are on 0.61; global-hotkey 0.11.0 under cranpose's global-shortcuts feature adds 0.59",
+        reason: "cranpose, cranpose-xr, anstyle-query 1.1.6, anstyle-wincon 3.0.12 and dirs-sys 0.5.0 are on windows-sys 0.101 while winit-win32 0.31.0-beta.5, tokio, mio, socket2, arboard and gpu-allocator 0.28.0 (latest) are on 0.61; global-hotkey 0.11.0 under cranpose's global-shortcuts feature adds 0.59",
     },
     DuplicateDebt {
         family: "windows-link",

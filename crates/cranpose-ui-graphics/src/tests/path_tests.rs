@@ -295,15 +295,12 @@ fn a_drawn_path_strokes_as_lines_and_fills_as_slices() {
     );
 }
 
-/// The slices a filled path records, with the rect each brush resolves
-/// against.
-fn fill_slices(path: &Path, brush: Brush) -> Vec<(Rect, Trapezoid)> {
+/// The slices a filled path records.
+fn fill_slices(path: &Path, brush: Brush) -> Vec<Trapezoid> {
     primitives(|scope| scope.draw_path(path, brush, DrawStyle::Fill))
         .into_iter()
         .map(|primitive| match primitive {
-            DrawPrimitive::Trapezoid {
-                rect, trapezoid, ..
-            } => (rect, trapezoid),
+            DrawPrimitive::Trapezoid { trapezoid, .. } => trapezoid,
             other => panic!("a fill that slices records slices only, not {other:?}"),
         })
         .collect()
@@ -322,10 +319,10 @@ fn polygon(points: &[(f32, f32)]) -> Path {
     path
 }
 
-fn slice_area(slices: &[(Rect, Trapezoid)]) -> f32 {
+fn slice_area(slices: &[Trapezoid]) -> f32 {
     slices
         .iter()
-        .map(|(_, slice)| {
+        .map(|slice| {
             let width = slice.right - slice.left;
             width * ((slice.bottom[0] - slice.top[0]) + (slice.bottom[1] - slice.top[1])) * 0.5
         })
@@ -333,8 +330,8 @@ fn slice_area(slices: &[(Rect, Trapezoid)]) -> f32 {
 }
 
 /// How much of the pixel at `point` the slices cover together.
-fn covered(slices: &[(Rect, Trapezoid)], point: Point) -> f32 {
-    slices.iter().map(|(_, slice)| slice.coverage(point)).sum()
+fn covered(slices: &[Trapezoid], point: Point) -> f32 {
+    slices.iter().map(|slice| slice.coverage(point)).sum()
 }
 
 #[test]
@@ -363,16 +360,11 @@ fn a_filled_sparkline_slices_into_columns_that_open_only_at_its_outline() {
         "the slices cover the area under the line: {} of {expected}",
         slice_area(&slices)
     );
-    for (index, (rect, slice)) in slices.iter().enumerate() {
+    for (index, slice) in slices.iter().enumerate() {
         assert_eq!(
             (slice.open_left, slice.open_right),
             (index == 0, index == slices.len() - 1),
             "slice {index}: only the outline's upright ends are open: {slice:?}"
-        );
-        assert_eq!(
-            *rect,
-            Rect::from_size(Size::new(64.0, 64.0)),
-            "a path's brush resolves against its scope"
         );
     }
     for (x, y, inside) in [(15.0, 35.0, 1.0), (15.0, 2.0, 0.0), (45.0, 39.0, 1.0)] {

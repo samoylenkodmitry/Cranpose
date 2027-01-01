@@ -1,12 +1,17 @@
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
 };
 
-use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
+use super::{
+    InvalidationDispatch, LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain,
+};
 use crate::{
-    modifier::{InPlaceUpdate, Modifier, ModifierLocalToken},
+    modifier::{
+        InPlaceUpdate, Modifier, ModifierLocalToken, ModifierNodeSlices, ModifierSlicesRef,
+        NodeSlices, NodeSlicesGuard, slice_storage,
+    },
     text_modifier_node::TextModifierElement,
 };
 
@@ -14,6 +19,30 @@ use crate::{
 enum ChainShape {
     Packed,
     Elements,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChainSyncKind {
+    Full,
+    InPlaceNode,
+    InPlaceMeasure,
+    InPlaceResolved,
+}
+
+impl ChainSyncKind {
+    #[inline]
+    fn from_in_place(reach: crate::modifier::InPlaceReach) -> Self {
+        match reach {
+            crate::modifier::InPlaceReach::Node => Self::InPlaceNode,
+            crate::modifier::InPlaceReach::Measure => Self::InPlaceMeasure,
+            crate::modifier::InPlaceReach::Resolved => Self::InPlaceResolved,
+        }
+    }
+
+    #[inline]
+    fn is_in_place(self) -> bool {
+        self != Self::Full
+    }
 }
 
 impl LayoutNode {
@@ -96,21 +125,137 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    fn sync_parts_fresh(
+        parts: &mut Rc<crate::widgets::nodes::LayoutParts>,
+        sync: impl FnOnce(&mut crate::layout::LayoutRuntimeState) -> bool,
+    ) {
+        if let Some(unique) = Rc::get_mut(parts)
+            && sync(unique.runtime_state_mut())
+        {
+            unique.cache().clear_modifier_dirty();
+        }
+    }
+
+    pub(crate) fn fill_fresh_packed(&mut self, packed: crate::modifier::packed::Packed) -> bool {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || !self.modifier_chain.init_fresh_packed(packed)
+        {
+            return false;
+        }
+        let caps = self.modifier_capabilities();
+        if caps.intersects(NodeCapabilities::DRAW) {
+            self.mark_modifier_slices_dirty();
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            let revision = self
+                .modifier_chain
+                .revision()
+                .map_or(0, std::num::NonZeroU32::get);
+            let density_id = self.density_id;
+            let direction = self.modifier_chain.layout_direction();
+            Self::sync_parts_fresh(&mut self.parts, |state| {
+                if !caps.contains(NodeCapabilities::LAYOUT) {
+                    state.sync_fresh_empty(revision, density_id)
+                } else {
+                    state.sync_fresh_packed(&packed, direction, revision, density_id)
+                }
+            });
+        }
+        true
+    }
+
+    pub(crate) fn can_fill_fresh_text_node(&self) -> bool {
+        self.id.get().is_none()
+            && !cranpose_core::Node::is_virtual(self)
+            && self.modifier_chain.can_init_fresh_chain()
+    }
+
+    pub(crate) fn fill_fresh_text_node(
+        &mut self,
+        text: crate::widgets::StaticText,
+        style: crate::text::SharedTextStyle,
+        options: crate::text::TextLayoutOptions,
+    ) {
+        let density_id = self.density_id;
+        let handle = self
+            .modifier_chain
+            .init_fresh_text_node(text, style, options, density_id);
+        self.mark_modifier_slices_dirty();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(handle) = handle {
+            let revision = std::num::NonZeroU32::MIN.get();
+            Self::sync_parts_fresh(&mut self.parts, |state| {
+                state.sync_fresh_text_slab(handle, revision, density_id)
+            });
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        let _ = handle;
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn fill_fresh_empty(&mut self) {
+        if self.id.get().is_some()
+            || cranpose_core::Node::is_virtual(self)
+            || self.is_window_root()
+            || !self.modifier_chain.chain().is_empty()
+            || self.modifier_chain.chain().is_attached()
+        {
+            return;
+        }
+        let revision = self.modifier_chain.ensure_fresh_revision();
+        let density_id = self.density_id;
+        Self::sync_parts_fresh(&mut self.parts, |state| {
+            state.sync_fresh_empty(revision, density_id)
+        });
+    }
+
+    // Eagerly syncs a freshly filled node's coordinator chain while its
+    // modifier chain and parts are already in L1, letting fresh leaves take
+    // the direct-`LayoutParts` path on their first measure pass.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn sync_fresh_coordinator_chain(&mut self) {
+        if !self.parts.cache().modifier_dirty()
+            || self.is_window_root()
+            || cranpose_core::Node::is_virtual(self)
+        {
+            return;
+        }
+        let Self {
+            parts,
+            modifier_chain,
+            density_id,
+            ..
+        } = self;
+        let density_id = *density_id;
+        if modifier_chain.chain().is_empty() && !modifier_chain.chain().is_attached() {
+            let revision = modifier_chain.ensure_fresh_revision();
+            Self::sync_parts_fresh(parts, |state| state.sync_fresh_empty(revision, density_id));
+            return;
+        }
+        Self::sync_parts_fresh(parts, |state| {
+            state.sync_fresh_chain(modifier_chain, density_id)
+        });
+    }
+
     // The node after `modifier`'s elements in the node's chain, when the
     // chain holds them and that one node more, and a set of an equal
     // modifier would leave the chain as it is: `None` too for a chain that
     // reads modifier locals, which a set syncs again.
-    pub(crate) fn node_after(
+    // Passes the `TextModifierNode` after `modifier` (or the sole chain node
+    // when `modifier` is empty) mutably to `f` when no entry reads locals.
+    #[inline]
+    pub(crate) fn with_text_node_after<R>(
         &self,
         modifier: &Modifier,
-    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if self
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
-            return None;
-        }
-        self.modifier_chain.node_after(modifier)
+        f: impl FnOnce(&mut crate::text_modifier_node::TextModifierNode) -> R,
+    ) -> Option<R> {
+        self.modifier_chain.with_text_node_after(modifier, f)
     }
 
     // Reconciles the chain with `modifier` and an optional stack-held text tail.
@@ -142,12 +287,16 @@ impl LayoutNode {
         mode: ModifierApply,
     ) -> bool {
         self.run_chain_sync(mode, ChainShape::Packed, |chain, resolver, context| {
-            if in_place.is_some_and(|update| chain.update_packed_in_place(packed, update, context))
+            if let Some(update) = in_place
+                && chain.update_packed_in_place(packed, update, context)
             {
-                return (true, ModifierInvalidations::new());
+                return (
+                    ChainSyncKind::from_in_place(update.reach),
+                    ModifierInvalidations::new(),
+                );
             }
             (
-                false,
+                ChainSyncKind::Full,
                 chain.update_packed(modifier, packed, resolver, context),
             )
         })
@@ -165,13 +314,16 @@ impl LayoutNode {
         mode: ModifierApply,
     ) -> bool {
         self.run_chain_sync(mode, ChainShape::Elements, |chain, resolver, context| {
-            if in_place.is_some_and(|update| {
-                chain.update_elements_in_place(modifier, elements, update, context)
-            }) {
-                return (true, ModifierInvalidations::new());
+            if let Some(update) = in_place
+                && chain.update_elements_in_place(modifier, elements, update, context)
+            {
+                return (
+                    ChainSyncKind::from_in_place(update.reach),
+                    ModifierInvalidations::new(),
+                );
             }
             (
-                false,
+                ChainSyncKind::Full,
                 chain.update_with_resolver_and_tail(
                     modifier, elements, text_tail, resolver, context,
                 ),
@@ -187,7 +339,7 @@ impl LayoutNode {
             &mut crate::modifier::ModifierChainHandle,
             &mut crate::modifier::ModifierLocalAncestorResolver<'_>,
             &mut cranpose_foundation::BasicModifierNodeContext,
-        ) -> (bool, ModifierInvalidations),
+        ) -> (ChainSyncKind, ModifierInvalidations),
     ) -> bool {
         let prev_caps = self.modifier_capabilities();
         let prev_len = self.modifier_chain.chain().len();
@@ -195,15 +347,13 @@ impl LayoutNode {
         let mut resolver = move |token: &ModifierLocalToken| {
             resolve_modifier_local_from_parent_chain(start_parent, token)
         };
-        self.modifier_chain
-            .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
         let is_unattached_fill = matches!(mode, ModifierApply::Fill) && self.id.get().is_none();
         let mut context = if is_unattached_fill {
             self.modifier_chain.fill_context(None)
         } else {
             self.modifier_chain.context(self.id.get())
         };
-        let (in_place, modifier_local_invalidations) =
+        let (sync_kind, modifier_local_invalidations) =
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
         if is_unattached_fill {
             let curr_caps = self.modifier_capabilities();
@@ -238,7 +388,7 @@ impl LayoutNode {
         self.finish_chain_sync(
             prev_caps,
             prev_len,
-            in_place,
+            sync_kind,
             context,
             modifier_local_invalidations,
         )
@@ -248,16 +398,27 @@ impl LayoutNode {
         &self,
         prev_caps: NodeCapabilities,
         prev_len: usize,
-        in_place: bool,
+        sync_kind: ChainSyncKind,
         mut context: cranpose_foundation::BasicModifierNodeContext,
         modifier_local_invalidations: ModifierInvalidations,
     ) -> bool {
         let curr_caps = self.modifier_capabilities();
-        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
-            != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
-        {
-            self.note_semantics_layout_change();
+        let structural = prev_len != self.modifier_chain.chain().len() || prev_caps != curr_caps;
+        if structural {
+            if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
+                != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
+            {
+                self.note_semantics_layout_change();
+            }
+            let touched = prev_caps | curr_caps;
+            if touched.intersects(NodeCapabilities::LAYOUT | NodeCapabilities::WINDOW_ROOT) {
+                self.parts.cache().mark_modifier_dirty();
+            }
+            if touched.contains(NodeCapabilities::PARENT_DATA) {
+                self.parts.record().mark_parent_data_dirty();
+            }
         }
+        let in_place = sync_kind.is_in_place();
         // An element updated in place reaches nothing, so the update leaves
         // the chain's reach as it was, and the modal count does not read it
         // again.
@@ -270,12 +431,11 @@ impl LayoutNode {
         if !modifier_local_invalidations.is_empty() {
             invalidations.extend(modifier_local_invalidations);
         }
-        let non_draw_change = prev_len != self.modifier_chain.chain().len()
-            || prev_caps != curr_caps
+        let non_draw_change = structural
             || invalidations
                 .iter()
                 .any(|inv| inv.kind() != InvalidationKind::Draw);
-        self.dispatch_chain_update(&invalidations, prev_caps, in_place);
+        self.dispatch_chain_update(&invalidations, prev_caps, sync_kind);
         // An update in place leaves the node's parent, capabilities and
         // modifier locals as the registry holds them.
         if !in_place {
@@ -291,13 +451,19 @@ impl LayoutNode {
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        in_place: bool,
+        sync_kind: ChainSyncKind,
     ) {
-        let keep_slices = in_place && !self.flag(super::FLAG_SLICES_STALE);
+        let keep_slices = sync_kind.is_in_place() && !self.flag(super::FLAG_SLICES_STALE);
         if !keep_slices {
             self.mark_modifier_slices_dirty();
         }
-        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, keep_slices);
+        let dispatch = match (keep_slices, sync_kind == ChainSyncKind::InPlaceNode) {
+            (false, false) => InvalidationDispatch::Full,
+            (true, false) => InvalidationDispatch::KeepSlices,
+            (true, true) => InvalidationDispatch::KeepSlicesAndLayout,
+            (false, true) => InvalidationDispatch::KeepLayout,
+        };
+        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, dispatch);
     }
 
     // Takes an update its caller made in place to the values of the chain's
@@ -307,8 +473,105 @@ impl LayoutNode {
         let prev_caps = self.modifier_capabilities();
         let mut context = self.modifier_chain.context(self.id.get());
         self.modifier_chain.invalidate_last(&mut context);
-        self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
+        self.dispatch_chain_update(
+            &context.take_invalidations(),
+            prev_caps,
+            ChainSyncKind::InPlaceNode,
+        );
         self.parts.clear_cache();
         self.request_semantics_update();
+    }
+
+    #[inline]
+    fn slices_freshness(&self) -> slice_storage::SlicesFreshness {
+        if self.flag(super::FLAG_SLICES_STALE) {
+            slice_storage::SlicesFreshness::Stale
+        } else {
+            slice_storage::SlicesFreshness::Fresh
+        }
+    }
+
+    /// Collects the node's modifier slices when its modifier chain changed after the last
+    /// collection. A scene calls it, so that reads find current slices.
+    #[inline]
+    pub fn update_modifier_slices(&mut self) {
+        let freshness = self.slices_freshness();
+        if slice_storage::update_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            freshness,
+        ) {
+            self.set_flag(super::FLAG_SLICES_STALE, false);
+        }
+    }
+
+    /// Refreshes stale modifier slices if needed and returns a [`NodeSlices`]
+    /// view alongside the node's child list in a single pass.
+    #[inline]
+    pub fn refresh_scene_slices_and_children(
+        &mut self,
+    ) -> (NodeSlices<'_>, crate::widgets::ChildIds<'_>) {
+        let freshness = self.slices_freshness();
+        let slices = slice_storage::refresh_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            freshness,
+        );
+        if freshness == slice_storage::SlicesFreshness::Stale {
+            self.flags.set(self.flags.get() & !super::FLAG_SLICES_STALE);
+        }
+        (slices, self.children.ids())
+    }
+
+    /// Returns a [`NodeSlicesGuard`] for scene lowering without mutating the
+    /// cached slices.
+    #[inline]
+    pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
+        slice_storage::read_node_slices(
+            &self.modifier_chain,
+            &self.parts,
+            slice_storage::DensitySource::Id(self.density_id),
+            self.slices_freshness(),
+        )
+    }
+
+    /// Whether the node's modifier chain changed after its modifier slices were last
+    /// collected.
+    #[inline]
+    pub fn modifier_slices_stale(&self) -> bool {
+        self.flag(super::FLAG_SLICES_STALE)
+    }
+
+    #[inline]
+    pub(crate) fn mark_modifier_slices_dirty(&self) {
+        self.set_flag(super::FLAG_SLICES_STALE, true);
+    }
+
+    /// Returns the node's current modifier slices without allocating a shared `Rc`
+    /// for simple chains. After its chain changed and before the next scene collects
+    /// them, it collects them for this read alone.
+    pub fn modifier_slices(&self) -> ModifierSlicesRef {
+        slice_storage::borrow_node_slices(
+            &self.modifier_chain,
+            &self.parts,
+            self.density().density(),
+            self.slices_freshness(),
+        )
+    }
+
+    /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
+    /// from the modifier nodes. After its chain changed and before the next scene
+    /// collects them, it collects them for this read alone.
+    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
+        let density = self.density().density();
+        let freshness = self.slices_freshness();
+        slice_storage::snapshot_node_slices(
+            &mut self.modifier_chain,
+            &self.parts,
+            density,
+            freshness,
+        )
     }
 }

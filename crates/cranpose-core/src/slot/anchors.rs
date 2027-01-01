@@ -54,26 +54,54 @@ impl AnchorRegistry {
         self.try_allocate().unwrap_or(AnchorId::INVALID)
     }
 
-    pub(super) fn try_allocate(&mut self) -> Option<AnchorId> {
-        let anchor = if let Some(Reverse(id)) = self.free_ids.pop() {
-            AnchorId {
-                id,
-                generation: self.reused_generations.remove(&id).unwrap_or(2),
-            }
-        } else {
-            if self.next_anchor > u32::MAX as usize {
-                log::error!(
-                    "slot table rejected group anchor allocation because id counter {} exceeds u32 storage",
-                    self.next_anchor
-                );
-                return None;
-            }
+    #[inline]
+    fn allocate_anchor_id(&mut self) -> Option<AnchorId> {
+        if self.free_ids.is_empty() && self.next_anchor <= u32::MAX as usize {
             let anchor = AnchorId::new(self.next_anchor);
             self.next_anchor = self.next_anchor.saturating_add(1);
-            anchor
-        };
+            return Some(anchor);
+        }
+        self.allocate_anchor_id_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn allocate_anchor_id_slow(&mut self) -> Option<AnchorId> {
+        if let Some(Reverse(id)) = self.free_ids.pop() {
+            return Some(AnchorId {
+                id,
+                generation: self.reused_generations.remove(&id).unwrap_or(2),
+            });
+        }
+        log::error!(
+            "slot table rejected group anchor allocation because id counter {} exceeds u32 storage",
+            self.next_anchor
+        );
+        None
+    }
+
+    pub(super) fn try_allocate(&mut self) -> Option<AnchorId> {
+        let anchor = self.allocate_anchor_id()?;
         let replaced = self.set_state(anchor, AnchorState::Invalidated);
         debug_assert!(replaced.is_none(), "group anchors must stay unique");
+        Some(anchor)
+    }
+
+    #[inline]
+    pub(super) fn can_allocate(&self) -> bool {
+        !self.free_ids.is_empty() || self.next_anchor <= u32::MAX as usize
+    }
+
+    // Allocates a fresh anchor directly in `Active(group_index)`, avoiding an
+    // intermediate `Invalidated` write followed by `move_active`.
+    #[inline]
+    pub(super) fn try_allocate_active(&mut self, group_index: usize) -> Option<AnchorId> {
+        let anchor = self.allocate_anchor_id()?;
+        self.storage.insert_fresh_active(
+            anchor.id as usize,
+            anchor.generation,
+            AnchorState::Active(checked_usize_to_u32(group_index, "group index")),
+        );
         Some(anchor)
     }
 

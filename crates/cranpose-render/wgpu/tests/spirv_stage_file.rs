@@ -9,7 +9,8 @@ use std::{
 
 use cranpose_render_common::graph::LayerNode;
 use cranpose_render_wgpu::{
-    pipeline_disk_cache::QuietClock, shader_stages_folded, spirv_cache_hits,
+    pipeline_disk_cache::{QuietClock, driver_guards_buffer_reads},
+    shader_stages_folded, spirv_cache_hits,
 };
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Rect, Stroke};
 
@@ -149,6 +150,46 @@ fn write_stages(path: &Path, stages: &[Vec<u8>]) {
     let checksum = fnv1a(&file[HEADER_LEN..]);
     file[16..HEADER_LEN].copy_from_slice(&checksum.to_le_bytes());
     fs::write(path, file).expect("write the stage file");
+}
+
+// Whether the code of a stage asks for the length of a table (`OpArrayLength`),
+// as the clamp of an index does.
+fn measures_a_table(stage: &[u8]) -> bool {
+    const HEADER_WORDS: usize = 5;
+    const ARRAY_LENGTH: u32 = 68;
+    let code = &stage[STAGE_HEAD_LEN + number(stage, 24)..];
+    let words: Vec<u32> = code
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&word| u32::from_le_bytes(word))
+        .collect();
+    let mut rest = &words[HEADER_WORDS..];
+    while let Some(&first) = rest.first() {
+        if first & 0xffff == ARRAY_LENGTH {
+            return true;
+        }
+        rest = &rest[(first >> 16) as usize..];
+    }
+    false
+}
+
+// On the Adreno 702 of the Pixel Watch 3 a clamped index gave shapes the
+// placements of others.
+#[test]
+fn a_stage_clamps_no_index_where_the_driver_guards_the_reads() {
+    let _lock = support::gpu_test_lock();
+    if !keeps_stages() {
+        return;
+    }
+    let files = CacheFiles::new();
+    let file = stage_file(&files.select("bounds.bin"));
+    launch(&page());
+    let stages = stages_of(&file);
+    assert!(!stages.is_empty(), "the launch left no stage");
+    let measured = stages.iter().any(|stage| measures_a_table(stage));
+    let device = device_with_driver_cache("stage-file-bounds");
+    assert_eq!(measured, !driver_guards_buffer_reads(device.device()));
 }
 
 #[test]

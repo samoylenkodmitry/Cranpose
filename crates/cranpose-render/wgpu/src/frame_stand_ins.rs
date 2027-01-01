@@ -71,8 +71,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self.renderer.effect_renderer.shader_cache
     }
 
-    pub(super) fn backdrop_draws_now(&mut self, item: &PendingBackdrop<'_>) -> bool {
+    pub(super) fn backdrop_draws_now(&mut self, item: &mut PendingBackdrop<'_>) -> bool {
         let size = item.capture_rect.pixel_size();
+        if self.effect_is_heavy(item.effect, size) {
+            item.heavy = true;
+            item.batched = None;
+        }
         let last = item.node_id.map_or(LastLook::Unfit, |node| {
             self.shader_cache().last_look(node, item.effect)
         });
@@ -96,7 +100,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 &renderer.device,
                 sample_mode,
                 item.rounded_mask,
-                &mut |blit| renderer.pipelines.stand_ins.note(blit),
+                &mut |blit| renderer.pipelines.note_left_out(blit),
             );
         }
         draws

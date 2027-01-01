@@ -121,7 +121,6 @@ impl SlotTable {
             next_child_index,
         );
         if leftovers.is_none() && matches!(body, FrameBody::Runs) {
-            self.flush_payload_location_refreshes(state);
             self.debug_assert_root_valid_after_finish(state);
             return None;
         }
@@ -131,9 +130,6 @@ impl SlotTable {
         if leftovers.payloads {
             self.drop_payload_tail(lifecycle, state, group_anchor, payload_cursor);
         }
-        self.flush_payload_location_refreshes(state);
-        #[cfg(any(test, debug_assertions))]
-        state.debug_assert_no_pending_payload_location_refreshes("finish_group_body");
         if !(leftovers.nodes | leftovers.children | was_skipped) {
             // Nothing is left for the composer: the body dropped payloads
             // only, or it ended an insert run.

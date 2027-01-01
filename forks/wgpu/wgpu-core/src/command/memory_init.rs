@@ -10,12 +10,13 @@ use crate::{
     device::{Device, DeviceError},
     init_tracker::*,
     resource::{ParentDevice, RawResourceAccess, Texture, Trackable},
+    short_sort::sort_short,
     snatch::SnatchGuard,
     track::{DeviceTracker, TextureTracker},
     FastHashMap,
 };
 
-use super::{clear_texture, BakedCommands, ClearError, ZeroBufferClear};
+use super::{clear_texture, ClearError, CommandBufferMutable, ZeroBufferClear};
 
 /// Surface that was discarded by `StoreOp::Discard` of a preceding renderpass.
 /// Any read access to this surface needs to be preceded by a texture initialization.
@@ -237,7 +238,7 @@ pub(crate) fn fixup_discarded_surfaces(
     Ok(())
 }
 
-impl BakedCommands {
+impl CommandBufferMutable {
     /// Initialize buffers.
     ///
     /// Inserts all buffer initializations that are going to be needed for
@@ -293,7 +294,7 @@ impl BakedCommands {
 
         for (buffer, mut ranges) in uninitialized_ranges_per_buffer.into_values() {
             // Collapse touching ranges.
-            ranges.sort_by_key(|r| r.start);
+            sort_short(&mut ranges, |r| r.start);
             for i in (1..ranges.len()).rev() {
                 // The memory init tracker made sure of this!
                 assert!(ranges[i - 1].end <= ranges[i].start);

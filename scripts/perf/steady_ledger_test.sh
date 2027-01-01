@@ -83,6 +83,20 @@ expect "a budget with no value fails" 1 "dashboard .*missing from the run: mallo
 echo "wall-t20 instructions 100.00 0.00" >> "$work_dir/budget.txt"
 expect "an instruction budget stays out of the nightly's verdict" 0 "wall-t20 .* ok" "$at_budget"
 
+# A budget goes down to the highest value of the runs, and only when all of
+# them fell below it.
+cp "$work_dir/budget.txt" "$work_dir/lower.txt"
+fell="${at_budget/malloc 2.00/malloc 1.204}"
+fell="${fell/31556/20000}"
+printf '%s\n' "${fell/8.83/1.00}" > "$work_dir/run-1.txt"
+printf '%s\n' "${fell/33.90/20.00}" > "$work_dir/run-2.txt"
+actual=0
+output=$("$HERE/steady_ledger.sh" --lower "$work_dir/lower.txt" "$work_dir/run-1.txt" "$work_dir/run-2.txt") || actual=$?
+check "the values that fell in both runs are lowered" 0 "^2 budgets lowered" "$output" "$actual"
+output=$(diff <(sed -e 's/^wall-t20 malloc 2.00 /wall-t20 malloc 1.21 /' -e 's/ 31556 / 20000 /' "$work_dir/budget.txt") \
+    <(sed -E 's/ +/ /g' "$work_dir/lower.txt") && echo "the rest stays") || actual=1
+check "a lowered budget is the highest value, rounded up" 0 "the rest stays" "$output" "$actual"
+
 # An A/B's instructions: callgrind counts the same code alike, so any change
 # marks a row; a row whose budget gives its instructions a spread marks only
 # a change past that spread.
@@ -110,22 +124,38 @@ ab "instructions past the row's spread are marked" 'feed .*% \*$' \
 
 # The functions behind a change: each one's own instructions a frame, without
 # those of its calls, under one name whatever the build adds to it. A library
-# without symbols is one function.
-# profile SIDE SHAPE_COST COPY_COST SUFFIX: the feed's 60 frames under callgrind.
+# without symbols is one function. The C library works for the function that
+# calls it; the GPU driver, what the C library does for it and the caller of
+# `main` count in no row.
+# profile SIDE SHAPE_COST COPY_COST SUFFIX DRIVER_COST: the feed's 60 frames
+# under callgrind.
 profile() {
     mkdir -p "$work_dir/runs/$1"
     echo feed > "$work_dir/runs/$1/order"
-    printf '%s\n' "ob=(1) /app" "fn=(1) app::frame" "10 600" \
+    local all=$(($2 + $3 + 780 + 3 * $5))
+    printf '%s\n' "cmd:  /ledger/app --frames=60" "summary: $((all + 9000 * $5))" \
+        "ob=(1) /ledger/app" "fn=(1) app::frame" "10 600" \
         "cfn=(2) text::shape$4" "calls=60 20" "+1 $2" \
-        "cob=(2) /usr/lib/libc.so.6" "cfn=(3) 0x000a1230" "calls=60 0" "* 120" "* 60" "" \
-        "fn=(2)" "20 $2" "" "ob=(2)" "fn=(3)" "0 120" "" "fn=(4) 0x000a2340" "0 $3" "" \
-        "totals: $(($2 + $3 + 780))" > "$work_dir/runs/$1/feed.instr.out"
+        "cob=(2) /usr/lib/libc.so.6" "cfn=(3) 0x000a1230" "calls=60 0" "* $((120 + $3))" "* 60" \
+        "cob=(3) /usr/lib/libvulkan_lvp.so" "cfn=(5) lvp_queue_submit" "calls=60 0" "* $((3 * $5))" "" \
+        "fn=(2)" "20 $2" "" "ob=(2)" "fn=(3)" "0 120" "cfn=(4) 0x000a2340" "calls=60 0" "* $3" "" \
+        "fn=(4)" "0 $3" "" \
+        "ob=(3)" "fn=(5)" "0 $5" "cob=(2)" "cfn=(6) memcpy" "calls=60 0" "* $5" \
+        "cob=(4) ???" "cfn=(7) 0x00001230" "calls=60 0" "* $5" "" \
+        "ob=(2)" "fn=(6)" "0 $5" "" "ob=(4)" "fn=(7)" "0 $5" "" \
+        "ob=(1)" "fn=(8) (below main)" "cob=(2)" "cfn=(8)" "calls=1 0" "* $all" \
+        "cob=(2)" "cfn=(9) __libc_start_main@@GLIBC_2.34" "calls=1 0" "* $all" "" \
+        "totals: $all" > "$work_dir/runs/$1/feed.instr.out"
 }
-profile base 6000 0 .llvm.123
-profile head 6600 60 .llvm.456
+profile base 6000 0 .llvm.123 6000
+profile head 6600 60 .llvm.456 90000
+instructions=$(python3 "$HERE/steady_ledger.py" instructions "$work_dir/runs/head" 60 wall-t20)
+check "the instructions of a row are the program's and those of its C library calls" 0 \
+    "^feed instructions 124.000000$" "$instructions" 0
 functions=$(python3 "$HERE/steady_ledger.py" functions "$work_dir/runs/base" "$work_dir/runs/head" 60 wall-t20)
 check "a change of instructions names its function" 0 "100.0  *110.0  *[+]10.0  text::shape$" "$functions" 0
 check "a library without symbols is one function" 0 "2.0  *3.0  *[+]1.0  libc.so.6$" "$functions" 0
+check "the GPU driver is behind no change" 0 "^feed [+]11.0$" "$functions" 0
 check "a change in a call stays out of its caller" 0 "^0$" "$(grep -c 'app::frame' <<< "$functions" || true)" 0
 
 # valgrind's `--trace-malloc=yes` lines: a `realloc` keeps the smaller of the
@@ -224,22 +254,38 @@ mkdir -p "$jobs_shared/base/cafe/bin" "$jobs_shared/base/tree/src/scripts/ci" "$
 sed -n 's/^readonly BUILD=//p' "$HERE/steady_ledger.sh" > "$jobs_shared/base/cafe/bin/built"
 cat > "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh" <<'LOCK'
 #!/usr/bin/env bash
+if [ "$2" != xargs ]; then
+    shift
+    exec "$@"
+fi
 echo "RUN_JOBS mode=$1 held=${CRANPOSE_HOST_LOCK_HELD:-unset}"
+awk '$3 == "count" { print "screen", $4 }'
 exit 3
 LOCK
 chmod +x "$jobs_shared/base/tree/src/scripts/ci/with_host_lock.sh"
 printf '#!/bin/sh\n' > "$work_dir/fake-bin/valgrind"
 chmod +x "$work_dir/fake-bin/valgrind"
+# An older app knows labels and sends an unknown scenario to the feed.
+app="$jobs_shared/base/cafe/bin/base-steady_frames"
+printf '#!/bin/sh\n# present-images labels\n' > "$app"
+chmod +x "$app"
 actual=0
 output=$(env -u CRANPOSE_HOST_LOCK_HELD PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs take the host shared lock" 3 "RUN_JOBS mode=--shared held=unset" "$output" "$actual"
+check "a base counts its labels without mistaking the feed for atlas labels" 3 \
+    "^screen labels-dense-present screen labels-present$" \
+    "$(grep -E '^screen (labels.*|atlas-.*)-present$' <<< "$output" | sort | xargs)" "$actual"
+printf '# atlas-labels\n' >> "$app"
 actual=0
 output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--shared held=shared" "$output" "$actual"
+check "an app with atlas labels measures every grid size" 3 \
+    "^screen atlas-dense-present screen atlas-labels-present screen atlas-pressure-present$" \
+    "$(grep '^screen atlas-' <<< "$output" | sort | xargs)" "$actual"
 
 # Two lanes measure one base at the same time: one of them runs its jobs, the
 # other takes the rows. A run that dies leaves nothing that the next one reads.
@@ -297,7 +343,10 @@ if command -v flock > /dev/null; then
 fi
 
 # These run the counts, which take flock(1) and nproc(1): Linux alone.
-command -v flock > /dev/null || exit "$((failures > 0))"
+if ! command -v flock > /dev/null; then
+    echo "not run without flock(1): the checks of an A/B, of --rows and of the ledger's own rows; run this script on Linux"
+    exit "$((failures > 0))"
+fi
 
 # A tree with two benches, and a cargo that writes down what it builds; each
 # binary only succeeds, and so does each count of it.
@@ -354,7 +403,9 @@ output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars 
 check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
     "$(xargs < "$ab_log")" "$actual"
 check "--rows names the rows that it leaves out" 0 \
-    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh falling_rings plain_fills wall$" "$output" "$actual"
+    "^left out by --rows: wall-t20 .* movable-heavy .* wall$" "$output" "$actual"
+check "--rows names no row that it measures" 0 "^0$" \
+    "$(grep "^left out by" <<< "$output" | tr ' ' '\n' | grep -cx "movable-lazy\|dashboard")" 0
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"

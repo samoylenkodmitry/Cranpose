@@ -94,7 +94,7 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 log = "0.4"
 percent-encoding = { version = "2.3.2", optional = true }
-thiserror = { version = "2.0.21", optional = true }
+thiserror = { version = "2.0.27", optional = true }
 
 # The OpenXR backend needs the platform side of Cranpose: the activity on
 # Android, and on a desktop the flat window that `run` opens when the machine

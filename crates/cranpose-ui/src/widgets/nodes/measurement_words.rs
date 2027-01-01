@@ -1,5 +1,7 @@
 //! A measurement in the words that a node's cache keeps in place.
 
+use std::cell::Cell;
+
 use cranpose_ui_layout::{AlignmentLines, AxisHold, BoundRange, Constraints, ConstraintsHold};
 
 use crate::{
@@ -7,11 +9,88 @@ use crate::{
     modifier::{Point, Size},
 };
 
+// The other constraints for which a measurement holds.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum MeasuredHold {
+    #[default]
+    None,
+    // Both axes hold as `AxisForm::SIZED` (`min <= size`, `max >= size`).
+    Sized,
+    // Both axes hold as `AxisForm::SIZED` from the node's own modifiers alone.
+    SizedAlone,
+    // Width holds at key min (`AxisForm::SIZED_AT_KEY`) and height as `AxisForm::SIZED`.
+    WidthAtKeyHeightSized,
+    General {
+        hold: ConstraintsHold,
+        alone: bool,
+    },
+}
+
+impl MeasuredHold {
+    #[inline]
+    pub(crate) fn from_option(hold: Option<ConstraintsHold>) -> Self {
+        match hold {
+            Some(hold) => Self::General { hold, alone: false },
+            None => Self::None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_some(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    #[inline]
+    pub(crate) fn alone(&self) -> bool {
+        matches!(self, Self::SizedAlone | Self::General { alone: true, .. })
+    }
+
+    #[inline]
+    pub(crate) fn with_alone(self) -> Self {
+        match self {
+            Self::Sized => Self::SizedAlone,
+            Self::General { hold, .. } => Self::General { hold, alone: true },
+            other => other,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_alone(&mut self) {
+        match self {
+            Self::Sized => *self = Self::SizedAlone,
+            Self::General { alone, .. } => *alone = true,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn to_constraints_hold(
+        self,
+        constraints: Constraints,
+        size: Size,
+    ) -> Option<ConstraintsHold> {
+        match self {
+            Self::None => None,
+            Self::Sized | Self::SizedAlone => Some(ConstraintsHold {
+                width: AxisHold::sized(size.width),
+                height: AxisHold::sized(size.height),
+            }),
+            Self::WidthAtKeyHeightSized => Some(ConstraintsHold {
+                width: AxisHold {
+                    min: BoundRange::exactly(constraints.min_width),
+                    max: BoundRange::from(size.width),
+                },
+                height: AxisHold::sized(size.height),
+            }),
+            Self::General { hold, .. } => Some(hold),
+        }
+    }
+}
+
 // Whether two lengths are the same number. The lengths of a query lie in
 // float registers, from which a comparison of their bits would move them.
 #[inline]
 fn is_same(one: f32, other: f32) -> bool {
-    BoundRange::exactly(one).contains(other)
+    f32::eq(&one, &other)
 }
 
 // The constraints of one axis.
@@ -53,21 +132,26 @@ impl Key {
     // `None` for an axis with another minimum than zero and its maximum.
     #[inline]
     pub(super) fn of(constraints: Constraints) -> Option<Self> {
-        let is_open = |min: f32| min.to_bits() == 0;
-        let is_fixed = |min: f32, max: f32| min.to_bits() == max.to_bits();
-        let mut fixed = 0;
-        if !is_open(constraints.min_width) {
-            if !is_fixed(constraints.min_width, constraints.max_width) {
-                return None;
+        let min_w = constraints.min_width.to_bits();
+        let min_h = constraints.min_height.to_bits();
+        let fixed = if (min_w | min_h) == 0 {
+            0
+        } else {
+            let mut fixed = 0;
+            if min_w != 0 {
+                if min_w != constraints.max_width.to_bits() {
+                    return None;
+                }
+                fixed |= FIXED_WIDTH;
             }
-            fixed |= FIXED_WIDTH;
-        }
-        if !is_open(constraints.min_height) {
-            if !is_fixed(constraints.min_height, constraints.max_height) {
-                return None;
+            if min_h != 0 {
+                if min_h != constraints.max_height.to_bits() {
+                    return None;
+                }
+                fixed |= FIXED_HEIGHT;
             }
-            fixed |= FIXED_HEIGHT;
-        }
+            fixed
+        };
         Some(Self {
             width: constraints.max_width,
             height: constraints.max_height,
@@ -192,16 +276,25 @@ impl AxisForm {
 
     // The form of `hold` when it is one of the two sized ones.
     #[inline]
-    fn sized(hold: AxisHold, key: AxisBounds, size: f32) -> Option<Self> {
-        if hold.max != BoundRange::from(size) {
-            None
-        } else if hold.min == BoundRange::up_to(size) {
-            Some(Self::SIZED)
-        } else if hold.min == BoundRange::exactly(key.min) {
-            Some(Self::SIZED_AT_KEY)
-        } else {
-            None
+    fn sized(hold: AxisHold, key_min: f32, size: f32) -> Option<Self> {
+        let size_bits = size.to_bits();
+        if (hold.max.high.to_bits() ^ f32::INFINITY.to_bits())
+            | (hold.max.low.to_bits() ^ size_bits)
+            != 0
+        {
+            return None;
         }
+        if (hold.min.low.to_bits() ^ f32::NEG_INFINITY.to_bits())
+            | (hold.min.high.to_bits() ^ size_bits)
+            == 0
+        {
+            return Some(Self::SIZED);
+        }
+        let key_bits = key_min.to_bits();
+        if (hold.min.low.to_bits() ^ key_bits) | (hold.min.high.to_bits() ^ key_bits) == 0 {
+            return Some(Self::SIZED_AT_KEY);
+        }
+        None
     }
 
     // The hold of a sized form.
@@ -378,6 +471,7 @@ impl Contents {
     // offset and the baselines.
     pub(super) const COLD_SEEN: Self = Self(1 << 5);
     pub(super) const COLD_ASKED: Self = Self(Self::COLD_KEY.0 | Self::COLD_HOLD.0);
+    pub(super) const COLD_MAX_RANGE: Self = Self(Self::COLD_HOLD.0 | Self::COLD_SEEN.0);
     pub(super) const COLD: Self = Self(Self::COLD_ASKED.0 | Self::COLD_SEEN.0);
     pub(super) const ANY_HOLD: Self = Self(Self::HOLD.0 | Self::COLD_HOLD.0);
 
@@ -429,25 +523,61 @@ impl MeasurementWords {
         }
     }
 
-    // The words of `measured`, made under `constraints`, that holds for the
-    // constraints of `hold` too: `None` when a part of it has no form here.
+    // Writes the words of `measured`, made under `constraints`, that holds for
+    // the constraints of `hold` too directly into `slot`, returning `alone_bit`
+    // when `hold` comes from the node alone, or `None` without modifying `slot`
+    // when a part of it has no inline form.
     #[inline]
-    pub(super) fn of(
+    pub(super) fn try_store_with_alone(
+        slot: &Cell<Self>,
         constraints: Constraints,
         measured: &MeasuredNode,
-        hold: Option<&ConstraintsHold>,
-    ) -> Option<Self> {
+        hold: &MeasuredHold,
+        alone_bit: u32,
+    ) -> Option<u32> {
         let key = Key::of(constraints)?;
         let mut words = Self::of_key(key);
         if !words.see(measured) {
             return None;
         }
-        if let Some(hold) = hold
-            && !words.hold_for(key, hold, measured.size)
-        {
-            return None;
+        let mut alone = 0;
+        match hold {
+            MeasuredHold::None => {}
+            MeasuredHold::Sized => {
+                words.contents.insert(Contents::HOLD);
+            }
+            MeasuredHold::SizedAlone => {
+                words.contents.insert(Contents::HOLD);
+                alone = alone_bit;
+            }
+            MeasuredHold::WidthAtKeyHeightSized => {
+                words.set_hold(AxisForm::SIZED_AT_KEY, AxisForm::SIZED);
+            }
+            MeasuredHold::General {
+                hold,
+                alone: is_alone,
+            } => {
+                if *is_alone {
+                    alone = alone_bit;
+                }
+                if !words.hold_for_general(constraints, hold, measured.size) {
+                    return None;
+                }
+            }
         }
-        Some(words)
+        slot.set(words);
+        Some(alone)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_for_general(
+        &mut self,
+        constraints: Constraints,
+        hold: &ConstraintsHold,
+        size: Size,
+    ) -> bool {
+        self.hold_for(axes(constraints), hold, size)
     }
 
     // The words of `measured` and the parts of it that they have no form for.
@@ -466,7 +596,7 @@ impl MeasurementWords {
         }
         // The forms of a hold name bounds of the key.
         if let Some(hold) = hold
-            && !key.is_some_and(|key| words.hold_for(key, hold, measured.size))
+            && !(key.is_some() && words.hold_for(axes(constraints), hold, measured.size))
         {
             words.contents.insert(Contents::COLD_HOLD);
         }
@@ -477,7 +607,7 @@ impl MeasurementWords {
     #[inline]
     fn see(&mut self, measured: &MeasuredNode) -> bool {
         let Point { x, y } = measured.offset;
-        if x.to_bits() != 0 || y.to_bits() != 0 || measured.own_size != OwnSize::AsSeen {
+        if (x.to_bits() | y.to_bits()) != 0 || measured.own_size != OwnSize::AsSeen {
             return false;
         }
         let lines = measured.alignment_lines;
@@ -498,12 +628,16 @@ impl MeasurementWords {
     }
 
     // Whether the words have a form for `hold` beside the baselines.
-    #[inline]
-    fn hold_for(&mut self, key: Key, hold: &ConstraintsHold, size: Size) -> bool {
-        let width = AxisForm::sized(hold.width, key.width(), size.width);
-        let height = AxisForm::sized(hold.height, key.height(), size.height);
+    fn hold_for(
+        &mut self,
+        key_axes: (AxisBounds, AxisBounds),
+        hold: &ConstraintsHold,
+        size: Size,
+    ) -> bool {
+        let width = AxisForm::sized(hold.width, key_axes.0.min, size.width);
+        let height = AxisForm::sized(hold.height, key_axes.1.min, size.height);
         let (Some(width), Some(height)) = (width, height) else {
-            return self.hold_with_values(key, hold, size);
+            return self.hold_with_values(key_axes, hold, size);
         };
         self.set_hold(width, height);
         true
@@ -517,12 +651,17 @@ impl MeasurementWords {
     }
 
     #[inline(never)]
-    fn hold_with_values(&mut self, key: Key, hold: &ConstraintsHold, size: Size) -> bool {
+    fn hold_with_values(
+        &mut self,
+        (key_w, key_h): (AxisBounds, AxisBounds),
+        hold: &ConstraintsHold,
+        size: Size,
+    ) -> bool {
         let mut values = self.values();
-        let Some(width) = values.push_axis(hold.width, key.width(), size.width) else {
+        let Some(width) = values.push_axis(hold.width, key_w, size.width) else {
             return false;
         };
-        let Some(height) = values.push_axis(hold.height, key.height(), size.height) else {
+        let Some(height) = values.push_axis(hold.height, key_h, size.height) else {
             return false;
         };
         self.values = values.values;
@@ -604,6 +743,23 @@ impl MeasurementWords {
             width: self.width.sized_hold(key.width(), size.width),
             height: self.height.sized_hold(key.height(), size.height),
         })
+    }
+
+    #[inline]
+    pub(super) fn are_sized_forms(self) -> bool {
+        AxisForm::are_sized(self.width, self.height)
+    }
+
+    #[inline]
+    pub(super) fn max_ranges(self, size: Size) -> Option<(BoundRange, BoundRange)> {
+        if !self.contents.has(Contents::HOLD) {
+            return None;
+        }
+        if AxisForm::are_sized(self.width, self.height) {
+            return Some((BoundRange::from(size.width), BoundRange::from(size.height)));
+        }
+        let hold = self.hold_of_values(size);
+        Some((hold.width.max, hold.height.max))
     }
 
     #[inline(never)]

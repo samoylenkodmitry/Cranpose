@@ -1,9 +1,33 @@
 //! The link a recompose scope keeps to its runtime.
 
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
-use super::{RuntimeInner, StateId};
+use super::{RuntimeHandle, RuntimeInner, StateId};
 use crate::{RecomposeScopeInner, ScopeId};
+
+// Defers `RuntimeInner::schedule` across a single watcher invalidation fan-out
+// so invalidating N scopes in one state write wakes the scheduler once.
+pub(crate) struct InvalidationBatch {
+    inner: Rc<RuntimeInner>,
+    needs_schedule: bool,
+}
+
+impl InvalidationBatch {
+    pub(crate) fn new(runtime: &RuntimeHandle) -> Option<Self> {
+        Some(Self {
+            inner: runtime.inner.upgrade()?,
+            needs_schedule: false,
+        })
+    }
+}
+
+impl Drop for InvalidationBatch {
+    fn drop(&mut self) {
+        if self.needs_schedule {
+            self.inner.schedule();
+        }
+    }
+}
 
 /// What a recompose scope keeps of its runtime: one word, where a
 /// [`RuntimeHandle`](super::RuntimeHandle) takes four, on every scope of a composition. Each call
@@ -29,6 +53,20 @@ impl ScopeRuntime {
     pub(crate) fn register_invalid_scope(&self, scope: Weak<RecomposeScopeInner>) {
         if let Some(inner) = self.0.upgrade() {
             inner.register_invalid_scope(scope);
+        }
+    }
+
+    pub(crate) fn register_invalid_scope_in_batch(
+        &self,
+        scope: Weak<RecomposeScopeInner>,
+        batch: &mut InvalidationBatch,
+    ) {
+        if std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&batch.inner)) {
+            batch.inner.invalid_scopes.hold();
+            batch.inner.invalid_scopes.push(scope);
+            batch.needs_schedule = true;
+        } else {
+            self.register_invalid_scope(scope);
         }
     }
 

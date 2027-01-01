@@ -15,7 +15,8 @@ use cranpose_ui_graphics::space::{
 use crate::{
     fixed_pipeline::FixedPipeline,
     frame_graph::{FrameCommandRecorder, FrameCommandStats},
-    idle_pool::{FrameScratch, IDLE_FRAMES, IdlePool},
+    idle_pool::{FrameScratch, IDLE_FRAMES},
+    owned::Owned,
     pipeline_compiler::CompilerSend,
     render::{DEPTH_FORMAT, create_render_pipeline_logged},
     shader_cache::{BuiltAppShader, create_shaded_shader_module, create_volume_shader_module},
@@ -33,7 +34,7 @@ mod variants;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
 use app_shader::{kept_shader, kept_shader_index};
 pub(crate) use mesh_buffers::SceneMeshBuffers;
-use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
+use mesh_buffers::{KeptMeshes, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
     ShadowLayoutKind, ShadowSamplers, SoftShadowMaskParts, create_shadow_map,
@@ -125,7 +126,7 @@ pub(crate) struct ScenePipelineParts {
     shadow_samplers: ShadowSamplers,
     soft_mask: OnceCell<SoftShadowMaskParts>,
     /// Bound in the shadow map's place for a scene that casts no shadow.
-    pub(crate) no_shadow: wgpu::BindGroup,
+    pub(crate) no_shadow: Owned<wgpu::BindGroup>,
     /// What a volume's pipeline binds: its texture and its uniforms.
     volume_layout: wgpu::PipelineLayout,
     /// What a shaded surface's pipeline binds: a surface's groups, and its
@@ -151,7 +152,7 @@ pub(crate) struct ScenePass {
     /// The unit square portals' windows are drawn on, made when a scene
     /// first shows a portal.
     window: OnceCell<Arc<Mesh>>,
-    meshes: IdlePool<KeptMesh>,
+    meshes: KeptMeshes,
     scratch_vertices: FrameScratch<SceneVertex>,
     volumes: Vec<VolumeShader>,
     shaded: Vec<ShadedShader>,
@@ -170,7 +171,7 @@ impl Default for ScenePass {
                 ScenePipeline::ALL.map(|kind| FixedPipeline::new(kind.record_label(samples)))
             }),
             window: OnceCell::new(),
-            meshes: IdlePool::default(),
+            meshes: KeptMeshes::default(),
             scratch_vertices: FrameScratch::default(),
             volumes: Vec::new(),
             shaded: Vec::new(),
@@ -387,7 +388,7 @@ enum Blend {
     Over,
     /// Premultiplied colour added onto the page, which keeps its alpha.
     Add,
-    // Raw channels written without blending.
+    // Written without blending: raw channels, or a colour that hides the page.
     Replace,
 }
 
@@ -600,6 +601,8 @@ impl ScenePass {
                     "scene/shaded-portal",
                     "scene/shaded-glow",
                     "scene/shaded-portal-glow",
+                    "scene/shaded-opaque",
+                    "scene/shaded-shadowed-opaque",
                 ],
                 [
                     "scene/shaded-x4",
@@ -609,6 +612,8 @@ impl ScenePass {
                     "scene/shaded-portal-x4",
                     "scene/shaded-glow-x4",
                     "scene/shaded-portal-glow-x4",
+                    "scene/shaded-opaque-x4",
+                    "scene/shaded-shadowed-opaque-x4",
                 ],
             ],
         ));
@@ -673,7 +678,11 @@ fn pipeline_parts(
         ],
     );
     let no_shadow_view = depth_texture(device, "Scene No Shadow", 1);
-    let no_shadow = shadow_group(device, (&shadow_layout, &shadow_samplers), &no_shadow_view);
+    let no_shadow = no_shadow_view.shared_with(shadow_group(
+        device,
+        (&shadow_layout, &shadow_samplers),
+        &no_shadow_view,
+    ));
     let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene Volume Pipeline Layout"),
         bind_group_layouts: &[Some(texture_layout), Some(&uniform_layout)],

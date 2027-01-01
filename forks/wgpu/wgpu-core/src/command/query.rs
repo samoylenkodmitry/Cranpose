@@ -465,6 +465,8 @@ impl super::CommandEncoder {
         cmd_buf_data.push_with(|| -> Result<_, QueryError> {
             query_set.check_is_valid()?;
             destination.check_is_valid()?;
+            #[cfg(webgl)]
+            resolve_query_set::link();
             Ok(ArcCommand::ResolveQuerySet {
                 query_set,
                 start_query,
@@ -521,6 +523,7 @@ pub(super) fn write_timestamp(
     Ok(())
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn resolve_query_set(
     state: &mut EncodingState<'_, '_, InnerCommandEncoder>,

@@ -162,6 +162,14 @@ pub trait ApplierHost {
 
     /// Compacts internal storage after commands have been applied.
     fn compact(&self) {}
+
+    /// Returns the shared concrete [`MemoryApplier`](crate::MemoryApplier) host
+    /// when this host owns one directly.
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        None
+    }
 }
 
 /// An [`ApplierHost`] that stores one applier of the concrete type `A`.
@@ -202,6 +210,19 @@ impl<A: Applier + 'static> ConcreteApplierHost<A> {
             inner,
             disposals: &self.disposals,
             as_dyn: |applier| applier,
+        }
+    }
+
+    pub(crate) fn flush_disposals(&self) -> Result<(), NodeError> {
+        if !self.disposals.pending.get() {
+            return Ok(());
+        }
+        match self.inner.try_borrow_mut() {
+            Ok(mut applier) => self.disposals.flush(&mut *applier),
+            Err(_) => Err(NodeError::SlotHostUnavailable {
+                operation: "ApplierHandle::try_into_inner",
+                reason: "applier is currently borrowed",
+            }),
         }
     }
 
@@ -253,6 +274,14 @@ impl<A: Applier + 'static> ApplierHost for ConcreteApplierHost<A> {
 
     fn compact(&self) {
         self.borrow_typed().compact();
+    }
+
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        let any: Rc<dyn std::any::Any> = self;
+        any.downcast::<ConcreteApplierHost<crate::MemoryApplier>>()
+            .ok()
     }
 }
 
@@ -319,6 +348,14 @@ impl<A: Applier + 'static> ApplierHandle<A> {
     /// Consumes the sole handle and returns the underlying applier after flushing
     /// queued node disposals.
     pub fn try_into_inner(self) -> Result<A, (Self, NodeError)> {
+        if Rc::strong_count(&self.host) != 1 {
+            return Err(outstanding_references_err(self.host));
+        }
+        // Flush before unwrapping so a failed disposal keeps the original Rc
+        // allocation and all weak bindings alive for retries and retained hosts.
+        if let Err(error) = self.host.flush_disposals() {
+            return Err((self, error));
+        }
         match Rc::try_unwrap(self.host) {
             Ok(host) => host.try_into_inner().map_err(|(host, err)| {
                 (
@@ -328,15 +365,21 @@ impl<A: Applier + 'static> ApplierHandle<A> {
                     err,
                 )
             }),
-            Err(host) => Err((
-                Self { host },
-                NodeError::SlotHostUnavailable {
-                    operation: "ApplierHandle::try_into_inner",
-                    reason: "applier handle still has outstanding references",
-                },
-            )),
+            Err(host) => Err(outstanding_references_err(host)),
         }
     }
+}
+
+fn outstanding_references_err<A: Applier + 'static>(
+    host: Rc<ConcreteApplierHost<A>>,
+) -> (ApplierHandle<A>, NodeError) {
+    (
+        ApplierHandle { host },
+        NodeError::SlotHostUnavailable {
+            operation: "ApplierHandle::try_into_inner",
+            reason: "applier handle still has outstanding references",
+        },
+    )
 }
 
 impl<A: Applier + 'static> Clone for ApplierHandle<A> {
@@ -368,6 +411,13 @@ impl<A: Applier + 'static> ApplierHost for ApplierHandle<A> {
     #[inline]
     fn compact(&self) {
         self.host.compact();
+    }
+
+    #[inline]
+    fn memory_applier_host(
+        self: Rc<Self>,
+    ) -> Option<Rc<ConcreteApplierHost<crate::MemoryApplier>>> {
+        Rc::clone(&self.host).memory_applier_host()
     }
 }
 

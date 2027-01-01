@@ -1,7 +1,8 @@
 use cranpose_ui_graphics::{GradientStopRecord, RecordTables};
 
 use super::{
-    BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, STORED_TABLES, TablesChange, UPLOAD_CHUNK_BYTES,
+    BODY_BUFFER, BRUSH_BUFFER, CURVE_BUFFER, SIDE_TABLE, STORED_TABLES, TablesChange,
+    UPLOAD_CHUNK_BYTES,
 };
 
 /// A run's tables as the update writes them: the recorded ones it compares
@@ -19,6 +20,7 @@ impl TableUpdate<'_> {
             BODY_BUFFER => bytemuck::cast_slice(self.tables.shapes.bodies()),
             CURVE_BUFFER => bytemuck::cast_slice(self.tables.shapes.curves()),
             BRUSH_BUFFER => bytemuck::cast_slice(self.tables.brushes()),
+            SIDE_TABLE => bytemuck::cast_slice(self.tables.shapes.sides()),
             _ => bytemuck::cast_slice(self.painted_stops),
         }
     }
@@ -53,6 +55,7 @@ impl TableUpdate<'_> {
             BODY_BUFFER => bytemuck::cast_slice(self.previous.shapes.bodies()),
             CURVE_BUFFER => bytemuck::cast_slice(self.previous.shapes.curves()),
             BRUSH_BUFFER => bytemuck::cast_slice(self.previous.brushes()),
+            SIDE_TABLE => bytemuck::cast_slice(self.previous.shapes.sides()),
             _ if self.stops_changed => &[],
             _ => self.bytes(table),
         };

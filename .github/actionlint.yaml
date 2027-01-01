@@ -13,6 +13,7 @@ self-hosted-runner:
     - device-mitv
     - display-macm3
     - display-samarch1
+    - ios-simulator
     - recent-repo
     # One of GitHub's, which actionlint does not know yet.
     - ubuntu-26.04

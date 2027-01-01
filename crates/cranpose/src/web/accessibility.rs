@@ -16,6 +16,7 @@ use super::{
         MirrorAttributes, PageTarget, mirror_tag, mirror_text, page_targets,
     },
     accessibility_order::ChildMoves,
+    number_text::number,
     renderer::WebRenderer,
     text_input::{
         WebTextInput, apply_editor_text, attach_field_key_listener, attach_field_listeners,
@@ -125,9 +126,7 @@ fn key_target(event: &web_sys::KeyboardEvent) -> Option<Element> {
 }
 
 fn number_attribute(target: &Element, name: &str) -> Option<f32> {
-    target
-        .get_attribute(name)
-        .and_then(|value| value.parse::<f32>().ok())
+    number(&target.get_attribute(name)?)
 }
 
 /// The live node behind the virtual id an attribute on the mirror carries.

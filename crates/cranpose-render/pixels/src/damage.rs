@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use cranpose_render_common::shape_outline::ShapeOutline;
 use cranpose_ui_graphics::{ArcGeometry, Brush, CornerRadii, Rect, TAU};
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
         place_shape,
     },
     frame::shift_item,
-    scene::{BackdropBlurDraw, DrawShape, ImageDraw, Outline, RasterScene, TextDraw},
+    scene::{BackdropBlurDraw, DrawShape, ImageDraw, RasterScene, TextDraw},
     scene_item::ItemRef,
     shift::Shift,
 };
@@ -36,7 +37,7 @@ fn same_shape(old: &DrawShape, new: &DrawShape) -> bool {
 /// Whether `shape` fills its rect with one colour: no stroke, arc, line or
 /// slice.
 fn solid_fill(shape: &DrawShape) -> bool {
-    matches!(shape.brush, Brush::Solid(_)) && matches!(shape.outline, Outline::Fill(_))
+    matches!(shape.brush, Brush::Solid(_)) && matches!(shape.outline, ShapeOutline::Fill(_))
 }
 
 // The placed rects of `old` and `new` and their corners when both are one
@@ -138,7 +139,7 @@ fn swept_sweeps(old: &DrawShape, new: &DrawShape) -> Option<(f32, f32)> {
         clip,
         blend_mode,
     } = old;
-    let (Outline::Arc(a), Outline::Arc(b)) = (*outline, new.outline) else {
+    let (ShapeOutline::Arc(a), ShapeOutline::Arc(b)) = (*outline, new.outline) else {
         return None;
     };
     // A whole turn has no end of its own: it starts at angle zero.

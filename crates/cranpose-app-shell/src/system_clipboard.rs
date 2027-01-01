@@ -9,9 +9,10 @@ use crate::AppShell;
     not(target_os = "ios")
 ))]
 #[derive(Default)]
-struct SystemClipboard {
+struct LazyClipboard {
     // Opened at the first copy or paste: opened at launch, it held the main
-    // thread ~0.8 ms on an Apple M5, for apps that never touch it too.
+    // thread ~0.8 ms on an Apple M5 and spawned an X11 owner thread on Linux,
+    // for apps that never touch it too.
     inner: std::cell::OnceCell<std::cell::RefCell<Option<arboard::Clipboard>>>,
 }
 
@@ -21,7 +22,7 @@ struct SystemClipboard {
     not(target_os = "android"),
     not(target_os = "ios")
 ))]
-impl SystemClipboard {
+impl LazyClipboard {
     fn with<T>(
         &self,
         use_clipboard: impl FnOnce(&mut arboard::Clipboard) -> Option<T>,
@@ -40,13 +41,66 @@ impl SystemClipboard {
     not(target_os = "android"),
     not(target_os = "ios")
 ))]
+#[derive(Default)]
+struct SystemClipboard {
+    inner: LazyClipboard,
+}
+
+#[cfg(all(
+    feature = "clipboard-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
 impl cranpose_ui::clipboard_session::PlatformClipboard for SystemClipboard {
     fn write_text(&self, text: &str) {
-        self.with(|clipboard| clipboard.set_text(text).ok());
+        self.inner.with(|clipboard| clipboard.set_text(text).ok());
     }
 
     fn read_text(&self) -> Option<String> {
-        self.with(|clipboard| clipboard.get_text().ok())
+        self.inner.with(|clipboard| clipboard.get_text().ok())
+    }
+}
+
+#[cfg(all(
+    feature = "clipboard-native",
+    target_os = "linux",
+    not(target_arch = "wasm32")
+))]
+#[derive(Default)]
+pub(crate) struct PrimaryClipboard {
+    inner: LazyClipboard,
+}
+
+#[cfg(all(
+    feature = "clipboard-native",
+    target_os = "linux",
+    not(target_arch = "wasm32")
+))]
+impl PrimaryClipboard {
+    pub(crate) fn set_text(&self, text: &str) {
+        use arboard::{LinuxClipboardKind, SetExtLinux};
+        self.inner.with(|clipboard| {
+            let result = clipboard
+                .set()
+                .clipboard(LinuxClipboardKind::Primary)
+                .text(text.to_string());
+            if let Err(error) = result {
+                log::debug!("Primary selection set failed: {error:?}");
+            }
+            Some(())
+        });
+    }
+
+    pub(crate) fn text(&self) -> Option<String> {
+        use arboard::{GetExtLinux, LinuxClipboardKind};
+        self.inner.with(|clipboard| {
+            clipboard
+                .get()
+                .clipboard(LinuxClipboardKind::Primary)
+                .text()
+                .ok()
+        })
     }
 }
 

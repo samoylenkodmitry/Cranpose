@@ -3,8 +3,16 @@ use std::{cell::RefCell, rc::Rc};
 use smallvec::SmallVec;
 
 use super::{
-    ModifierNode, NodeCapabilities, SemanticsConfiguration, SemanticsNode, SemanticsReach,
+    ModifierNode, NodeCapabilities, SemanticsConfiguration, SemanticsNode, SemanticsReach, SlabNode,
 };
+
+#[derive(Default)]
+enum SemanticsSourcesInner {
+    #[default]
+    Empty,
+    OneSlab(SlabNode),
+    Many(SmallVec<[Rc<RefCell<dyn ModifierNode>>; 2]>),
+}
 
 /// The modifier nodes that report the semantics of one layout node, held
 /// apart from the chain that lists them
@@ -14,19 +22,41 @@ use super::{
 /// node tree takes the sources, ends the borrow and asks them then, so that a
 /// closure can read the tree itself.
 #[derive(Default)]
-pub struct SemanticsSources(SmallVec<[Rc<RefCell<dyn ModifierNode>>; 2]>);
+pub struct SemanticsSources(SemanticsSourcesInner);
 
 impl SemanticsSources {
     // Keeps `node` when it, or a node to which it delegates, reports semantics.
     pub(super) fn add(&mut self, node: &Rc<RefCell<dyn ModifierNode>>) {
-        if reports_semantics(&*node.borrow()) {
-            self.0.push(Rc::clone(node));
+        if !reports_semantics(&*node.borrow()) {
+            return;
+        }
+        match &mut self.0 {
+            SemanticsSourcesInner::Many(nodes) => nodes.push(Rc::clone(node)),
+            SemanticsSourcesInner::Empty => {
+                let mut nodes = SmallVec::new();
+                nodes.push(Rc::clone(node));
+                self.0 = SemanticsSourcesInner::Many(nodes);
+            }
+            SemanticsSourcesInner::OneSlab(slab) => {
+                let mut nodes = SmallVec::new();
+                nodes.push(slab.promote_to_rc());
+                nodes.push(Rc::clone(node));
+                self.0 = SemanticsSourcesInner::Many(nodes);
+            }
+        }
+    }
+
+    // Keeps `slab` when it, or a node to which it delegates, reports semantics.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn add_slab(&mut self, slab: &SlabNode) {
+        if reports_semantics(&*slab.cell().borrow()) {
+            self.0 = SemanticsSourcesInner::OneSlab(slab.clone());
         }
     }
 
     /// Whether no node reports semantics.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        matches!(self.0, SemanticsSourcesInner::Empty)
     }
 
     /// Merges into `config` what each node reports, and each delegate after
@@ -57,8 +87,16 @@ impl SemanticsSources {
     }
 
     fn for_each(&self, visit: &mut dyn FnMut(&dyn SemanticsNode)) {
-        for node in &self.0 {
-            visit_semantics(&*node.borrow(), visit);
+        match &self.0 {
+            SemanticsSourcesInner::Empty => {}
+            SemanticsSourcesInner::OneSlab(slab) => {
+                visit_semantics(&*slab.cell().borrow(), visit);
+            }
+            SemanticsSourcesInner::Many(nodes) => {
+                for node in nodes {
+                    visit_semantics(&*node.borrow(), visit);
+                }
+            }
         }
     }
 }

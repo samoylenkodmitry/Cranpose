@@ -1,10 +1,11 @@
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc, time::Duration};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
-use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
+use cranpose_render_wgpu::{DeviceLostHandler, FreshFillLimit, WgpuRenderer};
 use cranpose_ui::text::AdvanceRounding;
 
 use super::{
+    early_composition::EarlyComposition,
     event_loop::{GpuResources, android_platform_env},
     frame_driver::AndroidFrameDriver,
 };
@@ -28,7 +29,8 @@ pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFi
 
 // What an app shell on Android is built from: the app, its content, the GPU
 // context that the content reads, the app's settings, the frame driver, the
-// registry of host windows and whether frames present on their own thread.
+// registry of host windows, whether frames present on their own thread and
+// what the composition ahead of the window opened.
 pub(super) struct ShellInputs<'a, F> {
     pub(super) app: &'a android_activity::AndroidApp,
     pub(super) content: &'a Rc<RefCell<F>>,
@@ -37,6 +39,18 @@ pub(super) struct ShellInputs<'a, F> {
     pub(super) frame_driver: &'a AndroidFrameDriver,
     pub(super) host_window_registry: &'a Rc<AndroidHostWindowRegistry>,
     pub(super) present_thread: bool,
+    pub(super) early: &'a EarlyComposition,
+}
+
+// A renderer of the app's fonts that has no device yet.
+pub(super) fn renderer<F>(
+    inputs: &ShellInputs<'_, F>,
+    device_lost: &DeviceLostHandler,
+) -> WgpuRenderer {
+    let fonts = inputs.settings.resolve_fonts();
+    let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
+    renderer.set_device_lost_handler(Arc::clone(device_lost));
+    renderer
 }
 
 pub(super) fn create<F: FnMut() + 'static>(
@@ -74,7 +88,6 @@ pub(super) fn create<F: FnMut() + 'static>(
             )
         },
     );
-    shell.set_semantics_enabled(true);
     shell
         .renderer()
         .set_fresh_fill_limit(ANDROID_FRESH_FILL_LIMIT);
@@ -83,6 +96,7 @@ pub(super) fn create<F: FnMut() + 'static>(
     let tv =
         android_platform_env().configuration().ui_mode_type == cranpose_ui::UiModeType::Television;
     shell.set_dpad_navigation(tv);
+    shell.set_frame_waker(inputs.frame_driver.frame_waker());
     shell
 }
 
@@ -184,7 +198,13 @@ pub(super) fn begin_android_frame(
     mode: FrameStartMode,
 ) -> (bool, bool) {
     dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
-    start_pending_frame(resources, shell, pacer, mode)
+    let (starts, waits) = start_pending_frame(resources, shell, pacer, mode);
+    if starts && mode == FrameStartMode::Regular {
+        crate::android_host_window::with_android_host_window_registry(registry, || {
+            driver.tick_started_frame(shell, pacer);
+        });
+    }
+    (starts, waits)
 }
 
 fn start_pending_frame(
@@ -195,9 +215,10 @@ fn start_pending_frame(
 ) -> (bool, bool) {
     let on_screen = resources.has_surface();
     let surface_dirty = resources.surface_dirty || mode == FrameStartMode::Initial;
-    if surface_dirty || shell.needs_redraw() {
+    if surface_dirty {
         pacer.note_visual_work();
     }
+    pacer.note_work_of(shell);
     let frame_due = on_screen
         && (surface_dirty || shell.needs_update_without_frame())
         && shell.renderer().has_frame_credit();
@@ -210,8 +231,10 @@ fn start_pending_frame(
     (frame_starts, frame_due && !frame_starts)
 }
 
+// Hands the frame over. It draws the whole surface, so the surface owes nothing
+// from then on, unless the frame comes back refused.
 pub(super) fn publish_to_present_thread(
-    shell: &mut AppShell<WgpuRenderer>,
+    (resources, shell): (&mut GpuResources, &mut AppShell<WgpuRenderer>),
     frame_pacer: &mut FramePacer,
     frame_telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     frame_timings: &mut super::frame_telemetry::FrameTimings,
@@ -220,6 +243,7 @@ pub(super) fn publish_to_present_thread(
     let (width, height) = shell.buffer_size();
     match shell.renderer().publish_frame(width, height) {
         cranpose_render_wgpu::PublishOutcome::Published => {
+            resources.surface_dirty = false;
             frame_timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
             pending_present_timings
                 .push((shell.renderer().last_published_frame_id(), *frame_timings));
@@ -227,13 +251,21 @@ pub(super) fn publish_to_present_thread(
         }
         cranpose_render_wgpu::PublishOutcome::NoGraph
         | cranpose_render_wgpu::PublishOutcome::NoCredit => {
-            frame_pacer.note_empty_frame(
-                super::frame_telemetry::monotonic_nanos(),
-                super::vsync::last_vsync_ns(),
-                super::frame_driver::vsync_period_ns(),
-            );
-            frame_telemetry.note_idle_iteration();
+            note_empty_frame(frame_pacer, frame_telemetry);
             AndroidPresentResult::Skipped
         }
     }
+}
+
+// Notes a frame that left the screen as it was.
+pub(super) fn note_empty_frame(
+    pacer: &mut FramePacer,
+    telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
+) {
+    pacer.note_empty_frame(
+        super::frame_telemetry::monotonic_nanos(),
+        super::vsync::last_vsync_ns(),
+        super::frame_driver::vsync_period_ns(),
+    );
+    telemetry.note_idle_iteration();
 }

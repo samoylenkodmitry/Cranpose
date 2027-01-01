@@ -5,6 +5,8 @@ use std::f32::consts::{PI, TAU};
 
 use super::{Mesh, MeshError, Vec3};
 
+const BITS: usize = u64::BITS as usize;
+
 /// The corners of a grid cell, as offsets along x, y and z.
 const CORNERS: [[usize; 3]; 8] = [
     [0, 0, 0],
@@ -45,6 +47,11 @@ const AROUND_EDGES: [([usize; 3], [[usize; 3]; 4]); 3] = [
 /// of the box from `low` with cells of `step`.
 struct Samples {
     values: Vec<f32>,
+    /// A bit for each point inside the shape, `words` words for each row
+    /// along x: the surface crosses few of a grid's cells, and a word tells
+    /// of 64 of them at once.
+    inside: Vec<u64>,
+    words: usize,
     cells: usize,
     low: Vec3,
     step: Vec3,
@@ -59,16 +66,26 @@ impl Samples {
             (high.z - low.z) / side,
         );
         let points = cells + 1;
+        let words = points.div_ceil(BITS);
         let mut values = Vec::with_capacity(points * points * points);
+        let mut inside = Vec::with_capacity(words * points * points);
         for k in 0..points {
             for j in 0..points {
-                for i in 0..points {
-                    values.push(field(Self::place(low, step, [i, j, k])));
+                for first in (0..points).step_by(BITS) {
+                    let mut word = 0;
+                    for i in first..points.min(first + BITS) {
+                        let value = field(Self::place(low, step, [i, j, k]));
+                        values.push(value);
+                        word |= u64::from(value < 0.0) << (i - first);
+                    }
+                    inside.push(word);
                 }
             }
         }
         Self {
             values,
+            inside,
+            words,
             cells,
             low,
             step,
@@ -92,24 +109,72 @@ impl Samples {
         self.values[(k * points + j) * points + i]
     }
 
-    /// Where the surface crosses the cell at `cell`: the mean of the points
-    /// where it crosses the cell's edges, or `None` when it misses the cell.
-    fn cell_point(&self, [i, j, k]: [usize; 3]) -> Option<Vec3> {
-        let corner = |index: usize| {
-            let [di, dj, dk] = CORNERS[index];
-            [i + di, j + dj, k + dk]
-        };
+    /// The points inside the shape among the 64 from word `word` of the row
+    /// at `[j, k]`, and among the 64 that lie one step along x from those.
+    fn inside(&self, word: usize, [j, k]: [usize; 2]) -> [u64; 2] {
+        let row = (k * (self.cells + 1) + j) * self.words;
+        let row = &self.inside[row..row + self.words];
+        let after = row.get(word + 1).map_or(0, |after| after << (BITS - 1));
+        [row[word], (row[word] >> 1) | after]
+    }
+
+    /// The columns of the cells `crossed` tells of, word by word.
+    fn columns(&self, crossed: impl Fn(usize) -> u64) -> impl Iterator<Item = usize> {
+        let cells = self.cells;
+        (0..self.words)
+            .flat_map(move |word| {
+                let mut left = crossed(word);
+                std::iter::from_fn(move || {
+                    let bit = left.trailing_zeros() as usize;
+                    left &= left.wrapping_sub(1);
+                    (bit < BITS).then_some(word * BITS + bit)
+                })
+            })
+            .take_while(move |&column| column < cells)
+    }
+
+    /// The columns of the cells that the surface crosses in the row of cells
+    /// at `[j, k]`: those with corners on both sides.
+    fn crossed_cells(&self, [j, k]: [usize; 2]) -> impl Iterator<Item = usize> {
+        self.columns(move |word| {
+            let rows = [[j, k], [j + 1, k], [j, k + 1], [j + 1, k + 1]];
+            let (any, all) = rows
+                .into_iter()
+                .flat_map(|row| self.inside(word, row))
+                .fold((0, !0), |(any, all), bits| (any | bits, all & bits));
+            any & !all
+        })
+    }
+
+    /// The columns of the grid edges that the surface crosses among those
+    /// that start in the row at `[j, k]` and run along `step`.
+    fn crossed_edges(
+        &self,
+        [j, k]: [usize; 2],
+        [di, dj, dk]: [usize; 3],
+    ) -> impl Iterator<Item = usize> {
+        self.columns(move |word| {
+            self.inside(word, [j, k])[0] ^ self.inside(word, [j + dj, k + dk])[di]
+        })
+    }
+
+    /// Where the surface crosses the cell at `cell`, which has corners on
+    /// both sides: the mean of the points where it crosses the cell's edges.
+    fn cell_point(&self, [i, j, k]: [usize; 3]) -> Vec3 {
+        let corners = CORNERS.map(|[di, dj, dk]| {
+            let corner = [i + di, j + dj, k + dk];
+            (self.value(corner), self.point(corner))
+        });
         let (mut sum, mut count) = (Vec3::ZERO, 0.0);
         for [a, b] in EDGES {
-            let (va, vb) = (self.value(corner(a)), self.value(corner(b)));
+            let ((va, pa), (vb, pb)) = (corners[a], corners[b]);
             if (va < 0.0) == (vb < 0.0) {
                 continue;
             }
-            let (pa, pb) = (self.point(corner(a)), self.point(corner(b)));
             sum = sum + pa + (pb - pa) * (va / (va - vb));
             count += 1.0;
         }
-        (count > 0.0).then(|| sum * (1.0 / count))
+        sum * (1.0 / count)
     }
 }
 
@@ -133,32 +198,29 @@ impl Mesh {
         let middle = (bounds.0 + bounds.1) * 0.5;
         let reach = samples.step.x.min(samples.step.y).min(samples.step.z) * 0.5;
         let mut net = Net::default();
-        let mut cell_vertices = vec![u32::MAX; cells * cells * cells];
+        let mut cell_vertices = vec![0; cells * cells * cells];
         for k in 0..cells {
             for j in 0..cells {
-                for i in 0..cells {
-                    if let Some(point) = samples.cell_point([i, j, k]) {
-                        cell_vertices[(k * cells + j) * cells + i] =
-                            net.vertex(point, gradient(&field, point, reach), middle);
-                    }
+                for i in samples.crossed_cells([j, k]) {
+                    let point = samples.cell_point([i, j, k]);
+                    cell_vertices[(k * cells + j) * cells + i] =
+                        net.vertex(point, gradient(&field, point, reach), middle);
                 }
             }
         }
-        let cell = |[i, j, k]: [usize; 3]| cell_vertices[(k * cells + j) * cells + i];
         // Each grid edge the surface crosses joins the four cells around it.
         for (step, around) in AROUND_EDGES {
-            for k in 0..cells {
-                for j in 0..cells {
-                    for i in 0..cells {
-                        let start = [i, j, k];
-                        let back = |axis: usize| around.iter().any(|offset| offset[axis] > 0);
-                        if (0..3).any(|axis| back(axis) && start[axis] == 0) {
+            let back = |axis: usize| usize::from(step[axis] == 0);
+            for k in back(2)..cells {
+                for j in back(1)..cells {
+                    for i in samples.crossed_edges([j, k], step) {
+                        if i < back(0) {
                             continue;
                         }
-                        let end = [i + step[0], j + step[1], k + step[2]];
-                        let cells_around =
-                            around.map(|[di, dj, dk]| cell([i - di, j - dj, k - dk]));
-                        net.join(&samples, (start, end), cells_around);
+                        let cells_around = around.map(|[di, dj, dk]| {
+                            cell_vertices[((k - dk) * cells + j - dj) * cells + i - di]
+                        });
+                        net.quad(cells_around, samples.value([i, j, k]) < 0.0);
                     }
                 }
             }
@@ -189,15 +251,11 @@ impl Net {
         index
     }
 
-    /// Two triangles over the four cells around the grid edge from `edge.0`
-    /// to `edge.1`, when the surface crosses it.
-    fn join(&mut self, samples: &Samples, edge: ([usize; 3], [usize; 3]), around: [u32; 4]) {
-        let (from, to) = (samples.value(edge.0), samples.value(edge.1));
-        if (from < 0.0) == (to < 0.0) || around.contains(&u32::MAX) {
-            return;
-        }
+    /// Two triangles over the four cells around a grid edge that the surface
+    /// crosses, which starts inside the shape when `leaves`.
+    fn quad(&mut self, around: [u32; 4], leaves: bool) {
         // The quad turns to face the outside, where the field grows.
-        let [a, b, c, d] = if from < 0.0 {
+        let [a, b, c, d] = if leaves {
             around
         } else {
             [around[0], around[3], around[2], around[1]]

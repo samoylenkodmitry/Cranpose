@@ -44,7 +44,11 @@ public final class CranposeMicrophoneStandby extends Service {
     private static native void nativeOnStandbyStop();
 
     static void start(Context context) {
-        context.startForegroundService(new Intent(context, CranposeMicrophoneStandby.class));
+        try {
+            context.startForegroundService(new Intent(context, CranposeMicrophoneStandby.class));
+        } catch (RuntimeException error) {
+            android.util.Log.w("cranpose", "the microphone standby could not start", error);
+        }
     }
 
     static void stop(Context context) {
@@ -58,7 +62,11 @@ public final class CranposeMicrophoneStandby extends Service {
         stopLabel = noticeStop;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (running && manager != null) {
-            manager.notify(NOTIFICATION_ID, notification(context));
+            try {
+                manager.notify(NOTIFICATION_ID, notification(context));
+            } catch (RuntimeException error) {
+                android.util.Log.w("cranpose", "the microphone standby notice failed", error);
+            }
         }
     }
 
@@ -96,33 +104,70 @@ public final class CranposeMicrophoneStandby extends Service {
     }
 
     /** The app's name over what it does now, with the action that ends the
-     * standby; a tap opens the app. */
+     * standby; a tap opens the app. On Wear OS builds with the {@code
+     * wear-ongoing} service, attaches an Ongoing Activity so the watch face
+     * and recents show the running session. */
     private static Notification notification(Context context) {
+        PendingIntent openApp = null;
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch != null) {
+            launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            openApp = PendingIntent.getActivity(
+                    context, 0, launch, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        }
+        String label = stopLabel;
+        PendingIntent stopIntent = null;
+        if (label != null) {
+            Intent stop = new Intent(context, CranposeMicrophoneStandby.class).setAction(STOP);
+            stopIntent = PendingIntent.getService(
+                    context, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        }
+        Notification ongoing = wearOngoingNotification(context, openApp, label, stopIntent);
+        if (ongoing != null) {
+            return ongoing;
+        }
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle(context.getPackageManager().getApplicationLabel(context.getApplicationInfo()))
                 .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
-        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (launch != null) {
-            launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            builder.setContentIntent(PendingIntent.getActivity(
-                    context, 0, launch, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        if (openApp != null) {
+            builder.setContentIntent(openApp);
         }
-        String label = stopLabel;
-        if (label != null) {
-            Intent stop = new Intent(context, CranposeMicrophoneStandby.class).setAction(STOP);
-            PendingIntent pending = PendingIntent.getService(
-                    context, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            builder.addAction(new Notification.Action.Builder(null, label, pending).build());
+        if (label != null && stopIntent != null) {
+            builder.addAction(new Notification.Action.Builder(null, label, stopIntent).build());
         }
         return builder.build();
+    }
+
+    private static Notification wearOngoingNotification(
+            Context context, PendingIntent openApp, String label, PendingIntent stopIntent) {
+        try {
+            Class<?> ongoing = Class.forName("dev.cranpose.android.CranposeWearOngoing");
+            java.lang.reflect.Method build = ongoing.getDeclaredMethod(
+                    "build",
+                    Context.class,
+                    String.class,
+                    int.class,
+                    String.class,
+                    String.class,
+                    PendingIntent.class,
+                    PendingIntent.class);
+            return (Notification) build.invoke(
+                    null, context, CHANNEL, NOTIFICATION_ID, text, label, openApp, stopIntent);
+        } catch (ClassNotFoundException ignored) {
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            android.util.Log.w("cranpose", "the Wear OS ongoing activity failed", error);
+            return null;
+        }
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
 

@@ -2,7 +2,7 @@
 # Deletes the caches that a newer one of the same kind replaced.
 #
 # A job restores the newest cache of its kind, and every push to main writes
-# one: 2.2 GB for the three checks. GitHub keeps 10 GB for a repository and then
+# one: 3 GB for the four checks. GitHub keeps 10 GB for a repository and then
 # drops what was read longest ago, which can be a cache that is still in use.
 # The cache before the newest stays, because a job may be reading it.
 #

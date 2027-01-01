@@ -27,7 +27,7 @@ use cranpose_render_common::{
     scene_store::{RecordEvents, SceneVersion},
     text_fonts::TextFonts,
 };
-use cranpose_ui_graphics::{MemoryHeadroom, Size};
+use cranpose_ui_graphics::{MemoryHeadroom, Size, float::is_finite_positive};
 pub use draw::draw_scene;
 use pixel::Pixel;
 pub use scene::{HitRegion, Scene};
@@ -78,7 +78,7 @@ pub struct Picture {
 }
 
 fn valid_scale(scale: f32) -> f32 {
-    if scale.is_finite() && scale > 0.0 {
+    if is_finite_positive(scale) {
         scale
     } else {
         1.0

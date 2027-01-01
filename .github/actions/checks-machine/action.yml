@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   check:
-    description: "The check, which names its tools and its cache: lint, clippy or dylint"
+    description: "The check, which names its tools and its cache: lint, clippy, docs or dylint"
     required: true
   save:
     description: Keep the target and the tools instead of preparing the machine

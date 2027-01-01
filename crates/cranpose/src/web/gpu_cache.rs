@@ -2,7 +2,7 @@
 //! offscreen shader `kept-pixels` snapshots.
 //!
 //! Zero external crate dependencies: uses a compact `#[wasm_bindgen(inline_js)]`
-//! helper, bounds startup reads with a short timeout so blocked/stalled
+//! helper, bounds startup reads with a few short waits so blocked/stalled
 //! browser profiles never delay Frame 0, and automatically prunes older build
 //! keys on write.
 
@@ -110,7 +110,13 @@ export function loadGpuCache(presentKey, firstScreenKey, visitedKey, keptPixelsK
             }
         });
     });
-    const timeout = new Promise((resolve) => setTimeout(() => resolve(empty), 250));
+    // Ten short waits in place of a long one: a page that is busy as it starts
+    // takes the answers of the database between them.
+    const timeout = new Promise((resolve) => {
+        let left = 10;
+        const wait = () => left-- > 0 ? setTimeout(wait, 25) : resolve(empty);
+        wait();
+    });
     return Promise.race([work, timeout]);
 }
 

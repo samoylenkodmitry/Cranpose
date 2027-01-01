@@ -69,7 +69,7 @@ fn card_glass(shape: LiquidShape) -> Glass {
 }
 
 fn card_glass_with_dispersion(shape: LiquidShape, dispersion: f32) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(shape)
         .no_clip()
         .blur_radius(0.0)
@@ -82,7 +82,7 @@ fn card_glass_with_dispersion(shape: LiquidShape, dispersion: f32) -> Glass {
 }
 
 fn lens_glass(blur: f32) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(12.0))
         .blur_radius(blur)
         .shadow(false)
@@ -477,7 +477,7 @@ fn changing_light_direction_preserves_reference_pixels() {
 fn surface_and_lens_rims_match_reference_at_physical_refraction_depths() {
     let mut renderer = support::headless_renderer().expect("headless WGPU init failed");
     let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
-    for glass in [Glass::regular(), Glass::lens()] {
+    for glass in [Glass::frosted(), Glass::lens()] {
         for depth in [0.0, 40.0, 240.0] {
             for activity in [0.2, 1.0] {
                 assert_matches_reference(
@@ -586,10 +586,13 @@ fn assert_rest_agrees_and_activity_differs(
     claim: &str,
     rest: &(LayerNode, LayerNode),
     active: &(LayerNode, LayerNode),
+    tolerance: u8,
 ) {
+    let differing_pixels =
+        |a: &[u8], b: &[u8]| support::pixels_differing_beyond(FRAME_WIDTH, a, b, tolerance);
     let resting = capture(renderer, &rest.0, 1.0);
     let other = capture(renderer, &rest.1, 1.0);
-    let differing = support::differing_pixels(FRAME_WIDTH, &resting.pixels, &other.pixels);
+    let differing = differing_pixels(&resting.pixels, &other.pixels);
     assert!(
         differing.is_empty(),
         "{claim}: {}",
@@ -602,7 +605,7 @@ fn assert_rest_agrees_and_activity_differs(
     let active_a = capture(renderer, &active.0, 1.0);
     let active_b = capture(renderer, &active.1, 1.0);
     assert!(
-        !support::differing_pixels(FRAME_WIDTH, &active_a.pixels, &active_b.pixels).is_empty(),
+        !differing_pixels(&active_a.pixels, &active_b.pixels).is_empty(),
         "an active glass runs the block and reads its substrate, so the same comparison must \
          see it"
     );
@@ -633,6 +636,8 @@ fn a_resting_frosted_glass_never_runs_its_adaptive_block() {
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, None),
             frosted_card(0.42, 0.5, &cut, None),
         ),
+        // The two programs compile apart, so a driver may round the same sums another way.
+        1,
     );
 }
 
@@ -657,6 +662,7 @@ fn a_resting_frosted_glass_reads_no_substrate() {
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, None),
             frosted_card(0.42, 0.5, LIQUID_GLASS_WGSL, Some(Vec::new())),
         ),
+        0,
     );
 }
 

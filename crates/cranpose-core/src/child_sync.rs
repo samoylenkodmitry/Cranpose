@@ -1,5 +1,3 @@
-use smallvec::SmallVec;
-
 use crate::{
     Applier, ChildList, ChildPlace, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch,
     NodeError, NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions,
@@ -129,19 +127,14 @@ pub(crate) fn join_made_children(
     if children.is_empty() {
         return;
     }
-    let Ok(parent) = applier.get_mut(parent_id) else {
-        return;
-    };
-    if parent.keeps_own_children() {
+    if !applier.join_made_children(parent_id, children) {
         return;
     }
-    parent.update_children(children);
-    parent.mark_needs_layout();
-    parent.mark_needs_measure();
-    for &child_id in children {
-        note_structural("attach", parent_id, child_id);
+    if crate::DIAGNOSTICS.structural_diag.is_set() {
+        for &child_id in children {
+            note_structural("attach", parent_id, child_id);
+        }
     }
-    applier.record_structural_change(parent_id);
 }
 
 pub(crate) fn apply_remove_child(
@@ -228,12 +221,10 @@ pub(crate) fn cleanup_detached_child(
 }
 
 fn collect_current_children(applier: &mut dyn Applier, parent_id: NodeId) -> ChildList {
-    let mut scratch = SmallVec::<[NodeId; 8]>::new();
-    if let Ok(node) = applier.get_mut(parent_id) {
-        node.collect_children_into(&mut scratch);
-    }
     let mut current = ChildList::new();
-    current.extend(scratch);
+    if let Ok(node) = applier.get_mut(parent_id) {
+        node.collect_children_into(&mut current);
+    }
     current
 }
 

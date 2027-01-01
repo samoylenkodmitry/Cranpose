@@ -4,6 +4,9 @@ const TEST_NAME: &str = "a_custom_cursor_shows_again_through_app_launcher";
 
 #[path = "support/display_test.rs"]
 mod display_test;
+#[cfg(target_os = "linux")]
+#[path = "support/x11_probe.rs"]
+mod x11_probe;
 
 fn main() {
     display_test::run(TEST_NAME, || {
@@ -28,14 +31,13 @@ mod linux {
         connection::Connection,
         protocol::{
             xfixes::ConnectionExt as _,
-            xproto::{
-                AtomEnum, CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent,
-                ConnectionExt as _, EventMask, MOTION_NOTIFY_EVENT, MapState, Window,
-            },
+            xproto::{ConnectionExt as _, MOTION_NOTIFY_EVENT, Window},
             xtest::ConnectionExt as _,
         },
         rust_connection::RustConnection,
     };
+
+    use super::x11_probe::{self, CloseOnDrop, POLL_STEP};
 
     const RED: u32 = 0xffff_0000;
     const BLUE: u32 = 0xff00_00ff;
@@ -43,62 +45,12 @@ mod linux {
     const WINDOW_WIDTH: u32 = 128;
     const WINDOW_HEIGHT: u32 = 64;
     const STRIP_WIDTH: f32 = 64.0;
-    const POLL_STEP: Duration = Duration::from_millis(20);
-    const TIMEOUT: Duration = Duration::from_secs(10);
-
-    fn pause() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "waits for X server window mapping and cursor replies"
-        )]
-        thread::sleep(POLL_STEP);
-    }
 
     fn solid_icon(argb: u32) -> PointerIcon {
         let [_, r, g, b] = argb.to_be_bytes();
         let rgba = [r, g, b, 0xff];
         let image = ImageBitmap::from_rgba8(8, 8, rgba.repeat(64)).expect("cursor image");
         PointerIcon::custom(image, 0, 0).expect("custom cursor")
-    }
-
-    fn has_title(conn: &RustConnection, window: Window, title: &[u8]) -> bool {
-        conn.get_property(false, window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 64)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .is_some_and(|reply| reply.value == title)
-    }
-
-    fn find_mapped_window(
-        conn: &RustConnection,
-        root: Window,
-        existing: &[Window],
-    ) -> Result<Window, String> {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let tree = conn
-                .query_tree(root)
-                .map_err(|e| format!("query_tree: {e}"))?
-                .reply()
-                .map_err(|e| format!("query_tree reply: {e}"))?;
-            for child in tree.children {
-                if existing.contains(&child) {
-                    continue;
-                }
-                let Ok(attr_cookie) = conn.get_window_attributes(child) else {
-                    continue;
-                };
-                if let Ok(attr) = attr_cookie.reply()
-                    && attr.map_state == MapState::VIEWABLE
-                    && has_title(conn, child, WINDOW_TITLE.as_bytes())
-                {
-                    return Ok(child);
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("timed out waiting for X11 window".to_string());
-            }
-            pause();
-        }
     }
 
     fn wait_for_cursor(
@@ -135,55 +87,7 @@ mod linux {
             if shown == Some(wanted) || Instant::now() >= deadline {
                 return shown;
             }
-            pause();
-        }
-    }
-
-    fn request_close(conn: &RustConnection, window: Window) {
-        let wm_protocols = conn
-            .intern_atom(false, b"WM_PROTOCOLS")
-            .expect("intern WM_PROTOCOLS")
-            .reply()
-            .expect("WM_PROTOCOLS reply")
-            .atom;
-        let wm_delete = conn
-            .intern_atom(false, b"WM_DELETE_WINDOW")
-            .expect("intern WM_DELETE_WINDOW")
-            .reply()
-            .expect("WM_DELETE_WINDOW reply")
-            .atom;
-        let event = ClientMessageEvent {
-            response_type: CLIENT_MESSAGE_EVENT,
-            format: 32,
-            sequence: 0,
-            window,
-            type_: wm_protocols,
-            data: ClientMessageData::from([wm_delete, 0, 0, 0, 0]),
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            drop(conn.send_event(false, window, EventMask::NO_EVENT, event));
-            drop(conn.flush());
-            let still_open = conn
-                .get_window_attributes(window)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .is_some();
-            if !still_open || Instant::now() >= deadline {
-                break;
-            }
-            pause();
-        }
-    }
-
-    struct CloseOnDrop<'a> {
-        conn: &'a RustConnection,
-        window: Window,
-    }
-
-    impl Drop for CloseOnDrop<'_> {
-        fn drop(&mut self) {
-            request_close(self.conn, self.window);
+            x11_probe::pause(POLL_STEP);
         }
     }
 
@@ -196,8 +100,8 @@ mod linux {
             .map_err(|e| format!("xfixes query: {e}"))?
             .reply()
             .map_err(|e| format!("xfixes reply: {e}"))?;
-        let window = find_mapped_window(conn, root, existing)?;
-        let _close_guard = CloseOnDrop { conn, window };
+        let window = x11_probe::find_mapped_window(conn, root, existing, WINDOW_TITLE)?;
+        let _close_guard = CloseOnDrop::new(conn, window);
         let geom = conn
             .get_geometry(window)
             .map_err(|e| format!("get_geometry: {e}"))?
@@ -227,15 +131,7 @@ mod linux {
     }
 
     pub(super) fn run() {
-        let (conn, screen_num) = x11rb::connect(None).expect("connect to X11 display");
-        let root = conn.setup().roots[screen_num].root;
-        let existing: Vec<Window> = conn
-            .query_tree(root)
-            .expect("initial query_tree")
-            .reply()
-            .expect("initial tree")
-            .children;
-
+        let (conn, root, existing) = x11_probe::connect_display();
         let (tx, rx) = mpsc::channel();
         let probe = thread::spawn(move || {
             drop(tx.send(probe_cursor_cycle(&existing, root, &conn)));

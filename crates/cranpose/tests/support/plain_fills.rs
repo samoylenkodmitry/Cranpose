@@ -53,7 +53,7 @@ pub fn PlainFills() {
                         width: size.width,
                         height: size.height,
                     };
-                    scope.draw_rect_at(rect, brush(bar, size));
+                    scope.draw_rect_at(rect, brush(bar, size).over(rect));
                 }
             }),
         BoxSpec::default(),

@@ -1,4 +1,4 @@
-use std::any::TypeId;
+use std::{any::TypeId, num::NonZeroU64};
 
 use smallvec::SmallVec;
 
@@ -46,9 +46,48 @@ pub(crate) struct MemoryApplierState {
     pub(crate) bubble_passes: bubble_passes::BubblePasses,
     pub(crate) layout_dirt_roots: layout_dirt_roots::LayoutDirtRoots,
     pub(crate) active_dense_loans: u32,
+    pub(crate) loan_id: Option<NonZeroU64>,
+}
+
+impl Drop for MemoryApplierState {
+    #[inline]
+    fn drop(&mut self) {
+        if self.active_dense_loans > 0
+            && let Some(loan_id) = self.loan_id
+        {
+            let _: u32 = lent_node::take_orphaned_loans(loan_id);
+        }
+    }
 }
 
 impl MemoryApplierState {
+    #[inline]
+    pub(super) fn ensure_loan_id(&mut self) -> NonZeroU64 {
+        if let Some(id) = self.loan_id {
+            id
+        } else {
+            let id = lent_node::alloc_loan_id();
+            self.loan_id = Some(id);
+            id
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn reconcile_orphaned_dense_loans(&mut self) {
+        let Some(loan_id) = self.loan_id else {
+            return;
+        };
+        let orphaned = lent_node::take_orphaned_loans(loan_id);
+        if orphaned == 0 {
+            return;
+        }
+        self.active_dense_loans = self.active_dense_loans.saturating_sub(orphaned);
+        if self.active_dense_loans == 0 {
+            self.stable_index.release_all_lent();
+        }
+    }
+
     #[inline]
     pub(super) fn alloc_fresh_stable_id(&mut self) -> NodeId {
         applier_impl::alloc_fresh_stable_id_parts(&mut self.next_stable_id, &self.high_ids)
@@ -296,28 +335,22 @@ impl MemoryApplier {
         f: impl FnOnce(&mut N) -> R,
     ) -> Result<R, NodeError> {
         let Some(typed) = self.typed_mut::<N>(id) else {
-            return Err(self.typed_lookup_error::<N>(id));
+            return Err(self.typed_lookup_error(id, std::any::type_name::<N>()));
         };
         Ok(f(typed))
     }
 
     #[cold]
     #[inline(never)]
-    fn typed_lookup_error<N: Node + 'static>(&self, id: NodeId) -> NodeError {
+    fn typed_lookup_error(&self, id: NodeId, expected: &'static str) -> NodeError {
         if let Some(slot) = self.state.stable_index.slot(id) {
             if self.state.slabs.node_ref(slot).is_none() {
                 return NodeError::Missing { id };
             }
-            return NodeError::TypeMismatch {
-                id,
-                expected: std::any::type_name::<N>(),
-            };
+            return NodeError::TypeMismatch { id, expected };
         }
         match self.high_id_node(id) {
-            Ok(_) => NodeError::TypeMismatch {
-                id,
-                expected: std::any::type_name::<N>(),
-            },
+            Ok(_) => NodeError::TypeMismatch { id, expected },
             Err(err) => err,
         }
     }

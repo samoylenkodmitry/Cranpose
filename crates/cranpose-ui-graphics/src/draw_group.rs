@@ -3,7 +3,7 @@
 
 use crate::{
     DrawPrimitive, GraphicsLayer, Path, Point, Rect, Size, TransformOrigin,
-    layer_transform::layer_transform_to_parent,
+    layer_transform::layer_transform_to_parent, transform::quad_bounds,
 };
 
 /// How a group of draws lands in the scope that holds it: scaled, then
@@ -115,6 +115,29 @@ impl DrawGroup {
             ..self.bounds
         };
         layer_transform_to_parent(origin, Point::default(), &self.layer())
+    }
+
+    // A step in the group's coordinates as the holding scope shows it.
+    pub(crate) fn step_to_parent(&self, step: Point) -> Point {
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (x, y) = (step.x * self.scale_x, step.y * self.scale_y);
+        Point::new(x * cos - y * sin, x * sin + y * cos)
+    }
+
+    // The box in the group's coordinates around the part that `rect` of the
+    // holding scope shows. Not finite where the group scales it to nothing.
+    pub(crate) fn rect_from_parent(&self, rect: Rect) -> Rect {
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (left, top) = (rect.x - self.translation.x, rect.y - self.translation.y);
+        let (right, bottom) = (left + rect.width, top + rect.height);
+        quad_bounds(
+            [[left, top], [right, top], [left, bottom], [right, bottom]].map(|[x, y]| {
+                [
+                    (x * cos + y * sin) / self.scale_x,
+                    (y * cos - x * sin) / self.scale_y,
+                ]
+            }),
+        )
     }
 
     /// The group moved by `dx`, `dy` in the holding scope, its draws with it.

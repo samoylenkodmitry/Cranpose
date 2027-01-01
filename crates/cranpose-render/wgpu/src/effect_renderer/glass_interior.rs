@@ -3,8 +3,9 @@
 // full runtime shader.
 
 use cranpose_ui_graphics::{
-    GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS,
-    RuntimeShader, is_liquid_glass_shader,
+    GLASS_DROP_UNIFORM, GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
+    GLASS_RIPPLE_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader,
+    liquid_glass_flags,
 };
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
@@ -39,6 +40,8 @@ const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
     "GLASS_FOLD_OFF",
+    // The face of a drop is a lens too.
+    "GLASS_LENS_OFF",
     "GLASS_SCENE_SHAPES_OFF",
     "GLASS_STRAIN_OFF",
     "GLASS_TOUCH_OFF",
@@ -56,46 +59,7 @@ const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_TINT_TRANSMISSION_OFF",
 ];
 
-const fn flag_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-const REQUIRED_INACTIVE_MASK: u64 = {
-    assert!(
-        LIQUID_GLASS_SPECIALIZATIONS.len() <= 64,
-        "liquid glass specializations fit in a u64 bitmask"
-    );
-    let mut mask = 0u64;
-    let mut i = 0;
-    while i < LIQUID_GLASS_SPECIALIZATIONS.len() {
-        let flag = LIQUID_GLASS_SPECIALIZATIONS[i].flag;
-        let mut j = 0;
-        while j < REQUIRED_INACTIVE_FLAGS.len() {
-            if flag_eq(flag, REQUIRED_INACTIVE_FLAGS[j]) {
-                mask |= 1u64 << i;
-                break;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    assert!(
-        mask.count_ones() as usize == REQUIRED_INACTIVE_FLAGS.len(),
-        "every required flat-interior flag matches a specialization"
-    );
-    mask
-};
+const REQUIRED_INACTIVE_MASK: u64 = liquid_glass_flags(REQUIRED_INACTIVE_FLAGS);
 
 // Whether the glass mixes a second blur of the content into its image.
 #[derive(Clone, Copy)]
@@ -245,6 +209,25 @@ pub(super) fn frame_strips_around(
 
 fn is_zero(value: f32) -> bool {
     matches!(value.to_bits(), 0 | 0x8000_0000)
+}
+
+// The inset at which the inner rect lies `reach` inside a drop, whose round ends are `stretch` times
+// as long as they are high.
+fn drop_inset(radius: f32, reach: f32, stretch: f32) -> f32 {
+    let depth = radius - reach;
+    if depth <= 0.0 {
+        return reach + 1.0;
+    }
+    let narrow = stretch.recip();
+    let square = narrow * narrow + 1.0;
+    let sum = radius * (narrow + 1.0);
+    let rest = square * depth * depth - (radius * (1.0 - narrow)).powi(2);
+    let corner = if rest > 0.0 {
+        (sum - rest.sqrt()) / square
+    } else {
+        radius * stretch
+    };
+    corner.max(reach) + 1.0
 }
 
 fn round_rect_inset(radius: f32, reach: f32) -> f32 {
@@ -441,19 +424,24 @@ fn flat_interior_rect(
     let geom = glass_geometry(u, eff_w, eff_h)?;
     let key_fill = key_fill_height(u, &geom)?;
     let min_half = geom.half_w.min(geom.half_h);
-    let reach = edge_reach(
-        u,
-        min_half.max(1.0),
-        geom.optical_scale,
-        geom.density,
-        key_fill,
-    ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL) * geom.optical_scale;
+    let reach =
+        edge_reach(
+            u,
+            min_half.max(1.0),
+            geom.optical_scale,
+            geom.density,
+            key_fill,
+        ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL + u[GLASS_RIPPLE_UNIFORM])
+            * geom.optical_scale;
     if !reach.is_finite() {
         return None;
     }
     let ellipse = u[110].clamp(0.0, 1.0);
     let inset = if ellipse > 0.0 {
         ellipse_blend_inset(&geom, ellipse, reach)?
+    } else if u[GLASS_DROP_UNIFORM] > 0.0 {
+        let stretch = 1.0 + 0.5 * u[GLASS_DROP_UNIFORM];
+        drop_inset(geom.corner_radius.clamp(0.0, min_half), reach, stretch)
     } else {
         round_rect_inset(geom.corner_radius.min(min_half), reach)
     };

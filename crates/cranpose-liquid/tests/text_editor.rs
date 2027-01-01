@@ -52,8 +52,11 @@ fn type_key(robot: &mut Robot, key: Key, text: &str) {
     robot.wait_for_motion();
 }
 
-// Where the caret of the focused field, in `accent`, stands in the window.
+// Where the caret of the focused field, in `accent`, stands in the window. The
+// caret blinks by the clock of the host, so it starts its light half first.
 fn caret(robot: &mut Robot, accent: Color) -> Option<Rect> {
+    let app = robot.shell_mut().app_context();
+    app.enter(cranpose_ui::reset_cursor_blink);
     boxes(robot, |node| {
         let commands = node.node_data.modifier_slices().draw_commands();
         execute_draw_commands(commands, node.rect.size())

@@ -1,6 +1,8 @@
 //! A node of the layout tree, a layout node or a subcompose node, read
 //! through one type.
 
+use std::rc::Rc;
+
 use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
@@ -70,14 +72,14 @@ impl LiveLayoutNode<'_> {
 
     pub(super) fn extend_children(&self, out: &mut Vec<NodeId>) {
         match self {
-            Self::Layout(node) => node.children.extend_into(out),
+            Self::Layout(node) => node.extend_children_into(out),
             Self::Subcompose(node) => node.with_active_children(|ids| out.extend_from_slice(ids)),
         }
     }
 
     pub(super) fn for_each_child(&self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Layout(node) => node.children.iter().for_each(visit),
+            Self::Layout(node) => node.children().iter().for_each(visit),
             Self::Subcompose(node) => {
                 node.with_active_children(|ids| ids.iter().copied().for_each(&mut visit));
             }
@@ -86,7 +88,7 @@ impl LiveLayoutNode<'_> {
 
     pub(super) fn contains_child(&self, child: NodeId) -> bool {
         match self {
-            Self::Layout(node) => node.children.contains(child),
+            Self::Layout(node) => node.contains_child(child),
             Self::Subcompose(node) => node.with_active_children(|ids| ids.contains(&child)),
         }
     }
@@ -122,7 +124,7 @@ impl LiveLayoutNode<'_> {
     }
 
     #[inline]
-    pub(super) fn parts(&self) -> &LayoutParts {
+    pub(super) fn parts(&self) -> &Rc<LayoutParts> {
         match self {
             Self::Layout(node) => node.layout_parts(),
             Self::Subcompose(node) => node.layout_parts(),
@@ -140,12 +142,6 @@ impl LiveLayoutNode<'_> {
         self.parts().layout_state().is_placed()
     }
 
-    // Whether the parent's last measure placed the node.
-    #[inline]
-    pub(super) fn has_in_parent(&self) -> bool {
-        self.parts().record().has_in_parent()
-    }
-
     // Where the parent's last measure placed the node, given the parent's
     // content offset.
     pub(super) fn in_parent(&self, parent_content_offset: Point) -> Option<Point> {
@@ -158,7 +154,10 @@ impl LiveLayoutNode<'_> {
     // Notes that the parent's measure placed the node at its retained position.
     #[inline]
     pub(super) fn keep_in_parent(&self) {
-        self.parts().record().settle(InParent::Placed);
+        self.parts().record().settle(
+            InParent::Placed,
+            super::layout_child_measure_state::ReadIntrinsicsCarry::Fresh.flag_mask(),
+        );
     }
 
     #[inline]

@@ -9,13 +9,13 @@ use cranpose::{
     AppLauncher,
     liquid::prelude::*,
     prelude::*,
-    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+    space::{self, Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
 };
 use cranpose_ui::text::TextUnit;
 use cranpose_ui_graphics::{
-    Brush, CutDirection, GradientBlurDirection, GradientBlurProfile, GradientCutMaskSpec,
-    GradientFadeMaskSpec, GraphicsLayer, RenderEffect, gradient_cut_mask_effect,
-    gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
+    Brush, CutDirection, DrawStyle, GradientBlurDirection, GradientBlurProfile,
+    GradientCutMaskSpec, GradientFadeMaskSpec, GraphicsLayer, Path, Point, RenderEffect,
+    gradient_cut_mask_effect, gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
 };
 use wasm_bindgen::prelude::*;
 
@@ -254,6 +254,121 @@ fn GlassFirst(opened: bool) {
     });
 }
 
+// An area of 24 slices under a curve that starts `inset` from the left. Its
+// sides stand between the edges of the pixels.
+fn area(inset: f32) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(inset, 90.0));
+    for step in 0..=24u8 {
+        let along = f32::from(step);
+        let height = 45.0 + 35.0 * (along * 0.7 + inset).sin();
+        path.line_to(Point::new(inset + along * 6.3, 90.0 - height));
+    }
+    path.line_to(Point::new(inset + 24.0 * 6.3, 90.0));
+    path.close();
+    path
+}
+
+#[composable]
+fn PathCanvas(modifier: Modifier) {
+    let place = modifier.size(Size::new(200.0, 90.0));
+    Canvas(place, |scope| {
+        let ink = Color(0.1, 0.3, 0.8, 0.6);
+        let ramp = |colors| Brush::vertical_gradient(colors, 0.0, 90.0);
+        let two = vec![Color::RED.with_alpha(0.8), Color::GREEN.with_alpha(0.2)];
+        let three = vec![Color::BLUE, Color::GREEN.with_alpha(0.5), Color::RED];
+        for (inset, brush) in [
+            (3.4, Brush::solid(ink)),
+            (12.7, ramp(two)),
+            (23.2, ramp(three)),
+            (41.6, Brush::solid(ink)),
+        ] {
+            scope.draw_path(&area(inset), brush, DrawStyle::Fill);
+        }
+    });
+}
+
+// Path fills one over the other: alone, under a rounded clip and turned. A click
+// moves them all down, the next one back.
+#[composable]
+fn Paths() {
+    let down = rememberMutableStateOf(|| false);
+    let page = Modifier::empty().graphics_layer(move || GraphicsLayer {
+        translation_y: if down.get() { 9.0 } else { 0.0 },
+        ..GraphicsLayer::default()
+    });
+    let page = page.clickable(move |_| down.set(!down.get()));
+    Column(page, ColumnSpec::default(), || {
+        PathCanvas(Modifier::empty());
+        PathCanvas(Modifier::empty().rounded_corners(30.0).clip_to_bounds());
+        PathCanvas(Modifier::empty().graphics_layer(|| GraphicsLayer {
+            rotation_z: 7.0,
+            ..GraphicsLayer::default()
+        }));
+    });
+}
+
+// A square of `size` that stands `turn` radians about the upright axis at `center`.
+#[composable]
+fn Pane(color: Color, material: Material, (size, turn, center): (f32, f32, Vec3)) {
+    let mesh = Arc::new(Mesh::plane());
+    let place = Mat4::translation(Vec3::new(-0.5, -0.5, 0.0))
+        .then(&Mat4::scaling(Vec3::new(size, size, 1.0)))
+        .then(&Mat4::rotation_y(turn))
+        .then(&Mat4::translation(center));
+    let pane = Modifier::empty()
+        .size(TILE)
+        .mesh_surface(move || MeshSurface {
+            mesh: Arc::clone(&mesh),
+            transform: place,
+            material: material.clone(),
+            casts_shadow: false,
+            solid: false,
+        });
+    Box(pane.background(color), BoxSpec::default(), || {});
+}
+
+// A scene over a green ground and under a black stripe. Its two squares cut
+// through each other, so each hides a half of the other. A blue glass that bends
+// nothing stands before the right edge of the blue square.
+#[composable]
+fn CrossedPanes(top: f32, multisample: Multisample) {
+    let ground = Modifier::empty().offset(0.0, top);
+    let ground = ground
+        .size(Size::new(300.0, 300.0))
+        .background(Color::GREEN);
+    let scene = ground.scene3d(move || Scene3d {
+        camera: Camera::look_at(
+            Vec3::new(150.0, 150.0, -900.0),
+            Vec3::new(150.0, 150.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            900.0,
+        ),
+        light: None,
+        eye: None,
+        multisample,
+    });
+    Box(scene, BoxSpec::default(), || {
+        let middle = Vec3::new(150.0, 150.0, 0.0);
+        Pane(Color::RED, Material::Emissive, (200.0, 0.6, middle));
+        Pane(Color::BLUE, Material::Emissive, (200.0, -0.6, middle));
+        let glass = space::Glass {
+            index: 1.0,
+            thickness: 0.0,
+            tint: Color::BLUE,
+        };
+        let before = Vec3::new(225.0, 150.0, -100.0);
+        Pane(
+            Color::TRANSPARENT,
+            Material::Glass(glass),
+            (50.0, 0.0, before),
+        );
+    });
+    let stripe = Modifier::empty().offset(0.0, top + 200.0);
+    let stripe = stripe.size(Size::new(300.0, 10.0)).background(Color::BLACK);
+    Box(stripe, BoxSpec::default(), || {});
+}
+
 // Asks for every frame and changes nothing in it.
 #[composable]
 fn FrameLoop() {
@@ -278,6 +393,30 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
     .await
 }
 
+// All effects under a tile that moves in every frame.
+#[composable]
+fn EffectsInMotion() {
+    let along = rememberMutableStateOf(|| 0.0f32);
+    LaunchedEffect((), async move |scope| {
+        while scope.is_active() {
+            scope.with_frame_nanos(|_| {}).await;
+            along.set((along.get() + 1.0) % 200.0);
+        }
+    });
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        Tile(Modifier::empty().graphics_layer(move || GraphicsLayer {
+            translation_x: along.get(),
+            ..GraphicsLayer::default()
+        }));
+        AllEffects();
+    });
+}
+
+#[wasm_bindgen]
+pub async fn run_app_in_motion(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, EffectsInMotion).await
+}
+
 #[wasm_bindgen]
 pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || GlassFirst(false)).await
@@ -286,6 +425,22 @@ pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || GlassFirst(true)).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_paths(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, Paths).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_crossed_panes(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        Box(Modifier::empty(), BoxSpec::default(), || {
+            CrossedPanes(0.0, Multisample::Off);
+            CrossedPanes(300.0, Multisample::X4);
+        });
+    })
+    .await
 }
 
 #[wasm_bindgen]

@@ -53,6 +53,7 @@ struct PreparedWindow {
     scissor: (u32, u32, u32, u32),
 }
 
+#[expect(clippy::multiple_inherent_impl, reason = "doorways in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     /// The doorways of the spaces `draws` lie behind, and of the spaces
     /// those are seen through, in the order the eye sees them.
@@ -312,7 +313,7 @@ fn draw_space(
     let backdrop = backdrop.filter(|_| matches!(step, SpaceStep::Glass));
     let effects = &renderer.effect_renderer;
     for draw in space {
-        let (pipeline, shaded) = match (&draw.held.mesh.surface.material, step) {
+        let (pipeline, shaded) = match (&draw.held.mesh().surface.material, step) {
             (Material::Volume(volume), SpaceStep::Opaque(variant, _, _)) => {
                 match renderer.scene_volume_pipeline(&volume.shader, (variant, samples)) {
                     Some(pipeline) => (pipeline, false),

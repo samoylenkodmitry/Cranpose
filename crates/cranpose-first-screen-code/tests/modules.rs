@@ -117,3 +117,31 @@ fn the_program_moves_with_marks_and_leaves_the_module_without_them() {
         moved(&wasm, &[(0, 0)]).wasm
     );
 }
+
+#[test]
+fn the_release_order_omits_debug_names_but_keeps_exports_and_other_sections() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let page = dir.path().join("download.wasm");
+    let page_wasm = wat::parse_str(
+        r#"(module
+        (func $private_symbol (export "run") (param i32 i32) (result i64) (i64.const 1))
+        (@custom "note" "metadata"))"#,
+    )
+    .expect("valid page");
+    let named = ordered(&page_wasm);
+    let stripped = wat::parse_str(
+        r#"(module
+        (func (export "run") (param i32 i32) (result i64) (i64.const 1))
+        (@custom "note" "metadata"))"#,
+    )
+    .expect("page without debug names");
+    assert_ne!(named, stripped);
+    fs::write(&page, &page_wasm).expect("named page");
+    program(&["order".as_ref(), "--strip-names".as_ref(), &page]);
+    assert_eq!(fs::read(&page).expect("release page"), stripped);
+
+    let mapped = module(1, r#"(@custom ".debug_line" "offsets")"#);
+    fs::write(&page, &mapped).expect("mapped page");
+    program(&["order".as_ref(), "--strip-names".as_ref(), &page]);
+    assert_eq!(fs::read(&page).expect("untouched page"), mapped);
+}

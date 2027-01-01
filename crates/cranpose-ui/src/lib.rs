@@ -99,6 +99,8 @@ mod scroll_reveal;
 mod scroll_semantics;
 pub mod scrollbar;
 pub mod selection_container;
+mod selection_gesture;
+pub mod selection_press;
 mod semantics_dispatch;
 mod semantics_layout_log;
 mod subcompose_layout;
@@ -118,6 +120,7 @@ mod text_field_pointer;
 mod text_field_presentation;
 pub mod text_input_session;
 pub mod text_layout_result;
+pub mod text_menu_session;
 mod text_modifier_node;
 pub mod text_selection;
 mod text_selection_colors;
@@ -218,7 +221,8 @@ pub use layout::{
     build_semantics_tree_from_layout_tree,
     core::{
         Alignment, Arrangement, HorizontalAlignment, LayoutData, LinearArrangement, Measurable,
-        MeasurableRef, Measurables, ParentData, Placeable, VerticalAlignment,
+        MeasurableRef, Measurables, MeasurePolicy, MeasureScope, ParentData, Placeable,
+        VerticalAlignment,
     },
     has_placed_content, measure_layout, measure_layout_with_options, placed_content_extent,
     top_modal_from_applier, tree_needs_layout, tree_needs_semantics,
@@ -244,17 +248,18 @@ pub use modifier::{
     DragAndDropEvent, DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,
     DragAndDropSourceElement, DragAndDropSourceNode, DragAndDropState, DragAndDropTarget,
     DragAndDropTargetElement, DragAndDropTargetNode, DrawnText, EdgeInsets, FocusDirection,
-    FocusRequestError, FocusRequester, GlassMaterial, GraphicsLayer, KeyEventRoute, LayerShape,
-    Modifier, ModifierLocalKey, ModifierLocalReadScope, ModifierNodeSlices,
-    ModifierNodeSlicesDebugStats, ModifierSlicesRef, OuterLayerSlice, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerEventKind, PointerInputScope, PointerSource, Rect,
-    RenderEffect, ResolvedBackground, ResolvedModifiers, RotaryInputModifierNode,
-    RotaryScrollEvent, RoundedCornerShape, RuntimeShader, SemanticsRequester, Shadow, ShadowScope,
-    Size, SliceTextRef, TransformOrigin, WindowRootDescriptor, WindowRootElement, WindowRootEntry,
-    WindowRootNode, WindowRootRegistry, WindowRootRoutingScratch, collect_modifier_slices,
-    collect_semantics_from_modifier, collect_slices_from_modifier, is_window_root,
-    nearest_window_root, nearest_window_roots, nearest_window_roots_into, window_roots,
-    window_roots_revision, z_index_in_use, z_index_modifier_in_use,
+    FocusRequestError, FocusRequester, GlassMaterial, GraphicsLayer, InlineBackground,
+    KeyEventRoute, LayerShape, Modifier, ModifierLocalKey, ModifierLocalReadScope,
+    ModifierNodeSlices, ModifierNodeSlicesDebugStats, ModifierSlicesRef, NodeSlices,
+    NodeSlicesGuard, OuterLayerSlice, Point, PointerButton, PointerButtons, PointerEvent,
+    PointerEventKind, PointerInputScope, PointerSource, Rect, RenderEffect, ResolvedBackground,
+    ResolvedModifiers, RotaryInputModifierNode, RotaryScrollEvent, RoundedCornerShape,
+    RuntimeShader, SemanticsRequester, Shadow, ShadowScope, Size, SliceTextRef, TransformOrigin,
+    WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,
+    WindowRootRoutingScratch, collect_modifier_slices, collect_semantics_from_modifier,
+    collect_slices_from_modifier, is_window_root, nearest_window_root, nearest_window_roots,
+    nearest_window_roots_into, window_roots, window_roots_revision, z_index_in_use,
+    z_index_modifier_in_use,
 };
 #[cfg(feature = "test-helpers")]
 pub use modifier::{last_fling_velocity, reset_last_fling_velocity};
@@ -338,13 +343,26 @@ pub use text::{
     get_cursor_x_for_offset, get_offset_for_position, layout_text, measure_text,
     measure_text_with_options, prepare_text_layout, set_text_fonts,
 };
-pub use text_field_focus::{ImeEditorState, has_focused_field};
+pub use text_field_focus::{ImeCaretGeometry, ImeEditorState, ImeLineGeometry, has_focused_field};
+pub use text_field_input::TextEditingPlatform;
 pub use text_field_modifier_node::{TextFieldElement, TextFieldModifierNode};
 pub use text_field_pan::TextPanResolver;
-pub use text_input_session::PlatformTextInputHandler;
+pub use text_input_session::{
+    PlatformTextInputHandler, set_text_editing_platform, text_editing_platform,
+};
+pub use text_menu_session::{
+    PlatformTextMenuHandler, TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy,
+    TextMenuRequest, clear_platform_text_menu_handler, dispatch_text_menu_action,
+    has_platform_text_menu_handler, set_platform_text_menu_handler,
+};
 pub use text_modifier_node::{TextModifierElement, TextModifierNode};
 pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors};
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
+#[cfg(feature = "lottie")]
+pub use widgets::lottie::{
+    LottieAnimation, LottieAnimationAtProgress, LottieComposition, LottieError, LottieIterations,
+    LottiePlaybackConfig, rememberLottieComposition,
+};
 pub use widgets::{
     clickable_text::ClickableText,
     inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
@@ -358,6 +376,10 @@ pub use widgets::{
     linked_text::LinkedText,
     padding_values::PaddingValues,
     popup::{dismiss_top_popup, dismissable_popup_open},
+    scrollbar::{
+        DEFAULT_MIN_THUMB_EXTENT, DEFAULT_SCROLLBAR_THICKNESS, HorizontalScrollbar, Scrollbar,
+        ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, VerticalScrollbar, draw_scrollbar,
+    },
     slider::{Slider, SliderOrientation, SliderScope, SliderSpec},
     swipe_to_dismiss::{
         SwipeDismissDirection, SwipeDismissSide, SwipeDismissState, SwipeToDismiss,

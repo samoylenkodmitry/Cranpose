@@ -1,3 +1,5 @@
+use crate::float::is_finite_positive;
+
 /// What the person set in the system's accessibility settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AccessibilityOptions {
@@ -43,7 +45,7 @@ impl AccessibilityOptions {
     /// The options with the font scale made a plain number: finite and above
     /// zero, else 1.0.
     pub fn normalized(mut self) -> Self {
-        if !(self.font_scale.is_finite() && self.font_scale > 0.0) {
+        if !is_finite_positive(self.font_scale) {
             self.font_scale = 1.0;
         }
         self

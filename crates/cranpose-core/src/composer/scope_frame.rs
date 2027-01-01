@@ -92,12 +92,23 @@ impl Composer {
         state_id: Option<StateId>,
     ) -> Option<(RecomposeScope, ScopeRead)> {
         let scope = {
-            let mut stack = self.core.scope_stack.borrow_mut();
+            let stack = self.core.scope_stack.borrow();
             let index = stack
                 .iter()
                 .rposition(ScopeFrame::has_recompose_callback)
                 .or_else(|| stack.len().checked_sub(1))?;
-            self.frame_scope(&mut stack, index)
+            if let Some(scope) = stack[index].scope() {
+                if let Some(id) = state_id
+                    && scope.try_fast_note_read(id)
+                {
+                    return None;
+                }
+                scope.clone()
+            } else {
+                drop(stack);
+                let mut stack = self.core.scope_stack.borrow_mut();
+                self.frame_scope(&mut stack, index)
+            }
         };
         let read = state_id.map_or(ScopeRead::NotReading, |id| scope.note_read(id));
         (!matches!(read, ScopeRead::Watched)).then_some((scope, read))
@@ -278,19 +289,32 @@ impl Composer {
 
     // Gives the group opened last, which waits for its body to make its
     // scope, the function that recomposes the scope it makes.
+    #[inline]
     pub(super) fn set_deferred_recompose_fn(&self, body: fn(&Self)) {
-        if let Some(ScopeFrame::Deferred(deferred)) = self.scope_stack().last_mut() {
-            match &deferred.made {
-                Some(scope) => scope.set_recompose_fn(body),
-                None => {
-                    deferred.recompose = Some(body);
-                    #[cfg(feature = "inspection")]
-                    {
-                        deferred.source = Some(crate::source_trace::current_source_trace());
-                    }
-                }
+        let mut stack = self.scope_stack();
+        let Some(ScopeFrame::Deferred(deferred)) = stack.last_mut() else {
+            return;
+        };
+        if deferred.made.is_none() {
+            deferred.recompose = Some(body);
+            #[cfg(feature = "inspection")]
+            {
+                deferred.source = Some(crate::source_trace::current_source_trace());
             }
+            return;
         }
+        // Dropping the old closure can re-enter the composer and change its stack.
+        let scope = deferred.made.clone();
+        drop(stack);
+        if let Some(scope) = scope {
+            Self::set_made_recompose_fn(&scope, body);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_made_recompose_fn(scope: &RecomposeScope, body: fn(&Self)) {
+        scope.set_recompose_fn(body);
     }
 
     // The scope the body of the group that closes now made, with the group.
@@ -304,9 +328,16 @@ impl Composer {
         }
     }
 
+    #[inline]
     pub(crate) fn pop_closed_scope(&self) {
         if self.scope_stack().pop().is_none() {
-            log::error!("scope stack underflow while closing a group");
+            log_scope_stack_underflow();
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn log_scope_stack_underflow() {
+    log::error!("scope stack underflow while closing a group");
 }

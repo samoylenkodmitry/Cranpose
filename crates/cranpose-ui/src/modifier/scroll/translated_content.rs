@@ -125,8 +125,15 @@ impl TranslatedContentOffsetSource {
     fn content_offset_reader(&self, overscroll: OverscrollEffect) -> Option<Rc<dyn Fn() -> Point>> {
         match self {
             Self::LayoutContentOffset => None,
-            Self::LazyList { state, axis, .. } => Some(Rc::new(lazy_list_content_offset_reader(
-                *state, *axis, overscroll,
+            Self::LazyList {
+                state,
+                axis,
+                reverse_scrolling,
+            } => Some(Rc::new(lazy_list_content_offset_reader(
+                *state,
+                *axis,
+                *reverse_scrolling,
+                overscroll,
             ))),
         }
     }
@@ -151,6 +158,7 @@ impl TranslatedContentOffsetSource {
 fn lazy_list_content_offset_reader(
     state: LazyListState,
     axis: Axis,
+    reverse_scrolling: bool,
     overscroll: OverscrollEffect,
 ) -> impl Fn() -> Point {
     move || {
@@ -164,7 +172,11 @@ fn lazy_list_content_offset_reader(
             return Point::default();
         };
         overscroll.set_dimension(viewport);
-        let bounce = overscroll.offset();
+        let bounce = if reverse_scrolling {
+            -overscroll.offset()
+        } else {
+            overscroll.offset()
+        };
         if axis.is_vertical() {
             Point::new(0.0, main_offset + bounce)
         } else {

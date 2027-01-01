@@ -164,8 +164,8 @@ public final class CranposeTextInput {
     }
 
     /**
-     * Moves the editor view over the focused field, in content-relative
-     * physical pixels. The first placement after {@link #show} makes the view
+     * Moves the editor view over the focused field, in physical pixels of the
+     * window's frame. The first placement after {@link #show} makes the view
      * autofillable when its field has a hint.
      */
     public static void place(Activity activity, int left, int top, int width, int height) {
@@ -176,16 +176,23 @@ public final class CranposeTextInput {
                     return;
                 }
                 View view = state.view;
+                // A status bar or a caption stands above the parent in some windows.
+                int[] parent = new int[2];
+                if (view.getParent() instanceof View) {
+                    ((View) view.getParent()).getLocationInWindow(parent);
+                }
+                int x = left - parent[0];
+                int y = top - parent[1];
                 ViewGroup.LayoutParams params = view.getLayoutParams();
                 params.width = Math.max(1, width);
                 params.height = Math.max(1, height);
                 if (params instanceof ViewGroup.MarginLayoutParams) {
-                    ((ViewGroup.MarginLayoutParams) params).leftMargin = left;
-                    ((ViewGroup.MarginLayoutParams) params).topMargin = top;
+                    ((ViewGroup.MarginLayoutParams) params).leftMargin = x;
+                    ((ViewGroup.MarginLayoutParams) params).topMargin = y;
                 }
                 view.setLayoutParams(params);
                 // Lay the view out now, so autofill reads the new bounds.
-                view.layout(left, top, left + params.width, top + params.height);
+                view.layout(x, y, x + params.width, y + params.height);
                 enterAutofill(activity, state);
             });
         } catch (RuntimeException error) {

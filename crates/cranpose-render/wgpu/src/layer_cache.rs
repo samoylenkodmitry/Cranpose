@@ -16,6 +16,7 @@ use crate::{
     idle_pool::IDLE_FRAMES,
     kept_pixels::{KeptPixels, KeptSurface},
     offscreen::OffscreenTarget,
+    paintings::Paintings,
     pending_pipelines::{DeferredFills, RetainedPixels},
 };
 
@@ -202,6 +203,7 @@ pub(crate) struct LayerCache {
     evict_scratch: Vec<LayerRasterCacheKey>,
     pub(crate) fills: FillBudget,
     pub(crate) disk: KeptPixels,
+    pub(crate) paintings: Paintings,
 }
 
 impl LayerCache {
@@ -243,6 +245,7 @@ impl LayerCache {
             evict_scratch: Vec::new(),
             fills: FillBudget::default(),
             disk,
+            paintings: Paintings::default(),
         }
     }
 
@@ -422,6 +425,7 @@ impl LayerCache {
     // Drops every cached raster owned by a sorted slice of unmounted node ids,
     // ignoring `idle_floor` because removed node ids are never mounted again.
     pub(crate) fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        self.paintings.remove_nodes(nodes);
         if self.node_keyed_entries == 0 || nodes.is_empty() {
             return;
         }
@@ -499,6 +503,14 @@ impl LayerCache {
     // down to the idle floor.
     pub(crate) fn end_frame(&mut self) {
         self.end_waiting_frame();
+        // A frame that takes a layer from a picture kept around it reads none of
+        // the paintings inside. Without its last one a layer that changes shows
+        // its bare content until the GPU has painted the next.
+        for picture in self.paintings.pictures() {
+            if let Some(entry) = self.entries.get_mut(picture) {
+                entry.used = self.frame;
+            }
+        }
         self.frame += 1;
         let oldest_kept = self.frame.saturating_sub(self.idle_frames);
         while self.ledger.bytes > self.idle_floor
@@ -600,7 +612,7 @@ impl LayerCache {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        self.ledger.bytes
+        self.ledger.bytes + self.paintings.bytes()
     }
 }
 

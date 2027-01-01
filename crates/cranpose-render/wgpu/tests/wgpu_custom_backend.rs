@@ -203,6 +203,7 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         metal_binary_archive: false,
         position_independent: true,
         sizes_input: false,
+        operations: 0,
     });
     assert_passthrough_reaches_noop(PrecompiledShader {
         vertex_entry: Cow::Borrowed("fullscreen_vs"),
@@ -214,6 +215,7 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         metal_binary_archive: false,
         position_independent: true,
         sizes_input: false,
+        operations: 0,
     });
 }
 
@@ -275,19 +277,26 @@ fn noop_backend_dispatches_registered_fixed_stages_only_for_matching_compiler_an
         "noop adapter must expose PASSTHROUGH_SHADERS"
     );
 
-    let blit_source_hash = runtime_shader_source_hash(framework_shaders::BLIT_WGSL);
-    let general_overrides = canonical_shader_overrides_hash(&[("BLIT_UNMASKED_NEAREST", 0.0)]);
-    let nearest_overrides = canonical_shader_overrides_hash(&[("BLIT_UNMASKED_NEAREST", 1.0)]);
+    let overrides = canonical_shader_overrides_hash(&[]);
     let fake_crnp: &'static [u8] = &[0x43, 0x52, 0x4E, 0x50, 0x89, 0x00, 0x00, 0x00];
 
     let mut registered = Vec::new();
-    for overrides in [general_overrides, nearest_overrides] {
-        for entry in ["blit_vs", "blit_fs"] {
+    let texel_blit = framework_shaders::TEXEL_BLIT_WGSL;
+    for (source, entries) in [
+        (framework_shaders::BLIT_WGSL, ["blit_vs", "blit_fs"]),
+        (texel_blit, ["texel_blit_vs", "texel_blit_fs"]),
+        (
+            texel_blit,
+            ["rounded_texel_blit_vs", "rounded_texel_blit_fs"],
+        ),
+    ] {
+        let source = runtime_shader_source_hash(source);
+        for entry in entries {
             registered.push((
-                PrecompiledStageKey::new(blit_source_hash, overrides, entry, "crnp-v1", "nv-sm89"),
+                PrecompiledStageKey::new(source, overrides, entry, "crnp-v1", "nv-sm89"),
                 PrecompiledStage {
                     compiled_entry: Cow::Borrowed(entry),
-                    library_hash: 0xC0DE_0089 ^ overrides,
+                    library_hash: 0xC0DE_0089 ^ source,
                     payload: PrecompiledStagePayload::BinaryWords(PrecompiledWords::Plain(
                         Cow::Borrowed(fake_crnp),
                     )),

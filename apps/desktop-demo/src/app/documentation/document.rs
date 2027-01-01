@@ -19,7 +19,7 @@ impl GuideDocument {
             starts.push(items.len() + 1);
             items.push(ReaderItem::Heading(index));
             items.extend(
-                split_large_markdown_blocks(markdown_to_blocks(chapter.body, super::GUIDE_URL))
+                split_large_markdown_blocks(markdown_to_blocks(chapter.body, chapter.url))
                     .into_iter()
                     .map(ReaderItem::Block),
             );

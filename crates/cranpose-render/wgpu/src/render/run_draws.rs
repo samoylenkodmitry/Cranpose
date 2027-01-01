@@ -1,17 +1,30 @@
 // Draws the runs of a pass: their shape pipelines' instanced strips, or
 // fallback triangles for the draws that still wait for a pipeline.
 
+use cranpose_ui_graphics::SliceSide;
+
 use super::{
-    DrawSpace, GpuRenderer, PassDepth, RunStage, ShapePipelineKey, StoreRunBatch,
-    ViewportUniformParams, iter_interior_run_draws,
+    ArenaPlacement, DrawSpace, GpuRenderer, PassDepth, RunStage, RunTier, SegmentClip,
+    ShapePipelineKey, ShapeTurns, ShapeVariants, StoreRunBatch, ViewportUniformParams,
+    iter_interior_run_draws,
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
+    geometry::SegmentTransform,
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     pending_pipelines::PendingPipeline,
-    run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
-    scene::RunDraw,
+    run_store::{Appended, ArcTrig, ArenaBinding, PathLayout, PlacementData, RunDrawCall},
+    scene::{RunDraw, SolidFillDraw},
+    shape_pipelines::{DemandedPaint, PipelineDemand},
 };
+
+// The table that a draw instances.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Instances {
+    Records(std::ops::Range<u32>),
+    // The sides of path fills: each side with the next one is an instance.
+    Sides(std::ops::Range<u32>),
+}
 
 // One draw call of a run batch's stage: its pipeline, the strip index
 // buffer it binds and the indices and records it instances.
@@ -20,7 +33,7 @@ pub(crate) struct PlannedRunDraw {
     pub(crate) key: ShapePipelineKey,
     pub(crate) band_class: u8,
     pub(crate) indices: std::ops::Range<u32>,
-    pub(crate) records: std::ops::Range<u32>,
+    pub(crate) instances: Instances,
     pub(crate) arc_trig: ArcTrig,
 }
 
@@ -31,8 +44,51 @@ impl PlannedRunDraw {
             key: draw.key,
             band_class: draw.band_class,
             indices: draw.indices(),
-            records: draw.records.clone(),
+            instances: match draw.path_layout() {
+                PathLayout::Records => Instances::Records(draw.records.clone()),
+                PathLayout::Sides => Instances::Sides(draw.sides.clone()),
+            },
             arc_trig: draw.arc_trig,
+        }
+    }
+
+    fn path_layout(&self) -> PathLayout {
+        match self.instances {
+            Instances::Records(_) => PathLayout::Records,
+            Instances::Sides(_) => PathLayout::Sides,
+        }
+    }
+}
+
+// What the two vertex buffers of a pass hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VertexTables {
+    // The bodies and the curves of records.
+    Records,
+    // The sides of paths, and the same list from its second side on.
+    Sides,
+    Other,
+}
+
+impl ArenaBinding<'_> {
+    #[inline]
+    fn bind_vertices(&self, pass: &mut TrackedPass<'_, '_>, tables: VertexTables) {
+        match tables {
+            VertexTables::Records => {
+                for (slot, (buffer, offset)) in
+                    (0..).zip(self.records.into_iter().zip(self.offsets))
+                {
+                    pass.set_vertex_buffer(slot, buffer.slice(u64::from(offset)..));
+                }
+            }
+            VertexTables::Sides => {
+                let (buffer, first) = self.sides;
+                for slot in 0..2 {
+                    let offset = first + u64::from(slot) * size_of::<SliceSide>() as u64;
+                    pass.set_vertex_buffer(slot, buffer.slice(offset..));
+                }
+            }
+            VertexTables::Other => {}
         }
     }
 }
@@ -42,6 +98,128 @@ impl PlannedRunDraw {
     reason = "the draws of runs in their file"
 )]
 impl GpuRenderer {
+    pub(crate) fn open_arena(&mut self, record_hint: usize) -> usize {
+        self.run_store.open_arena(record_hint)
+    }
+
+    // The records the open arena chunk holds so far.
+    pub(crate) fn open_arena_records(&self) -> u32 {
+        self.run_store.open_arena_records()
+    }
+
+    // The records the open arena chunk held at its last cut.
+    pub(crate) fn cut_arena_records(&self) -> u32 {
+        self.run_store.cut_arena_records()
+    }
+
+    pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
+        self.run_store.arena_accepts(chunk, run)
+    }
+
+    pub(crate) fn arena_accepts_solid(&self, chunk: usize) -> bool {
+        self.run_store.arena_accepts_solid(chunk)
+    }
+
+    #[inline]
+    pub(crate) fn append_arena_solid(
+        &mut self,
+        chunk: usize,
+        solid: &SolidFillDraw,
+        space: (f32, &SegmentTransform, [f32; 2], u32),
+        (variants, turns, depth, clip): (ShapeVariants, ShapeTurns, PassDepth, SegmentClip),
+        (pipelines, depth_keys, oldest): (
+            &mut PipelineDemand,
+            Option<&mut PipelineDemand>,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
+        let ablation = self.ablation.shape;
+        if let Some(keys) = depth_keys {
+            keys.add(DemandedPaint {
+                key: ShapePipelineKey::of_solid_fill_in(
+                    ablation,
+                    variants,
+                    turns,
+                    (PassDepth::On, clip),
+                ),
+                occluders: solid.occludes(),
+            });
+        }
+        self.run_store.append_arena_solid(
+            chunk,
+            solid,
+            space,
+            ShapePipelineKey::of_solid_fill_in(ablation, variants, turns, (depth, clip)),
+            (pipelines, oldest),
+        )
+    }
+
+    // Appends `window` of `run`'s records to the open arena chunk under `turn`,
+    // `shift`, and `depth_skip`, recording needed pipelines in `pipelines`.
+    // `clip` selects shader vs scissor clip testing (rounded clips stay in-shader).
+    // `oldest` gives the oldest draw since the chunk's last cut that the run may
+    // join.
+    pub(crate) fn append_arena_run(
+        &mut self,
+        chunk: usize,
+        run: &RunDraw,
+        window: std::ops::Range<u32>,
+        (at, depth_skip): (ArenaPlacement, u32),
+        clip: SegmentClip,
+        (pipelines, mut depth_keys, oldest): (
+            &mut PipelineDemand,
+            Option<&mut PipelineDemand>,
+            &mut dyn FnMut() -> usize,
+        ),
+    ) -> Appended {
+        let placement = &run.placement;
+        let ablation = self.ablation.shape;
+        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
+        let turn = viewport.transform;
+        let shape_pipelines = &mut self.pipelines.shape_pipelines;
+        self.run_store.append_arena(
+            chunk,
+            run,
+            window,
+            (at.space.scale, turn, at.shift, depth_skip),
+            (
+                |segment: &_| {
+                    let key = |depth| {
+                        ShapePipelineKey::of_run(
+                            segment,
+                            placement,
+                            RunTier::Arena,
+                            ablation,
+                            turns,
+                            (depth, clip),
+                            snap,
+                        )
+                    };
+                    if let Some(keys) = depth_keys.as_deref_mut() {
+                        keys.add(DemandedPaint::of(key(PassDepth::On), segment));
+                    }
+                    key(depth)
+                },
+                |key| shape_pipelines.path_layout(key),
+            ),
+            (pipelines, oldest),
+        )
+    }
+
+    // Moves the open chunk's draws since its last cut onto `out`, keeping
+    // it open.
+    pub(crate) fn cut_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
+        self.run_store.cut_arena(&self.device, chunk, out);
+    }
+
+    // Uploads the open chunk and moves its draws since its last cut onto
+    // `out`.
+    pub(crate) fn close_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
+        if let Some(fill) = self.run_store.close_arena(&self.device, chunk, out) {
+            self.frame_stats.add_shape_fill(fill);
+        }
+    }
+
     // Lays out as fallback triangles a stored run's draws in `range` of
     // `draws` whose shape pipelines still compile.
     pub(crate) fn mesh_store_run(
@@ -64,6 +242,7 @@ impl GpuRenderer {
             curves: tables.shapes.curves(),
             brushes: tables.brushes(),
             stops: tables.stops(),
+            sides: tables.shapes.sides(),
         };
         let placement = PlacementData::of(
             &run.placement,
@@ -80,7 +259,7 @@ impl GpuRenderer {
     // Lays out as fallback triangles the arena draws in `range` of `draws`,
     // just cut or closed, whose shape pipelines still compile.
     pub(crate) fn mesh_arena_draws(
-        &self,
+        &mut self,
         viewport: ViewportUniformParams,
         range: std::ops::Range<usize>,
         draws: &[RunDrawCall],
@@ -162,10 +341,13 @@ impl GpuRenderer {
         if self.pipelines.shape_pipelines.ensure(key) {
             self.pipelines.queue_mesh_stand_in(depth, blend);
         }
-        let drawn = self.pipelines.shape_pipelines.get(key).is_some()
+        let drawn = self.pipelines.shape_pipelines.can_draw(key)
             || (self.pipelines.draws_triangles(depth)
                 && self.pipelines.mesh_pipeline(depth, blend).is_some());
-        (!drawn).then(|| self.pipelines.pending_run_draw(key, None))
+        (!drawn).then(|| {
+            self.pipelines
+                .pending_run_draw((key, PathLayout::Sides), None)
+        })
     }
 
     // Records `planned` against one batch's tables, uniform and scissor. A
@@ -184,29 +366,21 @@ impl GpuRenderer {
         pass.set_scissor_rect(x, y, width, height);
         self.viewport_uniforms.bind(pass, uniform_slot)?;
         pass.set_bind_group(1, tables.bind_group, &tables.offsets[2..]);
-        let bind_records = |pass: &mut TrackedPass<'_, '_>| {
-            for (slot, buffer) in tables.records.into_iter().enumerate() {
-                pass.set_vertex_buffer(
-                    slot as u32,
-                    buffer.slice(u64::from(tables.offsets[slot])..),
-                );
-            }
-        };
-        bind_records(pass);
         let mut bound_class = None;
-        let mut records_bound = true;
+        let mut bound_tables = VertexTables::Other;
         let mut draw_count = 0u32;
         for (position, draw) in planned.enumerate() {
             draw_count += 1;
             let key = draw.key;
-            let own = self.pipelines.shape_pipelines.get(key);
+            let layout = draw.path_layout();
+            let own = self.pipelines.shape_pipelines.get(key, layout);
             let Some((pipeline, fallback)) = own.filter(|_| draw.arc_trig == ArcTrig::Written)
             else {
                 let trig = match draw.arc_trig {
                     ArcTrig::Written => None,
                     ArcTrig::Awaited => self.run_store.awaited_trig(),
                 };
-                let waiting = self.pipelines.pending_run_draw(key, trig);
+                let waiting = self.pipelines.pending_run_draw((key, layout), trig);
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
                     let blend = MeshBlend::of(key.blend_mode);
@@ -221,12 +395,16 @@ impl GpuRenderer {
                 pass.set_pipeline(mesh_pipeline);
                 meshes.draw(pass, range);
                 bound_class = None;
-                records_bound = false;
+                bound_tables = VertexTables::Other;
                 continue;
             };
-            if !records_bound {
-                bind_records(pass);
-                records_bound = true;
+            let (vertex_tables, instances) = match draw.instances {
+                Instances::Records(records) => (VertexTables::Records, records),
+                Instances::Sides(sides) => (VertexTables::Sides, sides.start..sides.end - 1),
+            };
+            if bound_tables != vertex_tables {
+                tables.bind_vertices(pass, vertex_tables);
+                bound_tables = vertex_tables;
             }
             if fallback {
                 self.frame_stats
@@ -245,7 +423,7 @@ impl GpuRenderer {
                 bound_class = Some(draw.band_class);
             }
             pass.set_pipeline(pipeline);
-            pass.draw_indexed(draw.indices, 0, draw.records);
+            pass.draw_indexed(draw.indices, 0, instances);
         }
         self.frame_stats.add_draw_calls(draw_count);
         Ok(draw_count)

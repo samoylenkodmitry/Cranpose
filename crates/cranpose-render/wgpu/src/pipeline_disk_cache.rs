@@ -317,6 +317,10 @@ impl Contents<'_> {
     fn into_records(self) -> PipelineRecords {
         let mut records = self.records;
         records.from_other_build = !self.this_build;
+        // The costs of draws tell the pace of one GPU under one driver.
+        if records.from_other_build {
+            records.draw_costs.clear();
+        }
         records.shapes.splice(
             0..0,
             self.first_screen.map(|key| Recorded {
@@ -364,7 +368,7 @@ pub(crate) fn read_records(
 
 fn current_contents(file: &[u8], expected_build_key: [u8; BUILD_KEY_LEN]) -> Option<Contents<'_>> {
     let (build, rest) = file.split_first_chunk::<BUILD_KEY_LEN>()?;
-    let rest = rest.strip_prefix(crate::render::ShapePipelineKey::DISK_LAYOUT.as_slice())?;
+    let rest = rest.strip_prefix(crate::render::PackedShapeKey::DISK_LAYOUT.as_slice())?;
     let (count, rest) = rest.split_first_chunk::<4>()?;
     let keys_len = usize::try_from(u32::from_le_bytes(*count))
         .ok()?
@@ -393,10 +397,11 @@ pub(crate) fn file_header_bytes(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
+    draw_costs: &[u8],
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);
     bytes.extend_from_slice(&build_key);
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     let first_count = shapes.iter().filter(|shape| shape.first_screen).count();
     bytes.extend_from_slice(&u32::try_from(first_count).ok()?.to_le_bytes());
     for shape in shapes.iter().filter(|shape| shape.first_screen) {
@@ -407,7 +412,7 @@ pub(crate) fn file_header_bytes(
         .copied()
         .filter(|shape| !shape.first_screen)
         .collect();
-    pipeline_records::encode(&other_shapes, shaders, fixed, &mut bytes)?;
+    pipeline_records::encode(&other_shapes, shaders, fixed, draw_costs, &mut bytes)?;
     Some(bytes)
 }
 
@@ -601,6 +606,38 @@ pub(crate) fn create_vulkan_spirv_passthrough_module(
         ..Default::default()
     };
     Some(create_validated_passthrough_module(device, desc))
+}
+
+// The options with which `device` writes the SPIR-V of its own modules. They
+// depend on its driver: one that guards buffer reads itself
+// (`robustBufferAccess2`) gets no code that clamps an index to the length of
+// its table. On the Adreno 702 of the Pixel Watch 3 that clamp gave shapes the
+// placements of others.
+#[cfg(vulkan_spirv_cache)]
+pub(crate) fn vulkan_spirv_options(
+    device: &wgpu::Device,
+) -> Option<naga::back::spv::Options<'static>> {
+    #[expect(
+        unsafe_code,
+        reason = "wgpu tells how a device writes SPIR-V only through as_hal"
+    )]
+    // SAFETY: only copies options that the device never changes.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let mut options = hal.naga_options().clone();
+    // A debug build asks for the names of the source, for a debugger. They
+    // would take the room of other stages in the stage file.
+    options.flags.remove(naga::back::spv::WriterFlags::DEBUG);
+    Some(options)
+}
+
+/// Whether the Vulkan driver of `device` guards the reads of buffers, so that
+/// its shaders hold no code for that.
+#[cfg(all(vulkan_spirv_cache, feature = "test-support"))]
+#[doc(hidden)]
+pub fn driver_guards_buffer_reads(device: &wgpu::Device) -> bool {
+    vulkan_spirv_options(device).is_some_and(|options| {
+        options.bounds_check_policies.buffer == naga::proc::BoundsCheckPolicy::Unchecked
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

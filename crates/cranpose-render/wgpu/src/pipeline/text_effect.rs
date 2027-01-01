@@ -44,7 +44,7 @@ pub(super) fn push_text_effect(
             &style,
             node.paint().spread,
         ),
-        layout: node.layout.clone(),
+        layout: node.layout().clone(),
         color,
         layer_paint: LayerPaint::NONE,
         text_style: style,

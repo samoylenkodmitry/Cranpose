@@ -13,6 +13,11 @@ plugins {
 
 dependencies {
     compileOnly("com.android.tools.build:gradle:9.5.3")
+    testImplementation("junit:junit:4.13.2")
+}
+
+tasks.test {
+    inputs.dir("../manifests")
 }
 
 // The plugin contributes the framework's Java sources, manifest fragments and

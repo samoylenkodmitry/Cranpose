@@ -473,7 +473,8 @@ pub type ExternalTextureBindingMap =
 /// Shorthand result used internally by the backend
 type BackendResult = Result<(), Error>;
 
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, PartialEq, thiserror::Error)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[cfg_attr(feature = "deserialize", derive(serde::Deserialize))]
 pub enum EntryPointError {
@@ -672,7 +673,8 @@ pub struct PipelineOptions {
     pub multisampled: bool,
 }
 
-#[derive(Error, Debug)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error)]
 pub enum Error {
     #[error(transparent)]
     IoError(#[from] FmtError),

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -11,11 +11,12 @@ use web_time::{Duration, Instant};
 
 use crate::{
     cache_folder::{FileStamp, FolderBusy, FolderLock},
+    pipeline_compiler::JOBS_IN_FLIGHT,
     pipeline_disk_cache::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
     pipeline_recorder::PipelineRecorder,
-    pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord},
+    pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord, last_learned},
 };
 
 const RECORDED_LAUNCHES: u8 = 4;
@@ -54,6 +55,7 @@ fn merge_records(base: &PipelineRecords, on_disk: PipelineRecords) -> PipelineRe
         shapes: merge_recorded_entries(&base.shapes, on_disk.shapes),
         shaders,
         fixed: merge_recorded_entries(&base.fixed, on_disk.fixed),
+        draw_costs: last_learned(&on_disk.draw_costs, &base.draw_costs).to_vec(),
         from_other_build: false,
     }
 }
@@ -65,8 +67,8 @@ enum CompileActivity {
 }
 
 impl CompileActivity {
-    fn current() -> Self {
-        if crate::pipeline_compiler::has_background_compiles_in_flight() {
+    fn of(compiles: &AtomicUsize) -> Self {
+        if compiles.load(Ordering::Acquire) > 0 {
             Self::Active
         } else {
             Self::Idle
@@ -141,6 +143,7 @@ fn write_file(job: &mut WatcherJob) {
     let path = &job.path;
     let previous = &job.previous;
     let recorder = &job.recorder;
+    let draw_costs = last_learned(&recorder.drawn().draw_costs, &previous.draw_costs).to_vec();
     let blob = cache
         .and_then(|cache| {
             crate::pipeline_disk_cache::note_whole_read();
@@ -170,7 +173,7 @@ fn write_file(job: &mut WatcherJob) {
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
             (
-                file_header_bytes(job.build_key, &shapes, &shaders, &fixed),
+                file_header_bytes(job.build_key, &shapes, &shaders, &fixed, &draw_costs),
                 count,
             )
         } else {
@@ -181,7 +184,13 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_header_bytes(job.build_key, &previous.shapes, &shaders, &prev_fixed),
+                file_header_bytes(
+                    job.build_key,
+                    &previous.shapes,
+                    &shaders,
+                    &prev_fixed,
+                    &draw_costs,
+                ),
                 count,
             )
         }
@@ -303,15 +312,14 @@ fn recent<T: Copy + PartialEq>(
     out
 }
 
-static CHANGES: PersistSignal = PersistSignal::new();
+static CHANGES: PersistSignal = PersistSignal::new(&JOBS_IN_FLIGHT);
 
 pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
 pub(crate) fn note_compile_state_changed() {
-    let _held = CHANGES.lock();
-    CHANGES.changed.notify_all();
+    CHANGES.wake();
 }
 
 pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatcher>>) {
@@ -355,6 +363,8 @@ fn sync_dirty_dormant(state: &mut SignalState) {
 struct PersistSignal {
     state: Mutex<SignalState>,
     changed: Condvar,
+    // The compiles that run now.
+    compiles: &'static AtomicUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -364,13 +374,14 @@ enum Wake {
 }
 
 impl PersistSignal {
-    const fn new() -> Self {
+    const fn new(compiles: &'static AtomicUsize) -> Self {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
+            compiles,
         }
     }
 
@@ -481,8 +492,12 @@ impl PersistSignal {
 
     fn stop(&self, stopped: &AtomicBool) {
         stopped.store(true, Ordering::Release);
-        // Holding the lock orders the flag against a watcher between its
-        // check and its wait, so the wake below cannot be lost.
+        self.wake();
+    }
+
+    // Holding the lock orders what the caller changed against a watcher between
+    // its check and its wait, so the wake cannot be lost.
+    fn wake(&self) {
         let _held = self.lock();
         self.changed.notify_all();
     }
@@ -500,7 +515,7 @@ impl PersistSignal {
                 return Wake::Stopped(state.revision);
             }
             let seen = state.revision;
-            let activity = CompileActivity::current();
+            let activity = CompileActivity::of(self.compiles);
             let (reported_wait, real_wait) = windows.for_activity(activity, dirty_since);
             let (next, timed_out) = self.wait_quiet_window(
                 state,
@@ -530,14 +545,14 @@ impl PersistSignal {
                 .wait_while(state, |state| {
                     state.revision == seen
                         && !stopped.load(Ordering::Acquire)
-                        && CompileActivity::current() == activity
+                        && CompileActivity::of(self.compiles) == activity
                         && !clock.is_expired_or_released(seen)
                 })
                 .unwrap_or_else(PoisonError::into_inner);
             clock.end_wait();
             if stopped.load(Ordering::Acquire)
                 || next.revision != seen
-                || CompileActivity::current() != activity
+                || CompileActivity::of(self.compiles) != activity
             {
                 return (next, false);
             }
@@ -566,7 +581,7 @@ impl PersistSignal {
             .wait_timeout_while(state, wait, |state| {
                 state.revision == seen
                     && !stopped.load(Ordering::Acquire)
-                    && CompileActivity::current() == activity
+                    && CompileActivity::of(self.compiles) == activity
             })
             .unwrap_or_else(PoisonError::into_inner);
         (next, waited.timed_out())
@@ -679,6 +694,8 @@ impl DormantWatcher {
             "cranpose-pl-cache",
             Some(PERSIST_STACK_BYTES),
             move || {
+                crate::fast_cores::use_every_core();
+                crate::fast_cores::FramePriority::Behind.apply_to_current_thread();
                 if let Some(job) = thread_slot
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

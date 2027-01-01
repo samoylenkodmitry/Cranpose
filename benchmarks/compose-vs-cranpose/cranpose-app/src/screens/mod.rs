@@ -1,3 +1,4 @@
+pub mod article;
 pub mod blurs;
 pub mod borders;
 pub mod charts;
@@ -5,11 +6,14 @@ pub mod charts;
 pub mod chat;
 #[cfg(feature = "chat")]
 mod chat_feed;
+pub mod counters;
 pub mod feed;
 pub mod flings;
 pub mod gauntlet;
 pub mod heavy;
+pub mod labels;
 pub mod layers;
+pub mod paragraph;
 pub mod particles;
 pub mod patchwork;
 pub mod shadows;

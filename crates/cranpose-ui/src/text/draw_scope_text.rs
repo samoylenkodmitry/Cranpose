@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use cranpose_ui_graphics::{
     DrawTextMeasurer, DrawTextStyle, FontStyle as DrawFontStyle, MeasuredText, TextMeasurement,
-    estimate_text_measurement,
+    estimate_text_measurement, float::is_finite_positive,
 };
 
 use super::{
@@ -56,8 +56,7 @@ pub fn text_style_for_draw_style(style: &DrawTextStyle) -> TextStyle {
 
     let mut text_style = TextStyle::from_span_style(span_style);
     if let Some(line_height) = style.line_height
-        && line_height.is_finite()
-        && line_height > 0.0
+        && is_finite_positive(line_height)
     {
         text_style.paragraph_style.line_height = TextUnit::Sp(line_height);
     }

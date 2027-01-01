@@ -32,9 +32,7 @@ fn with_measured_child<R>(
     measure_layout(&applier, root, Size::new(100.0, 100.0)).expect("layout measurement");
     let mut borrowed = applier.borrow();
     let child: NodeId = borrowed
-        .with_node::<LayoutNode, _>(root, |node| {
-            node.children.ids().first().expect("root child")
-        })
+        .with_node::<LayoutNode, _>(root, |node| node.children().first().expect("root child"))
         .expect("root node");
     let result = borrowed
         .with_node::<LayoutNode, _>(child, inspect)

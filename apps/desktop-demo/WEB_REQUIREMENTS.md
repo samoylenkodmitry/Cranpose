@@ -31,7 +31,11 @@ Open <http://localhost:8080>. For a size-optimized build, install Binaryen so
 local development profile; `--release` selects the optimized profile.
 
 `apps/desktop-demo/package-web.sh <output-dir>` packages the built WASM and
-`index.html` into a content-addressed static site directory.
+`index.html` into a content-addressed static site directory. The packaged page
+names the files of its own build and asks for its module while the browser still
+reads it (`scripts/web/request_early.sh`). A browser may keep the page longer
+than the server keeps those files. The page then reads itself again and gives way
+to the one of the newer build.
 
 ## Implementation
 

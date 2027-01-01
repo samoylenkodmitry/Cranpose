@@ -963,6 +963,8 @@ impl super::CommandEncoder {
             texture.check_valid()?;
             let source_buffer = source.buffer.clone();
             source_buffer.check_is_valid()?;
+            #[cfg(webgl)]
+            copy_buffer_to_texture::link();
             Ok(ArcCommand::CopyBufferToTexture {
                 src: wgt::TexelCopyBufferInfo::<Arc<Buffer>> {
                     buffer: source_buffer,
@@ -1114,6 +1116,7 @@ pub(super) fn copy_buffer_to_buffer(
 
     src_buffer.same_device(state.device)?;
 
+    state.ensure_buffer_tracker_sized();
     let src_pending = state
         .tracker
         .buffers
@@ -1258,6 +1261,7 @@ pub(super) fn copy_buffer_to_buffer(
     Ok(())
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(super) fn copy_buffer_to_texture(
     state: &mut EncodingState,
@@ -1333,12 +1337,14 @@ pub(super) fn copy_buffer_to_texture(
     // by prior discards in rare cases.
     handle_dst_texture_init(state, destination, copy_size, dst_texture)?;
 
+    state.ensure_buffer_tracker_sized();
     let src_pending = state
         .tracker
         .buffers
         .set_single(src_buffer, wgt::BufferUses::COPY_SRC);
     let src_barrier = src_pending.map(|pending| pending.into_hal(src_buffer, state.snatch_guard));
 
+    state.ensure_texture_tracker_sized();
     let dst_pending =
         state
             .tracker
@@ -1459,6 +1465,7 @@ pub(super) fn copy_texture_to_buffer(
     // by prior discards in rare cases.
     handle_src_texture_init(state, source, copy_size, src_texture)?;
 
+    state.ensure_texture_tracker_sized();
     let src_pending =
         state
             .tracker
@@ -1468,6 +1475,7 @@ pub(super) fn copy_texture_to_buffer(
         .map(|pending| pending.into_hal(src_raw))
         .collect::<Vec<_>>();
 
+    state.ensure_buffer_tracker_sized();
     let dst_pending = state
         .tracker
         .buffers
@@ -1643,6 +1651,7 @@ pub(super) fn copy_texture_to_texture(
     handle_src_texture_init(state, source, copy_size, src_texture)?;
     handle_dst_texture_init(state, destination, copy_size, dst_texture)?;
 
+    state.ensure_texture_tracker_sized();
     let src_pending =
         state
             .tracker

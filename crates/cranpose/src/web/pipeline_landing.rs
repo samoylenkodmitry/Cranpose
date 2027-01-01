@@ -40,6 +40,7 @@ use std::{
     sync::Arc,
 };
 
+use cranpose_render_common::Renderer as _;
 use cranpose_render_wgpu::WgpuRenderer;
 
 use super::backend_preference::{WebBackendPreference, is_core_webgpu_pipeline, leave_webgpu};
@@ -60,8 +61,6 @@ const RECORDED_STAGES: &str = "__cranposeFirstScreenStages";
 // What the renderer draws with.
 pub(crate) struct GpuTarget {
     pub(crate) target: cranpose_render_wgpu::GpuTarget,
-    // The size of the canvas's drawing buffer, in pixels.
-    pub(crate) surface_size: (u32, u32),
     pub(crate) atlas_viewport_bounds: cranpose_render_wgpu::AtlasViewportBounds,
 }
 
@@ -99,10 +98,15 @@ impl Stage {
 pub(crate) struct PipelineLanding {
     // The device the pipelines are for; a device recovery replaces it.
     target: RefCell<GpuTarget>,
+    // The canvas's size at the start, in logical pixels.
+    viewport: (u32, u32),
     stage: Rc<RefCell<Stage>>,
     // Whether this is a recording run whose first screen is still to be
     // left in `RECORDED`.
     recording: Cell<bool>,
+    // Whether a frame of this device that left out no draw presented yet. On
+    // WebGL an earlier one shows without the draws whose programs still link.
+    drew_whole: Cell<bool>,
     // The `id` of the canvas whose context the page's snippet may make ahead
     // of the app (`first_screen_glsl`), or empty.
     canvas_id: String,
@@ -136,17 +140,21 @@ pub(super) fn recording_requested() -> bool {
 impl PipelineLanding {
     pub(super) fn new(
         target: GpuTarget,
+        viewport: (u32, u32),
         preference: WebBackendPreference,
         canvas_id: String,
     ) -> Self {
         let recording = recording_requested();
         if recording {
             cranpose_render_wgpu::list_first_screen_stages();
+            super::first_screen_glsl::hear_own_programs();
         }
         Self {
             target: RefCell::new(target),
+            viewport,
             stage: Rc::new(RefCell::new(Stage::Shown)),
             recording: Cell::new(recording),
+            drew_whole: Cell::new(false),
             canvas_id,
             saved_first_screen: Cell::new(false),
             save_timer_armed: Cell::new(false),
@@ -180,12 +188,9 @@ impl PipelineLanding {
         pending_cache: Option<super::gpu_cache::PendingGpuCache>,
     ) {
         self.install(renderer);
-        let (backend, surface_size) = {
-            let target = self.target.borrow();
-            (target.target.adapter_backend, target.surface_size)
-        };
+        let backend = self.target.borrow().target.adapter_backend;
         if backend == wgpu::Backend::Gl {
-            self.start_gl(renderer, surface_size, pending_cache).await;
+            self.start_gl(renderer, pending_cache).await;
             return;
         }
         if let Some(blobs) = self.load_cached_blobs(backend, pending_cache).await {
@@ -202,7 +207,7 @@ impl PipelineLanding {
         }
         *self.stage.borrow_mut() = Stage::Cold;
         renderer.begin_first_frame();
-        let built = self.build_first_screen(renderer, surface_size);
+        let built = self.build_first_screen(renderer);
         super::first_screen_webgpu::asked_for_first_screen();
         if !built {
             return;
@@ -248,7 +253,6 @@ impl PipelineLanding {
     async fn start_gl(
         &self,
         renderer: &mut WgpuRenderer,
-        surface_size: (u32, u32),
         pending_cache: Option<super::gpu_cache::PendingGpuCache>,
     ) {
         super::first_screen_glsl::take().await;
@@ -256,7 +260,7 @@ impl PipelineLanding {
         // Chrome's GPU process links while any cache read completes in parallel.
         let embedded = self.embedded_first_screen();
         if !embedded.is_empty() {
-            renderer.build_first_screen_pipelines(&embedded, surface_size);
+            renderer.build_first_screen_pipelines(&embedded, self.viewport);
         }
         super::first_screen_glsl::built();
         let Some(blobs) = self
@@ -270,10 +274,10 @@ impl PipelineLanding {
                 &embedded,
                 bytes,
                 wgpu::Backend::Gl,
-                surface_size,
+                self.viewport,
             )
         {
-            renderer.build_first_screen_pipelines(bytes, surface_size);
+            renderer.build_first_screen_pipelines(bytes, self.viewport);
         }
         self.apply_cached_blobs(renderer, blobs);
     }
@@ -286,28 +290,30 @@ impl PipelineLanding {
         }
     }
 
-    fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
+    fn build_first_screen(&self, renderer: &mut WgpuRenderer) -> bool {
         let cached_first = self.cached_first_screen.borrow();
         let embedded = self.embedded_first_screen();
         // The records of an earlier start stand for its first screen, and the
         // page compiled the embedded one already.
         if !cached_first.is_empty() && super::first_screen_webgpu::answers() {
-            renderer.build_first_screen_pipelines(&embedded, surface_size);
+            renderer.build_first_screen_pipelines(&embedded, self.viewport);
         }
         let records: Cow<'_, [u8]> = if cached_first.is_empty() {
             embedded
         } else if embedded.is_empty() {
             Cow::Borrowed(cached_first.as_slice())
         } else {
-            let mut combined = Vec::with_capacity(cached_first.len() + embedded.len());
-            combined.extend_from_slice(&cached_first);
+            // The start's own records stand last: they win where the embedded
+            // ones are as near, and another build's end the reading.
+            let mut combined = Vec::with_capacity(embedded.len() + cached_first.len());
             combined.extend_from_slice(&embedded);
+            combined.extend_from_slice(&cached_first);
             Cow::Owned(combined)
         };
         if records.is_empty() {
             return false;
         }
-        renderer.build_first_screen_pipelines(&records, surface_size);
+        renderer.build_first_screen_pipelines(&records, self.viewport);
         true
     }
 
@@ -316,6 +322,10 @@ impl PipelineLanding {
         let target = self.target.borrow();
         renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
         renderer.init_gpu(target.target.clone());
+        renderer.begin_first_picture();
+        if self.recording.get() {
+            renderer.settle_first_screen();
+        }
     }
 
     // Hands the landing the device that replaced a lost one. The first
@@ -323,6 +333,7 @@ impl PipelineLanding {
     pub(crate) fn recovered(&self, target: GpuTarget) {
         *self.target.borrow_mut() = target;
         *self.stage.borrow_mut() = Stage::Shown;
+        self.drew_whole.set(false);
         self.visited_warmed.set(false);
     }
 
@@ -330,7 +341,14 @@ impl PipelineLanding {
     // after the first visible frame presents.
     pub(crate) fn warm_visited_after_first_present(&self, renderer: &mut WgpuRenderer) {
         if !self.first_visible_presented.replace(true) {
+            crate::gpu_memory_budget::refresh(renderer);
             super::first_screen_glsl::refresh_webgpu_probe();
+        }
+        if !self.drew_whole.get() && !renderer.awaits_pipelines() {
+            self.drew_whole.set(true);
+            renderer.showed_first_picture();
+            super::first_screen_glsl::drawn();
+            super::first_screen_webgpu::drawn();
         }
         if self.recording.get() || self.visited_warmed.replace(true) {
             return;
@@ -380,7 +398,7 @@ impl PipelineLanding {
         let draw_now = Rc::clone(draw_now);
         let preference = self.preference;
         let fallback_triggered = Rc::clone(&self.fallback_triggered);
-        wasm_bindgen_futures::spawn_local(async move {
+        super::task::spawn(async move {
             delivered.await;
             if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered) {
                 return;
@@ -419,10 +437,7 @@ impl PipelineLanding {
         };
         if !self.recording.get() {
             self.saved_first_screen.set(true);
-            let (backend, surface_size) = {
-                let target = self.target.borrow();
-                (target.target.adapter_backend, target.surface_size)
-            };
+            let backend = self.target.borrow().target.adapter_backend;
             let embedded = self.embedded_first_screen();
             let covered_by_embedded = self.cached_first_screen.borrow().is_empty()
                 && !embedded.is_empty()
@@ -430,7 +445,7 @@ impl PipelineLanding {
                     &embedded,
                     &records,
                     backend,
-                    surface_size,
+                    self.viewport,
                 );
             if !covered_by_embedded {
                 let merged = WgpuRenderer::merge_first_screen_pipelines(
@@ -467,11 +482,12 @@ impl PipelineLanding {
     fn recorded_stages(&self, renderer: &mut WgpuRenderer, records: &[u8]) -> String {
         let mut stages = cranpose_render_wgpu::first_screen_stages(None, &self.canvas_id);
         if !stages.is_empty() {
-            let size = self.target.borrow().surface_size;
             cranpose_render_wgpu::list_first_screen_stages();
             self.install(renderer);
-            renderer.build_first_screen_pipelines(records, size);
-            stages += &cranpose_render_wgpu::first_screen_stages(Some(size), &self.canvas_id);
+            renderer.build_first_screen_pipelines(records, self.viewport);
+            stages +=
+                &cranpose_render_wgpu::first_screen_stages(Some(self.viewport), &self.canvas_id);
+            stages += &super::first_screen_glsl::own_programs(self.viewport, &self.canvas_id);
         }
         stages
     }
@@ -508,8 +524,9 @@ impl PipelineLanding {
         }
     }
 
-    // Arms one delayed persistence pass after the 2 s first-screen window so a
-    // still page with no further user input still saves its records to IndexedDB.
+    // Arms a delayed persistence pass, and another one until the first screen
+    // has ended, so a still page with no further user input still saves its
+    // records to IndexedDB.
     pub(crate) fn schedule_quiet_cache_save(
         self: &Rc<Self>,
         app: &std::rc::Weak<RefCell<cranpose_app_shell::AppShell<super::renderer::WebRenderer>>>,
@@ -526,14 +543,14 @@ impl PipelineLanding {
         let landing = Rc::clone(self);
         let app = std::rc::Weak::clone(app);
         let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
-            let Some(app) = app.upgrade() else {
-                return;
-            };
-            let Ok(mut app_mut) = app.try_borrow_mut() else {
-                return;
-            };
-            if let Some(renderer) = app_mut.renderer().as_wgpu() {
+            landing.save_timer_armed.set(false);
+            if let Some(live) = app.upgrade()
+                && let Ok(mut app_mut) = live.try_borrow_mut()
+                && let Some(renderer) = app_mut.renderer().as_wgpu()
+            {
                 landing.persist_caches(renderer);
+                // The first screen lasts longer where it drew placeholders.
+                landing.schedule_quiet_cache_save(&app);
             }
         });
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
@@ -553,7 +570,7 @@ impl PipelineLanding {
         if self.recording.get() {
             // Asked after this frame: the browser drops a frame asked during one.
             let redraw = Rc::clone(redraw);
-            wasm_bindgen_futures::spawn_local(async move { redraw() });
+            super::task::spawn(async move { redraw() });
         }
         if self.check_failed_pipelines() {
             return true;
@@ -578,7 +595,7 @@ impl PipelineLanding {
             let again = Rc::clone(if hides { draw_now } else { redraw });
             let preference = self.preference;
             let fallback_triggered = Rc::clone(&self.fallback_triggered);
-            wasm_bindgen_futures::spawn_local(async move {
+            super::task::spawn(async move {
                 compiling.await;
                 if trigger_core_pipeline_fallback(&device, backend, preference, &fallback_triggered)
                 {

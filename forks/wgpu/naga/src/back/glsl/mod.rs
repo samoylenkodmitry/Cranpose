@@ -412,7 +412,8 @@ const fn shader_stage_to_str(st: ShaderStage) -> &'static str {
 type BackendResult<T = ()> = Result<T, Error>;
 
 /// A GLSL compilation error.
-#[derive(Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error)]
 pub enum Error {
     /// A error occurred while writing to the output.
     #[error("Format error")]

@@ -16,7 +16,7 @@ const RADIUS: f32 = 150.0;
 const RIM: f32 = 20.0;
 
 fn rim_glass(spread_radians: f32) -> Glass {
-    let mut glass = Glass::regular().shape(LiquidShape::Circle).shadow(false);
+    let mut glass = Glass::frosted().shape(LiquidShape::Circle).shadow(false);
     glass.contour_highlight = Some(GlassContourHighlight {
         height_dp: RIM,
         offset_dp: 0.0,

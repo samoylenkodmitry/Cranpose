@@ -49,6 +49,8 @@ const GLASS: [f32; 4] = [60.0, 80.0, 200.0, 100.0];
 const UPPER_GLASS: [f32; 4] = [140.0, 140.0, 140.0, 90.0];
 /// A spinner beside the glass, over the cards.
 const SPINNER: [f32; 4] = [180.0, 10.0, 24.0, 24.0];
+// The most draws of a frame that draws a card and what lies over it again.
+const CARD_DRAWS: u32 = 12;
 // A small 3D scene over the cards, below the glass.
 const TURNING_SCENE: [f32; 4] = [100.0, 220.0, 120.0, 120.0];
 
@@ -157,7 +159,9 @@ enum Scene {
     // Many small non-overlapping tiles covering well under two windows of
     // pixels, plus a small spot that changes colour each step.
     SparseGrid,
-    // The same tiles on a ground that changes colour each step.
+    // So many rows of a hundred dots each, plus that spot.
+    DotRows(u32),
+    // The tiles on a ground that changes colour each step.
     FadingGrid,
     // The same under a layer painted by a shader no other test draws, at the
     // spot from step 1 on.
@@ -269,8 +273,8 @@ const SWAPCHAIN_START_FRAMES: u32 = SWAPCHAIN_IMAGES as u32;
 const COPY_AFTER: u32 = 1;
 
 // The frames images that come cleared take whole before one takes a part:
-// the first, which the renderer copies.
-const CLEARED_START_FRAMES: u32 = START_FRAMES;
+// the first, and the one after it, which the renderer copies.
+const CLEARED_START_FRAMES: u32 = START_FRAMES + COPY_AFTER;
 
 // The steps `Scene::MovedThenStill` moves the page: enough frames in a row
 // that change most of the window for the back-off to skip 64 frames, on a
@@ -477,6 +481,22 @@ fn growing_star(scope: &mut dyn DrawScope, step: u32) {
     );
 }
 
+// Rows of a hundred dots of 2 by 2 points, 3 points apart.
+fn dot_rows(scope: &mut dyn DrawScope, rows: u32) {
+    for index in 0..rows * 100 {
+        let (row, column) = (index / 100, index % 100);
+        scope.draw_rect_at(
+            Rect {
+                x: 8.0 + column as f32 * 3.0,
+                y: 8.0 + row as f32 * 3.0,
+                width: 2.0,
+                height: 2.0,
+            },
+            Brush::solid(shade(index % 5)),
+        );
+    }
+}
+
 /// The modifier of the box `scene` changes at a step; `None` for a scene
 /// that changes no box.
 fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
@@ -487,7 +507,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::UnderLiquidGlass
         | Scene::GlassOnce
         | Scene::MovedThenStill
-        | Scene::SparseGrid => spot().background(shade(step.get())),
+        | Scene::SparseGrid
+        | Scene::DotRows(_) => spot().background(shade(step.get())),
         Scene::Arc => arc_drawn_again(SPOT, step, 30.0),
         Scene::Gradient => spot().draw_behind(move |scope| gradient(scope, step.get())),
         Scene::ShrunkClip => spot().draw_behind(move |scope| shrunk_clip(scope, step.get())),
@@ -1014,7 +1035,7 @@ fn StatusOverParagraph(step: MutableState<u32>) {
                 for _ in 0..5 {
                     GlassSurface(
                         Modifier::empty().size(Size::new(14.0, 14.0)),
-                        Glass::regular().shape(LiquidShape::Capsule),
+                        Glass::frosted().shape(LiquidShape::Capsule),
                         || {},
                     );
                 }
@@ -1025,7 +1046,7 @@ fn StatusOverParagraph(step: MutableState<u32>) {
                 Modifier::empty()
                     .align(Alignment::BOTTOM_START)
                     .padding(8.0),
-                Glass::regular().shape(LiquidShape::Capsule),
+                Glass::frosted().shape(LiquidShape::Capsule),
                 || {
                     Text(
                         "Copied",
@@ -1125,6 +1146,22 @@ fn SparseTiles() {
     }
 }
 
+// What `scene` shows under the part of the page that changes.
+#[composable]
+fn Resting(scene: Scene, step: MutableState<u32>) {
+    match scene {
+        Scene::SparseGrid | Scene::FadingGrid | Scene::FadingGridUnderShader => SparseTiles(),
+        Scene::DotRows(rows) => {
+            let dots = Modifier::empty()
+                .fill_max_size()
+                .draw_behind(move |scope| dot_rows(scope, rows));
+            Box(dots, BoxSpec::default(), || {});
+        }
+        Scene::BareSpinner => {}
+        _ => Cards(scene, step),
+    }
+}
+
 #[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
     let ground = if matches!(scene, Scene::FadingGrid | Scene::FadingGridUnderShader) {
@@ -1136,14 +1173,7 @@ fn Page(scene: Scene, step: MutableState<u32>) {
         Modifier::empty().fill_max_size().background(ground),
         BoxSpec::default(),
         move || {
-            if matches!(
-                scene,
-                Scene::SparseGrid | Scene::FadingGrid | Scene::FadingGridUnderShader
-            ) {
-                SparseTiles();
-            } else if scene != Scene::BareSpinner {
-                Cards(scene, step);
-            }
+            Resting(scene, step);
             Changing(scene, step);
             match scene {
                 Scene::UnderBlur => {
@@ -1157,11 +1187,11 @@ fn Page(scene: Scene, step: MutableState<u32>) {
                     Box(blur_pane(UPPER_GLASS), BoxSpec::default(), || {});
                 }
                 Scene::UnderLiquidGlass => {
-                    GlassSurface(rect_modifier(GLASS), Glass::regular(), || {});
+                    GlassSurface(rect_modifier(GLASS), Glass::frosted(), || {});
                 }
                 Scene::Spinner | Scene::TurnedSpinner | Scene::SpinnerAndCaret => {
-                    GlassSurface(rect_modifier(GLASS), Glass::regular(), || {});
-                    GlassSurface(rect_modifier(UPPER_GLASS), Glass::regular(), || {});
+                    GlassSurface(rect_modifier(GLASS), Glass::frosted(), || {});
+                    GlassSurface(rect_modifier(UPPER_GLASS), Glass::frosted(), || {});
                 }
                 _ => {}
             }
@@ -1181,6 +1211,10 @@ const DIRECT: wgpu::TextureUsages = UNSAMPLED.union(wgpu::TextureUsages::TEXTURE
 /// The images of a swapchain.
 const SWAPCHAIN_IMAGES: usize = 3;
 
+fn image_number(index: usize) -> u32 {
+    u32::try_from(index).expect("a swapchain holds few images")
+}
+
 /// What a frame draws over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keeper {
@@ -1190,6 +1224,10 @@ enum Keeper {
     /// frame drawn into it last, as a surface that keeps presented images
     /// hands them out.
     Swapchain(wgpu::TextureUsages),
+    // The images of a swapchain in turn, where every other frame gets one
+    // that held nothing, into which the surface copied the picture that it
+    // presented last.
+    Copied,
     /// An image that comes cleared, as a WebGPU canvas hands them out: the
     /// renderer keeps the frame in its own target and copies it in.
     Cleared,
@@ -1197,9 +1235,10 @@ enum Keeper {
     Texture,
 }
 
-const KEEPERS: [Keeper; 4] = [
+const KEEPERS: [Keeper; 5] = [
     Keeper::Composition,
     Keeper::Swapchain(DIRECT),
+    Keeper::Copied,
     Keeper::Cleared,
     Keeper::Texture,
 ];
@@ -1208,7 +1247,7 @@ impl Keeper {
     /// The frames drawn whole before one draws a part.
     fn start_frames(self) -> u32 {
         match self {
-            Self::Composition | Self::Texture => START_FRAMES,
+            Self::Composition | Self::Copied | Self::Texture => START_FRAMES,
             Self::Swapchain(_) => SWAPCHAIN_START_FRAMES,
             Self::Cleared => CLEARED_START_FRAMES,
         }
@@ -1223,6 +1262,9 @@ enum Draw {
     /// Into the swapchain image of this index, holding the frame drawn
     /// into it last when the flag says so.
     Swapchain(u32, bool),
+    // Into the swapchain image of the first index, which holds the picture of
+    // the image of the second.
+    Copied(u32, Option<u32>),
     /// Into an image that comes cleared.
     Cleared,
     // Into the texture that takes every frame.
@@ -1287,7 +1329,7 @@ impl Harness {
             Image { texture, view }
         };
         let swapchain_usage = match keeper {
-            Keeper::Composition | Keeper::Cleared | Keeper::Texture => DIRECT,
+            Keeper::Composition | Keeper::Copied | Keeper::Cleared | Keeper::Texture => DIRECT,
             Keeper::Swapchain(usage) => usage,
         };
         let swapchain = std::array::from_fn(|_| image(swapchain_usage));
@@ -1338,6 +1380,32 @@ impl Harness {
         self.shell.update();
     }
 
+    // The page drawn into the next image of a surface that copies pictures:
+    // every other image comes without the picture it held.
+    fn draw_copied(&mut self) -> (Vec<u8>, RenderStatsSnapshot) {
+        let index = self.presented % SWAPCHAIN_IMAGES;
+        let last = self
+            .presented
+            .checked_sub(1)
+            .map(|last| last % SWAPCHAIN_IMAGES);
+        let new = !self.handed_out[index] || self.presented % 2 == 1;
+        self.handed_out[index] = true;
+        self.presented += 1;
+        let holds = if new { last } else { Some(index) };
+        if let Some(from) = holds.filter(|from| *from != index) {
+            let renderer = self.shell.renderer();
+            let device = renderer.try_device().expect("device").clone();
+            let queue = renderer.try_queue_for_tests().expect("queue").clone();
+            copy(
+                &device,
+                &queue,
+                (&self.swapchain[from], &self.swapchain[index]),
+            );
+        }
+        let how = Draw::Copied(image_number(index), holds.map(image_number));
+        draw(&mut self.shell, &self.swapchain[index], how)
+    }
+
     // The page drawn over the frame its keeper holds, and then into the
     // direct image, whole.
     fn draw(&mut self) -> Frame {
@@ -1352,9 +1420,10 @@ impl Harness {
                 let kept = self.handed_out[index] && self.unkept != Some(self.presented);
                 self.handed_out[index] = true;
                 self.presented += 1;
-                let image = Draw::Swapchain(index as u32, kept);
+                let image = Draw::Swapchain(image_number(index), kept);
                 draw(&mut self.shell, &self.swapchain[index], image)
             }
+            Keeper::Copied => self.draw_copied(),
             Keeper::Cleared => draw(&mut self.shell, &self.swapchain[0], Draw::Cleared),
             Keeper::Texture => draw(&mut self.shell, &self.swapchain[0], Draw::Kept),
         };
@@ -1370,6 +1439,19 @@ impl Harness {
             direct,
         }
     }
+}
+
+// Copies the pixels of `from` into `to`.
+fn copy(device: &wgpu::Device, queue: &wgpu::Queue, (from, to): (&Image, &Image)) {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("copied picture"),
+    });
+    encoder.copy_texture_to_texture(
+        from.texture.as_image_copy(),
+        to.texture.as_image_copy(),
+        to.texture.size(),
+    );
+    queue.submit([encoder.finish()]);
 }
 
 /// Draws the shell's scene into `image` as `how` says: its pixels and the
@@ -1393,16 +1475,29 @@ fn draw(
                     &image.texture,
                     &image.view,
                     index,
-                    u32::try_from(SWAPCHAIN_IMAGES).expect("a swapchain holds few images"),
+                    image_number(SWAPCHAIN_IMAGES),
                     kept,
                 )
+            })
+            .expect("the frame renders");
+        }
+        Draw::Copied(index, holds) => {
+            let number = wgpu::SurfaceImage {
+                index,
+                kept: holds == Some(index),
+                copy_of: holds.filter(|holds| *holds != index),
+                copies: true,
+                images: image_number(SWAPCHAIN_IMAGES),
+            };
+            support::draw_settled(renderer, |renderer| {
+                renderer.render_surface_image_for_tests(&image.texture, &image.view, Some(number))
             })
             .expect("the frame renders");
         }
         Draw::Cleared => {
             clear(&device, &queue, image);
             support::draw_settled(renderer, |renderer| {
-                renderer.render_cleared_image_for_tests(&image.texture, &image.view)
+                renderer.render_surface_image_for_tests(&image.texture, &image.view, None)
             })
             .expect("the frame renders");
         }
@@ -1935,7 +2030,9 @@ fn assert_damage_holds_the_changes_at(scene: Scene, scale: f32, keeper: Keeper) 
             }
             // An image holds a frame a few frames back, so it draws the
             // damages of the frames since too.
-            Keeper::Swapchain(_) => assert!(repainted >= damaged, "{label}: {repainted} pixels"),
+            Keeper::Swapchain(_) | Keeper::Copied => {
+                assert!(repainted >= damaged, "{label}: {repainted} pixels");
+            }
             // Drawn straight into the image, whole, until the renderer keeps
             // a copy.
             Keeper::Cleared => assert!(
@@ -1976,6 +2073,35 @@ fn assert_damage_holds_the_changes_at(scene: Scene, scale: f32, keeper: Keeper) 
         still_compared > 0,
         "{scene:?} {keeper:?} at {scale}: no still frame compared with the frame before"
     );
+}
+
+// A surface that copies its last picture into an image without one has no
+// image that a frame must draw whole but the first, however many frames that
+// changed nothing went by since that picture.
+#[test]
+fn an_image_with_a_copied_picture_takes_the_change_alone() {
+    for still_frames in [0, 12] {
+        let Some((_lock, renderer)) = renderer() else {
+            return;
+        };
+        let mut harness = Harness::new(renderer, Scene::Shape, 1.0, Keeper::Copied);
+        let whole = u64::from(WIDTH * HEIGHT);
+        let first = harness.frame(0);
+        assert_eq!(first.stats.repainted_pixels, whole);
+        for step in 1..SWAPCHAIN_START_FRAMES {
+            support::wait_for_background_compiler_idle();
+            for _ in 0..still_frames {
+                assert!(harness.shell.renderer().shows_scene(WIDTH, HEIGHT));
+            }
+            let late = harness.frame(step);
+            assert!(
+                (1..whole).contains(&late.stats.repainted_pixels),
+                "image {step} drew {} of {whole} pixels after {still_frames} still frames",
+                late.stats.repainted_pixels
+            );
+            support::assert_same_bytes("the late image", WIDTH, &late.kept, &late.direct);
+        }
+    }
 }
 
 #[test]
@@ -2222,16 +2348,11 @@ fn assert_spinner_repaints_only_itself_over(scene: Scene, keeper: Keeper) {
     let mut harness = Harness::new(renderer, scene, 1.0, keeper);
     let whole_frames = keeper.start_frames();
     let spinner_pixels = (SPINNER[2] * SPINNER[3]) as u64;
-    let mut whole_draws = 0;
     for step in 0..whole_frames + PARTIAL_FRAMES {
         let frame = harness.frame(step);
         let stats = frame.stats;
         let label = format!("{scene:?} {keeper:?} frame {step}: {stats:?}");
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        // The first frame draws whole: the target holds no frame before.
-        if step == 0 {
-            whole_draws = stats.draw_calls;
-        }
         if step < whole_frames {
             continue;
         }
@@ -2241,8 +2362,8 @@ fn assert_spinner_repaints_only_itself_over(scene: Scene, keeper: Keeper) {
             stats.repainted_pixels
         );
         assert!(
-            stats.draw_calls * 5 < whole_draws,
-            "{label}: {} draws against {whole_draws} for the whole window",
+            stats.draw_calls <= CARD_DRAWS,
+            "{label}: {} draws",
             stats.draw_calls
         );
         assert_eq!(
@@ -2277,22 +2398,17 @@ fn two_small_animations_far_apart_repaint_only_their_areas() {
         };
         let mut harness = Harness::new(renderer, Scene::SpinnerAndCaret, 1.0, keeper);
         let start = keeper.start_frames();
-        let mut whole_draws = 0;
         for step in 0..start + PARTIAL_FRAMES {
             let frame = harness.frame(step);
             let stats = frame.stats;
             let label = format!("{keeper:?} frame {step}: {stats:?}");
             support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-            // The first frame draws whole: the target holds no frame before.
-            if step == 0 {
-                whole_draws = stats.draw_calls;
-            }
             if step < start {
                 continue;
             }
             assert!(
-                stats.draw_calls * 5 < whole_draws,
-                "{label}: {} draws against {whole_draws} for the whole window",
+                stats.draw_calls <= CARD_DRAWS,
+                "{label}: {} draws",
                 stats.draw_calls
             );
             assert_eq!(
@@ -2634,8 +2750,9 @@ fn copies_a_window(stats: &RenderStatsSnapshot) -> bool {
 /// The bytes of the renderer's copy of a window.
 const COPY_BYTES: u64 = WIDTH as u64 * HEIGHT as u64 * 4;
 
-/// Draws still frames into images that come cleared until the renderer
-/// keeps a copy and a frame draws nothing over it: the pooled bytes then.
+// Draws still frames into images that come cleared until the renderer keeps a
+// copy and a frame draws nothing over it: the pooled bytes then. The first
+// frame is a start's first picture and waits for no copy.
 fn keep_a_copy(harness: &mut Harness) -> u64 {
     let mut pool = 0;
     for index in 0..=CLEARED_START_FRAMES {
@@ -2643,10 +2760,7 @@ fn keep_a_copy(harness: &mut Harness) -> u64 {
         let stats = frame.stats;
         let label = format!("still frame {index}: {stats:?}");
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        assert!(
-            copies_a_window(&stats),
-            "{label}: the copy starts with the first frame"
-        );
+        assert_eq!(copies_a_window(&stats), index >= START_FRAMES, "{label}");
         pool = stats.offscreen_pool_bytes;
     }
     pool
@@ -2887,7 +3001,7 @@ fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
         let frame = harness.frame(step);
         let label = format!("step {step}: {:?}", frame.stats);
         support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
-        if step >= START_FRAMES {
+        if step >= CLEARED_START_FRAMES {
             assert!(
                 frame.stats.repainted_pixels < whole,
                 "{label}: expected partial repaint into kept copy"
@@ -2897,6 +3011,25 @@ fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
                 "{label}: expected composition copy into cleared image"
             );
         }
+    }
+}
+
+// A start draws a page of up to 6,000 items whole twice for images that come
+// cleared: its first frame keeps no copy, and the second one, which changes a
+// spot, takes it. It draws a heavier page whole once and keeps that frame.
+#[test]
+fn a_start_draws_a_page_past_six_thousand_items_whole_once_for_cleared_images() {
+    for (rows, drawn_whole) in [(59, CLEARED_START_FRAMES), (61, START_FRAMES)] {
+        let Some(start) = start(Scene::DotRows(rows), Keeper::Cleared, &[], 4) else {
+            return;
+        };
+        assert_eq!(start.drawn_whole, drawn_whole, "{rows} rows");
+        assert_eq!(
+            start.first_copies,
+            drawn_whole == START_FRAMES,
+            "{rows} rows"
+        );
+        assert!(start.last_copies, "{rows} rows: each image takes the copy");
     }
 }
 
@@ -3521,6 +3654,9 @@ fn an_unchanged_threaded_frame_recycles_producer_damage_and_cull_buffers() {
         after.render_damage_allocations, before.render_damage_allocations,
         "unchanged threaded frames must not allocate render damage buffers"
     );
+    let mut rest = (0..40).map(|_| run_frame(&mut shell, &mut runtime, 63));
+    let still = rest.all(|outcome| outcome == PresentOutcome::Unchanged);
+    assert!(still, "each frame of a long rest draws nothing");
 }
 
 // Checking `shows_scene` ahead of drawing (both when the frame changed and

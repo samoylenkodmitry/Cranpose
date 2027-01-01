@@ -43,7 +43,7 @@ cranpose-ui-layout = { workspace = true }
 cranpose-animation = { workspace = true }
 cranpose-foundation = { workspace = true }
 cranpose-services = { workspace = true, default-features = false }
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 
 [build-dependencies]
 cranpose-gl-templates = { workspace = true, optional = true }

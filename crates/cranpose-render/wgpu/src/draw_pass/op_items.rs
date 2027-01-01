@@ -1,17 +1,105 @@
 use cranpose_ui_graphics::Rect;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+use super::op_bounds::solid_fill_draw_bounds;
 use super::{
-    FirstRun, Item, PassSegment, PassTarget, ResolvedComposite, op_bounds::run_draw_bounds,
-    op_is_visible_in_rect, target_space::dest_in_target,
+    FirstRun, Item, PassSegment, PassTarget, ResolvedComposite,
+    op_bounds::{
+        boxes_overlap, op_draw_bounds, rect_box, rect_from_array, run_draw_bounds_scaled,
+        solid_fill_draw_bounds_scaled, text_draw_geometry_in_box,
+    },
+    pass_segment::OpsScope,
+    target_space::dest_in_target,
 };
 use crate::{
     ablation::Ablation,
-    render::{segment_scene_rect, text_draw_geometry_in_rect},
+    geometry::SnapScale,
+    render::segment_scene_rect,
     run_store::run_has_shapes,
-    scene::{DrawOp, DrawOpKind, RunDraw, TextDraw},
+    scene::{DrawOp, DrawOpKind, RunDraw, SolidFillDraw, TextDraw},
     scenes::SceneView,
     scissor::{intersect_scissors, scissor_in_target},
 };
+
+// Whether ops still need per-op culling against the segment viewport rect,
+// or `WindowCut` already kept only ops whose bounds overlap `scissor` and
+// stored their snapped item rects in parallel.
+#[derive(Clone, Copy)]
+pub(super) enum OpCulling<'a> {
+    Whole,
+    Cut(&'a [[f32; 4]]),
+}
+
+impl<'a> OpCulling<'a> {
+    #[inline]
+    pub(super) fn of(segment: &PassSegment<'a>) -> Self {
+        match segment.ops_scope {
+            OpsScope::Whole => Self::Whole,
+            OpsScope::CutPlain(rects) | OpsScope::CutMixed(rects) => Self::Cut(rects),
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn text_geometry(
+        self,
+        text: &TextDraw,
+        op_index: usize,
+        viewport_box: [f32; 4],
+        snap: SnapScale,
+    ) -> Option<(Rect, f32)> {
+        match self {
+            Self::Whole => text_draw_geometry_in_box(text, viewport_box, snap),
+            Self::Cut(rects) => {
+                let rect = rects[op_index];
+                let root_scale = snap.raw();
+                let text_scale = if text.is_plain_extra() {
+                    root_scale
+                } else {
+                    text.scale() * root_scale
+                };
+                Some((rect_from_array(rect), text_scale))
+            }
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn run_bounds(
+        self,
+        run: &RunDraw,
+        op_index: usize,
+        viewport_box: [f32; 4],
+        snap: SnapScale,
+    ) -> Option<Rect> {
+        match self {
+            Self::Whole => run_draw_bounds_scaled(run, snap)
+                .filter(|&bounds| boxes_overlap(rect_box(bounds), viewport_box)),
+            Self::Cut(rects) => Some(rect_from_array(rects[op_index])),
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn solid_fill_bounds(
+        self,
+        fill: &SolidFillDraw,
+        op_index: usize,
+        viewport_box: [f32; 4],
+        snap: SnapScale,
+    ) -> Option<Rect> {
+        match self {
+            Self::Whole => solid_fill_draw_bounds_scaled(fill, snap)
+                .filter(|&bounds| boxes_overlap(rect_box(bounds), viewport_box)),
+            Self::Cut(rects) => Some(rect_from_array(rects[op_index])),
+        }
+    }
+
+    #[inline]
+    pub(super) fn retained_chunk_visible(self, bounds: Rect, viewport_box: [f32; 4]) -> bool {
+        match self {
+            Self::Whole => boxes_overlap(rect_box(bounds), viewport_box),
+            Self::Cut(_) => true,
+        }
+    }
+}
 
 // Whether a segment's texts draw, or the text ablation leaves them out.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,135 +118,187 @@ impl Texts {
     }
 }
 
+// Concrete item stream shared by full segments and single-op atlas members so
+// `PassPrep::items` and its helpers compile once instead of per iterator type.
+pub(super) struct PassItems<'a> {
+    scene: SceneView<'a>,
+    ops: &'a [DrawOp],
+    op_index: usize,
+    composites: &'a [ResolvedComposite],
+    shadow_texts: std::slice::Iter<'a, TextDraw>,
+    viewport_box: [f32; 4],
+    snap: SnapScale,
+    target_size: (u32, u32),
+    offset: [f32; 2],
+    scissor: Option<(u32, u32, u32, u32)>,
+    first_run_window: Option<FirstRun>,
+    texts: Texts,
+    culling: OpCulling<'a>,
+}
+
+impl<'a> PassItems<'a> {
+    pub(super) fn single_op(
+        scene: SceneView<'a>,
+        op: &'a DrawOp,
+        window: Option<FirstRun>,
+        (viewport_rect, root_scale, texts): (Rect, f32, Texts),
+    ) -> Self {
+        Self {
+            scene,
+            ops: std::slice::from_ref(op),
+            op_index: 0,
+            composites: &[],
+            shadow_texts: [].iter(),
+            viewport_box: rect_box(viewport_rect),
+            snap: SnapScale::of(root_scale),
+            target_size: (0, 0),
+            offset: [0.0; 2],
+            scissor: None,
+            first_run_window: window,
+            texts,
+            culling: OpCulling::Whole,
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn next_shadow_text<'a>(
+    texts: &mut std::slice::Iter<'a, TextDraw>,
+    viewport_box: [f32; 4],
+    snap: SnapScale,
+) -> Option<Item<'a>> {
+    texts.find_map(|text| {
+        text_draw_geometry_in_box(text, viewport_box, snap)
+            .map(|geometry| Item::Text(text, geometry))
+    })
+}
+
+impl<'a> Iterator for PassItems<'a> {
+    type Item = Item<'a>;
+
+    fn next(&mut self) -> Option<Item<'a>> {
+        loop {
+            if !self.shadow_texts.as_slice().is_empty()
+                && let Some(item) =
+                    next_shadow_text(&mut self.shadow_texts, self.viewport_box, self.snap)
+            {
+                return Some(item);
+            }
+            let next_op = self.ops.get(self.op_index);
+            if let Some((composite, rest)) = self.composites.split_first()
+                && next_op.is_none_or(|op| composite.z_index <= op.z_index())
+            {
+                self.composites = rest;
+                if composite_visible(composite, self.target_size, self.offset, self.scissor) {
+                    return Some(Item::Composite(composite));
+                }
+                continue;
+            }
+            let op = *next_op?;
+            let op_index = self.op_index;
+            let window = (op_index == 0)
+                .then(|| self.first_run_window.take())
+                .flatten();
+            self.op_index = op_index + 1;
+            match op_item(
+                self.scene,
+                (op, op_index, window),
+                (self.viewport_box, self.snap, self.texts, self.culling),
+            ) {
+                OpItem::Draw(item) => return Some(item),
+                OpItem::Shadow(texts, casters) => {
+                    self.shadow_texts = texts;
+                    if let Some(item) = casters {
+                        return Some(item);
+                    }
+                }
+                OpItem::Nothing => {}
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn merge_items<'a>(
     segment: &PassSegment<'a>,
     viewport_rect: Rect,
     target_size: (u32, u32),
     texts: Texts,
-) -> impl Iterator<Item = Item<'a>> + use<'a> {
-    let scene = segment.scene;
-    let root_scale = segment.scale;
-    let mut ops = segment.ops.iter().enumerate().peekable();
-    let mut composites = segment.composites.iter().peekable();
-    let mut pending = OpItems::empty(viewport_rect, root_scale);
-    let offset = segment.offset;
-    let scissor = segment.scissor;
-    let first_run_window = segment.first_run_window.clone();
-    std::iter::from_fn(move || {
-        loop {
-            if let Some(item) = pending.next() {
-                return Some(item);
-            }
-            let next_z = ops.peek().map(|(_, op)| op.z_index());
-            if composites
-                .peek()
-                .is_some_and(|composite| next_z.is_none_or(|z| composite.z_index <= z))
-            {
-                let composite = composites.next().expect("peeked composite");
-                if composite_visible(composite, target_size, offset, scissor) {
-                    return Some(Item::Composite(composite));
-                }
-                continue;
-            }
-            let (op_index, op) = ops.next()?;
-            let window = (op_index == 0).then(|| first_run_window.clone()).flatten();
-            pending = OpItems::of(scene, *op, window, (viewport_rect, root_scale, texts));
-        }
-    })
+) -> PassItems<'a> {
+    PassItems {
+        scene: segment.scene,
+        ops: segment.ops,
+        op_index: 0,
+        composites: segment.composites,
+        shadow_texts: [].iter(),
+        viewport_box: rect_box(viewport_rect),
+        snap: SnapScale::of(segment.scale),
+        target_size,
+        offset: segment.offset,
+        scissor: segment.scissor,
+        first_run_window: segment.first_run_window.clone(),
+        texts,
+        culling: OpCulling::of(segment),
+    }
 }
 
-/// What one op draws into a segment's viewport.
+// What one op draws into a segment's viewport.
 enum OpItem<'a> {
     Draw(Item<'a>),
-    /// A shadow's texts, drawn next, and its casters when unblurred.
+    // A shadow's texts, drawn next, and its casters when unblurred.
     Shadow(std::slice::Iter<'a, TextDraw>, Option<Item<'a>>),
     Nothing,
 }
 
-/// The items one op draws into a segment's viewport, in order: its own, or
-/// a shadow's casters and then the shadow's texts that reach the viewport.
-pub(super) struct OpItems<'a> {
-    first: Option<Item<'a>>,
-    texts: std::slice::Iter<'a, TextDraw>,
-    viewport_rect: Rect,
-    root_scale: f32,
-}
-
-impl<'a> OpItems<'a> {
-    fn empty(viewport_rect: Rect, root_scale: f32) -> Self {
-        Self {
-            first: None,
-            texts: [].iter(),
-            viewport_rect,
-            root_scale,
-        }
-    }
-
-    /// See [`op_item`].
-    pub(super) fn of(
-        scene: SceneView<'a>,
-        op: DrawOp,
-        window: Option<FirstRun>,
-        (viewport_rect, root_scale, texts): (Rect, f32, Texts),
-    ) -> Self {
-        let (first, texts) = match op_item(scene, op, window, (viewport_rect, root_scale, texts)) {
-            OpItem::Draw(item) => (Some(item), [].iter()),
-            OpItem::Shadow(texts, casters) => (casters, texts),
-            OpItem::Nothing => (None, [].iter()),
-        };
-        Self {
-            first,
-            texts,
-            viewport_rect,
-            root_scale,
-        }
-    }
-}
-
-impl<'a> Iterator for OpItems<'a> {
-    type Item = Item<'a>;
-
-    fn next(&mut self) -> Option<Item<'a>> {
-        if let Some(item) = self.first.take() {
-            return Some(item);
-        }
-        let (viewport_rect, root_scale) = (self.viewport_rect, self.root_scale);
-        self.texts.find_map(|text| {
-            text_draw_geometry_in_rect(text, viewport_rect, root_scale)
-                .map(|geometry| Item::Text(text, geometry))
-        })
-    }
-}
-
-/// The item `op` draws into `viewport_rect`, its records windowed by
-/// `window`; texts are left out when `texts` skips them. A text's and a run's
-/// visibility tests work out their geometry and bounds, which their draws
-/// take on.
-fn op_item(
-    scene: SceneView<'_>,
-    op: DrawOp,
-    window: Option<FirstRun>,
-    (viewport_rect, root_scale, texts): (Rect, f32, Texts),
-) -> OpItem<'_> {
+// The item `op` draws into `viewport_box`, its records windowed by `window`;
+// texts are left out when `texts` skips them. A text's and a run's visibility
+// tests work out their geometry and bounds, which their draws take on.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+fn op_item<'a>(
+    scene: SceneView<'a>,
+    (op, op_index, window): (DrawOp, usize, Option<FirstRun>),
+    (viewport_box, snap, texts, culling): ([f32; 4], SnapScale, Texts, OpCulling<'a>),
+) -> OpItem<'a> {
     let item = match op.kind() {
         DrawOpKind::Text(index) => {
-            let text = scene.text(index);
-            text_draw_geometry_in_rect(text, viewport_rect, root_scale)
-                .filter(|_| texts == Texts::Drawn)
-                .map(|geometry| Item::Text(text, geometry))
+            if texts == Texts::Drawn {
+                let text = scene.text(index);
+                culling
+                    .text_geometry(text, op_index, viewport_box, snap)
+                    .map(|geometry| Item::Text(text, geometry))
+            } else {
+                None
+            }
         }
         DrawOpKind::Run(index) => {
             let run = scene.run(index);
-            visible_run_bounds(run, viewport_rect, root_scale)
-                .filter(|_| run_has_shapes(run))
-                .map(|bounds| Item::Run(run, window, bounds))
+            if run_has_shapes(run) {
+                culling
+                    .run_bounds(run, op_index, viewport_box, snap)
+                    .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), window, bounds))
+            } else {
+                None
+            }
         }
-        _ if !op_is_visible_in_rect(scene, op, viewport_rect, root_scale) => None,
+        DrawOpKind::SolidFill(index) => {
+            let fill = scene.solid_fill(index);
+            culling
+                .solid_fill_bounds(fill, op_index, viewport_box, snap)
+                .map(|bounds| Item::Run(super::item::ShapeItem::Solid(fill), window, bounds))
+        }
+        _ if matches!(culling, OpCulling::Whole)
+            && !op_draw_bounds(scene, op, snap.raw())
+                .is_some_and(|bounds| boxes_overlap(rect_box(bounds), viewport_box)) =>
+        {
+            None
+        }
         DrawOpKind::Shadow(index) => {
             let shadow = scene.shadow_draw(index);
             let casters = shadow.shapes.as_ref().and_then(|run| {
-                visible_run_bounds(run, viewport_rect, root_scale)
-                    .map(|bounds| Item::Run(run, None, bounds))
+                run_draw_bounds_scaled(run, snap)
+                    .filter(|&bounds| boxes_overlap(rect_box(bounds), viewport_box))
+                    .map(|bounds| Item::Run(super::item::ShapeItem::Run(run), None, bounds))
             });
             return OpItem::Shadow(shadow.texts.iter(), casters);
         }
@@ -169,13 +309,17 @@ fn op_item(
     item.map_or(OpItem::Nothing, OpItem::Draw)
 }
 
-/// The draw bounds of `run` (see [`run_draw_bounds`]) when it draws into
-/// `viewport_rect`.
-fn visible_run_bounds(run: &RunDraw, viewport_rect: Rect, root_scale: f32) -> Option<Rect> {
-    run_draw_bounds(run, root_scale).filter(|bounds| bounds.intersect(viewport_rect).is_some())
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(super) fn visible_solid_fill_bounds(
+    fill: &SolidFillDraw,
+    viewport_rect: Rect,
+    root_scale: f32,
+) -> Option<Rect> {
+    solid_fill_draw_bounds(fill, root_scale)
+        .filter(|bounds| bounds.intersect(viewport_rect).is_some())
 }
 
-fn composite_visible(
+pub(super) fn composite_visible(
     composite: &ResolvedComposite,
     target_size: (u32, u32),
     segment_offset: [f32; 2],

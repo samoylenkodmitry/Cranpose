@@ -4,8 +4,11 @@
 //! only the code they keep, as [`crate::auxil::prune`] would: no naga runs
 //! when the pipeline is made.
 
+extern crate std;
+
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use core::fmt::Write as _;
+use std::sync::OnceLock;
 
 use hashbrown::HashMap;
 
@@ -27,6 +30,11 @@ pub struct GlslMacro {
     pub name: &'static str,
     pub kind: GlslMacroKind,
 }
+
+/// Hears the vertex and the fragment GLSL of each program that the GL backend
+/// links with a stage from naga: a program of the app's own shader, as the
+/// built-in ones take templates. A recording run of a page sets it.
+pub static OWN_PROGRAMS: OnceLock<fn(&str, &str)> = OnceLock::new();
 
 /// A uniform or storage block, by the name the template gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

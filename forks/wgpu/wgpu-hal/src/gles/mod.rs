@@ -101,6 +101,8 @@ pub use self::egl::{AdapterContext, AdapterContextLock, Instance, Surface};
 mod emscripten;
 
 mod fence;
+#[cfg(any(webgl, Emscripten))]
+mod first_writes;
 mod gl_state;
 mod queue;
 
@@ -407,6 +409,8 @@ pub struct Queue {
     /// The state each submitted command buffer's commands set, kept here so
     /// its lists keep their storage from one command buffer to the next.
     gl_state: Mutex<gl_state::GlState>,
+    #[cfg(any(webgl, Emscripten))]
+    first_writes: Mutex<first_writes::FirstWrites>,
 }
 
 impl Drop for Queue {

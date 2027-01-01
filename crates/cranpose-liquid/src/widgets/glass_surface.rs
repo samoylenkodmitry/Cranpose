@@ -6,14 +6,17 @@ use cranpose_ui::{
 use cranpose_ui_graphics::Color;
 use cranpose_ui_layout::Alignment;
 
-use crate::material::{
-    Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill,
-    GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt, LiquidShape,
-    foreground_is_dark,
+use crate::{
+    material::{
+        Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone,
+        GlassKeyFill, GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt,
+        LiquidShape, foreground_is_dark,
+    },
+    touch_answer::TouchAnswer,
 };
 
 pub(crate) fn surface_material(foreground: Color) -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .face_lighting(false)
         .key_fill(GlassKeyFill {
             height_dp: 1.0,
@@ -118,26 +121,11 @@ fn panel_material(foreground: Color, radius: f32, tone: GlassFaceTone, outline: 
         ))
         .no_clip();
     glass.face_response = None;
-    glass.contour_highlight = Some(GlassContourHighlight {
-        height_dp: 1.42 / 3.0,
-        offset_dp: -1.42 / 3.0,
-        amount: outline,
-        color_bias: if dark { -0.88 } else { -0.47 },
-        angle_radians: std::f32::consts::FRAC_PI_2,
-        spread_radians: std::f32::consts::FRAC_PI_2,
-    });
-    glass.specular_highlight = Some(GlassSpecularHighlight {
-        height_dp: 2.5 / 3.0,
-        angle_radians: std::f32::consts::FRAC_PI_2,
-        spread_radians: 80.0_f32.to_radians(),
-        curvature: 0.75,
-        diffuse_amount: 0.44,
-        diffuse_height_dp: 11.3,
-        diffuse_spread_radians: 52.0_f32.to_radians(),
-        saturation: 1.1765,
-        luma_gain: 0.908,
-        color_bias: 0.176,
-    });
+    glass.contour_highlight = Some(GlassContourHighlight::outline(
+        outline,
+        if dark { -0.88 } else { -0.47 },
+    ));
+    glass.specular_highlight = Some(GlassSpecularHighlight::PANEL);
     glass
 }
 
@@ -188,11 +176,7 @@ pub(crate) fn floating_dynamics(
     center: (f32, f32),
 ) -> GlassDynamics {
     let height = size.height;
-    let lift = if size.width > 0.0 {
-        1.0 + 16.0 * expansion / size.width
-    } else {
-        1.0
-    };
+    let lift = TouchAnswer::of(size).scale(expansion);
     GlassDynamics {
         morph: Some(crate::GlassMorph {
             node_size: (size.width, size.height),
@@ -205,7 +189,7 @@ pub(crate) fn floating_dynamics(
             ),
             ..Default::default()
         }),
-        contact_lighting: true,
+        contact_light: 1.0,
         touch: Some((center.0, center.1, press.clamp(0.0, 1.0))),
         touch_radius_dp: Some(height * 0.75),
         refraction: Some(GlassRefraction::LayeredSurface {
@@ -234,35 +218,15 @@ fn control_material(foreground: Color, card: bool) -> Glass {
             scale_with_surface: false,
         })
         .highlight(0.4)
-        .face_tone(GlassFaceTone {
-            black: if dark {
-                0.125
-            } else if card {
-                0.434
-            } else {
-                0.41
-            },
-            white: if dark {
-                1.125
-            } else if card {
-                1.162
-            } else {
-                1.055
-            },
-            saturation: if dark {
-                1.3
-            } else if card {
-                0.6
-            } else {
-                1.0
-            },
-            max_luminance: if dark {
-                if card { 0.35 } else { 0.6 }
-            } else if card {
-                0.838
-            } else {
-                0.96
-            },
+        .face_tone(if card {
+            GlassFaceTone {
+                black: if dark { 0.125 } else { 0.434 },
+                white: if dark { 1.125 } else { 1.162 },
+                saturation: if dark { 1.3 } else { 0.6 },
+                max_luminance: if dark { 0.35 } else { 0.838 },
+            }
+        } else {
+            GlassFaceTone::control(dark)
         })
         .face_response(GlassFaceResponse {
             // The native light card face on white keeps 254.

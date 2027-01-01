@@ -1,9 +1,10 @@
 use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
-    GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
+    GroupRecord, LARGE_NODE_LEN_SENTINEL, NODE_RECORD_CHILD_GROUPS_SPILL, NODE_SOURCE_SPILL_ID,
+    NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession, checked_usize_to_u32,
 };
-use crate::NodeId;
+use crate::{NodeId, PackedNodeId};
 
 impl SlotTable {
     pub(in crate::slot) fn subtree_root_node_ids_at(&self, group_index: usize) -> RootNodeIds {
@@ -193,9 +194,49 @@ impl SlotTable {
 /// A node record of the open group that a node emitted again may adopt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoundNodeRecord {
-    index: usize,
     pub(crate) id: NodeId,
+    index: u32,
     pub(crate) generation: u32,
+    slot_parent: PackedNodeId,
+    pub(crate) in_place: bool,
+}
+
+const _: () = assert!(
+    size_of::<FoundNodeRecord>() <= 24,
+    "FoundNodeRecord stays compact"
+);
+const _: () = assert!(
+    size_of::<Option<FoundNodeRecord>>() == size_of::<FoundNodeRecord>(),
+    "Option<FoundNodeRecord> uses the in_place niche"
+);
+
+impl FoundNodeRecord {
+    #[inline]
+    pub(in crate::slot) fn in_place(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: record.parent_id,
+            in_place: true,
+        }
+    }
+
+    #[inline]
+    pub(in crate::slot) fn adopt(index: usize, record: &NodeRecord) -> Self {
+        Self {
+            id: record.id(),
+            index: checked_usize_to_u32(index, "found node record index"),
+            generation: record.generation,
+            slot_parent: PackedNodeId::NONE,
+            in_place: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_attached_parent(self, parent_id: Option<NodeId>) -> bool {
+        self.in_place && self.slot_parent.matches(parent_id)
+    }
 }
 
 impl SlotWriteSession<'_> {
@@ -207,6 +248,79 @@ impl SlotWriteSession<'_> {
         Some((group_index, frame.node_cursor))
     }
 
+    // Records a newly emitted node at the end of the open group, returning
+    // `None` when inserted (8 B register return with no `sret`) and `Some`
+    // only on rare replacement or reuse.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn record_new_node_with_parent(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<NodeSlotUpdate>> {
+        let source = self.state.mix_branch_fold(source);
+        if let Some(frame) = self.state.group_stack.last_mut()
+            && let group_index = frame.group_index
+            && let Some(group) = self.table.groups.get_mut(group_index)
+            && group.anchor == frame.group_anchor
+            && let len = group.node_len_inline
+            && frame.node_cursor == usize::from(len)
+            && len < LARGE_NODE_LEN_SENTINEL - 1
+            && frame.ended_children < u32::from(NODE_RECORD_CHILD_GROUPS_SPILL)
+            && (group.node_start as usize) + frame.node_cursor == self.table.nodes.raw_len()
+            && group.subtree_node_count < u32::MAX
+        {
+            let source_id = self.table.source_interner.intern(source);
+            if source_id != NODE_SOURCE_SPILL_ID {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "bounded below NODE_RECORD_CHILD_GROUPS_SPILL (u16)"
+                )]
+                let record = NodeRecord::active_inline(
+                    id,
+                    parent_id,
+                    generation,
+                    frame.ended_children as u16,
+                    source_id,
+                );
+                self.table.nodes.push_at_end(record);
+                group.node_len_inline = len + 1;
+                group.subtree_node_count += 1;
+                frame.advance_node_cursor();
+                frame.pending_ancestor_nodes = frame.pending_ancestor_nodes.saturating_add(1);
+                self.state.has_pending_ancestor_spans = true;
+                return None;
+            }
+        }
+        self.record_new_node_with_parent_slow(id, generation, parent_id, source)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_new_node_with_parent_slow(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> Option<Box<NodeSlotUpdate>> {
+        match self.record_node_with_parent_slow(id, generation, parent_id, source) {
+            NodeSlotUpdate::Inserted {
+                id: recorded_id,
+                generation: recorded_generation,
+            } => {
+                debug_assert_eq!(recorded_id, id, "inserted slot must record emitted node id");
+                debug_assert_eq!(
+                    recorded_generation, generation,
+                    "inserted slot must record emitted generation"
+                );
+                None
+            }
+            other => Some(Box::new(other)),
+        }
+    }
+
     pub(crate) fn record_node_with_parent(
         &mut self,
         id: NodeId,
@@ -214,7 +328,21 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
-        let source = self.state.mix_branch_fold(source);
+        match self.record_new_node_with_parent(id, generation, parent_id, source) {
+            None => NodeSlotUpdate::Inserted { id, generation },
+            Some(other) => *other,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_node_with_parent_slow(
+        &mut self,
+        id: NodeId,
+        generation: u32,
+        parent_id: Option<NodeId>,
+        source: crate::Key,
+    ) -> NodeSlotUpdate {
         let Some(frame) = self.state.group_stack.last_mut() else {
             log::error!(
                 "slot writer record_node_with_parent called with an empty group stack; id={id}"
@@ -250,9 +378,7 @@ impl SlotWriteSession<'_> {
         result
     }
 
-    /// The `skip_matches`th node record at or after the node cursor that a
-    /// node emitted from `source` left.
-    pub(crate) fn peek_node_record_by_source(
+    pub(crate) fn peek_node_for_emit(
         &mut self,
         source: crate::Key,
         skip_matches: usize,
@@ -264,18 +390,27 @@ impl SlotWriteSession<'_> {
         let group_index = self
             .table
             .open_group_index(frame.group_anchor, frame.group_index)?;
+        let (node_cursor, ended_children) = (frame.node_cursor, frame.ended_children);
         let mixed = self.state.mix_branch_fold(source);
-        let (index, id, generation) = self.table.find_node_record_by_source_at(
+        let found = self.table.peek_node_for_emit_at(
             group_index,
-            frame.node_cursor,
+            node_cursor,
             mixed,
+            ended_children,
             skip_matches,
         )?;
-        Some(FoundNodeRecord {
-            index,
-            id,
-            generation,
-        })
+        if found.in_place
+            && let Some(frame) = self.state.group_stack.last_mut()
+        {
+            frame.advance_node_cursor();
+        }
+        Some(found)
+    }
+
+    pub(crate) fn rewind_node_cursor(&mut self) {
+        if let Some(frame) = self.state.group_stack.last_mut() {
+            frame.node_cursor = frame.node_cursor.saturating_sub(1);
+        }
     }
 
     /// Moves `found` to the node cursor and records its node there.
@@ -285,11 +420,12 @@ impl SlotWriteSession<'_> {
         parent_id: Option<NodeId>,
         source: crate::Key,
     ) -> NodeSlotUpdate {
+        let found_index = found.index as usize;
         if let Some((group_index, cursor)) = self.open_node_group()
-            && found.index > cursor
+            && found_index > cursor
         {
             self.table
-                .rotate_node_record_to_cursor_at(group_index, found.index, cursor);
+                .rotate_node_record_to_cursor_at(group_index, found_index, cursor);
         }
         self.record_node_with_parent(found.id, found.generation, parent_id, source)
     }

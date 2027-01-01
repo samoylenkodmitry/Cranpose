@@ -118,12 +118,14 @@ fn layout_info_snap_anchor_uses_reverse_visual_item_offset() {
         snap_anchor_offset: 58.6,
         viewport_size: 120.0,
         reverse_layout: true,
+        reverse_scrolling: true,
         ..Default::default()
     };
     let current = LazyListLayoutInfo {
         visible_items_info: vec![visible_item(16, 68.4, 30.0), visible_item(17, 104.4, 30.0)],
         viewport_size: 120.0,
         reverse_layout: true,
+        reverse_scrolling: true,
         ..Default::default()
     };
 

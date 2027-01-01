@@ -43,7 +43,9 @@ use windows::{
     core::{Interface, PCWSTR},
 };
 
-use super::{CropRect, DecoderError, FrameInfo, VideoColorInfo, VideoFrame, VideoRotation};
+use super::{
+    ChromaLocation, CropRect, DecoderError, FrameInfo, VideoColorInfo, VideoFrame, VideoRotation,
+};
 
 // Count of decoded pictures currently held by the queue or the application.
 pub(super) type LivePictures = Arc<AtomicUsize>;
@@ -463,6 +465,7 @@ impl D3d11SurfaceExporter {
             size,
             desc.crop,
             desc.color,
+            ChromaLocation::default(),
             desc.rotation,
             image,
         ))
@@ -492,6 +495,7 @@ impl D3d11SurfaceExporter {
             size,
             desc.crop,
             desc.color,
+            ChromaLocation::default(),
             desc.rotation,
             image,
         ))

@@ -19,6 +19,7 @@ workspace = true
 glsl = ["naga/glsl-out"]
 
 [dependencies]
+log = "0.4"
 naga = { workspace = true, features = ["wgsl-in"] }
 
 [dev-dependencies]

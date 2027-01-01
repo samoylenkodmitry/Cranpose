@@ -22,8 +22,10 @@ use super::{
 };
 use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop, SettlePolicy};
 
+mod layout_stats;
 mod scroll_position;
 
+pub use layout_stats::LazyLayoutStats;
 pub use scroll_position::LazyListScrollPosition;
 
 const ITEM_SIZE_CACHE_CAPACITY: usize = 8192;
@@ -36,24 +38,6 @@ pub(crate) struct LazyListMeasureStateSnapshot {
     pub(crate) window_scroll_delta: f32,
     pub(crate) pending_scroll_to: Option<(usize, f32)>,
     pub(crate) average_item_size: f32,
-}
-
-/// Statistics about lazy layout item lifecycle.
-///
-/// Used for testing and debugging virtualization behavior.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LazyLayoutStats {
-    /// Number of items currently composed and visible.
-    pub items_in_use: usize,
-
-    /// Number of items in the recycle pool (available for reuse).
-    pub items_in_pool: usize,
-
-    /// Total number of items that have been composed.
-    pub total_composed: usize,
-
-    /// Number of items that were reused instead of newly composed.
-    pub reuse_count: usize,
 }
 
 /// State object for lazy list scroll position tracking.
@@ -808,6 +792,12 @@ impl LazyListState {
     /// Returns the current nearest range for optimized key lookup.
     pub fn nearest_range(&self) -> std::ops::Range<usize> {
         self.scroll_position.nearest_range()
+    }
+
+    /// Returns the index of the first visible item, unobserved, and the
+    /// [nearest range](Self::nearest_range) around it.
+    pub fn first_item_and_nearest_range(&self) -> (usize, std::ops::Range<usize>) {
+        self.scroll_position.first_item_and_nearest_range()
     }
 
     pub(crate) fn update_scroll_position(

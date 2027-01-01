@@ -1,4 +1,4 @@
-// Retained flat-subtree grouping during an uncullled collect walk: consecutive
+// Retained flat-subtree grouping during an unculled collect walk: consecutive
 // flat retainable siblings whose combined draw items fall in
 // `MIN_CHUNK_ITEMS..=MAX_CHUNK_ITEMS` and stay strictly inside the viewport
 // either skip straight to a cached GPU chunk or emit a `RetainedSpan` for
@@ -9,17 +9,20 @@ use cranpose_render_common::{
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerRef, OwnedLeaf, Reach},
 };
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive};
 
 use super::{
-    LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, collect_owned_leaf,
-    push_content,
+    LayerMotion, Visit, WalkContext, WalkSettings, collect_child, collect_inline,
+    content_context_for,
+    owned_leaf::{LeafSnap, collect_owned_leaf},
+    push_content::push_content,
+    rigid_snap::ContentMotion,
 };
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
     scene::ContentContext,
     scenes::SceneWriter,
-    target_state::{TargetSetting, TargetState},
+    target_state::{ShownValidity, TargetSetting},
 };
 
 const MIN_CHUNK_ITEMS: u32 = 128;
@@ -50,7 +53,7 @@ pub(crate) enum RetainedSkip {
 #[derive(Clone, Copy)]
 pub(crate) struct RetainedCollect<'a> {
     pub(crate) catalog: &'a RetainedCatalog,
-    pub(crate) shown: Option<&'a TargetState>,
+    pub(crate) shown: Option<ShownValidity<'a>>,
     pub(crate) viewport: (u32, u32),
     pub(crate) root_scale: f32,
     pub(crate) setting: Option<TargetSetting>,
@@ -59,16 +62,11 @@ pub(crate) struct RetainedCollect<'a> {
 
 #[inline]
 pub(super) fn try_collect_retained(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     content_offset: Point,
-    (context, child_context, content, translated): (
-        &WalkContext<'_>,
-        &WalkContext<'_>,
-        &ContentContext<'_>,
-        bool,
-    ),
+    (context, child_context, translated): (&WalkContext<'_>, &WalkContext<'_>, bool),
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let Some(retained) = context.settings.retained else {
         return false;
@@ -77,17 +75,18 @@ pub(super) fn try_collect_retained(
         || context.rounding.is_some()
         || context.settings.wants_pixel_sensitive
         || translated
-        || layer.item_count() == 0
-        || layer
+        || visit.layer.item_count() == 0
+        || visit
+            .layer
             .cached_subtree_items()
             .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS)
     {
         return false;
     }
     collect_retained_items(
-        layer,
+        visit,
         content_offset,
-        (child_context, content, retained),
+        (child_context, retained),
         motion,
         out,
     );
@@ -192,7 +191,7 @@ fn collect_range(
     content_offset: Point,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
     for pos in range {
         if let Some(member) = layer.item(pos) {
@@ -207,7 +206,7 @@ fn emit_retained_span(
     content_offset: Point,
     (key, first_record): (crate::retained_pass::RetainedChunkKey, RecordRef),
     (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    (motion, out): (&mut LayerMotion, &mut SceneWriter<'_>),
+    (motion, out): (&mut LayerMotion, &mut SceneWriter<'_, '_>),
 ) {
     out.bank().flush_loose();
     let op_start = out.draw_ops().len();
@@ -244,8 +243,8 @@ fn consume_owned_leaves(
     layer: LayerRef<'_>,
     owned: &[OwnedLeaf],
     (leaf_cursor, index): (&mut usize, &mut usize),
-    (child_context, content, allow_rigid_snap): (&WalkContext<'_>, &ContentContext<'_>, bool),
-    out: &mut SceneWriter<'_>,
+    (child_context, snap): (&WalkContext<'_>, LeafSnap),
+    out: &mut SceneWriter<'_, '_>,
 ) {
     while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
         let leaf = owned[*leaf_cursor];
@@ -254,7 +253,7 @@ fn consume_owned_leaves(
             layer,
             leaf,
             (layer.content_offset(), layer.store().items(layer.id())),
-            (child_context, content, allow_rigid_snap),
+            (child_context, snap),
             out,
         );
         *index += leaf.item_len();
@@ -270,7 +269,7 @@ fn collect_ineligible_item(
         &ContentContext<'_>,
     ),
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
     let item_context = match item {
         ItemRef::Layer(child)
@@ -290,16 +289,15 @@ fn collect_ineligible_item(
 
 #[inline(never)]
 fn collect_retained_items(
-    layer: LayerRef<'_>,
+    visit: &Visit<'_>,
     content_offset: Point,
-    (child_context, content, retained): (
-        &WalkContext<'_>,
-        &ContentContext<'_>,
-        RetainedCollect<'_>,
-    ),
+    (child_context, retained): (&WalkContext<'_>, RetainedCollect<'_>),
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
+    let layer = visit.layer;
+    let content_ctx = content_context_for(visit, child_context);
+    let content = &content_ctx;
     let total = layer.item_count();
     let layer_mutated = layer.was_mutated();
     let plain_settings = WalkSettings {
@@ -311,7 +309,7 @@ fn collect_retained_items(
         ..*child_context
     };
     let owned = layer.owned_leaves();
-    let allow_rigid_snap = child_context.translated || !layer.motion_context_animated();
+    let snap = LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated));
     let mut leaf_cursor = 0usize;
     let mut index = 0;
     let mut emitted_chunk = false;
@@ -320,7 +318,7 @@ fn collect_retained_items(
             layer,
             owned,
             (&mut leaf_cursor, &mut index),
-            (child_context, content, allow_rigid_snap),
+            (child_context, snap),
             out,
         );
         let Some(item) = layer.item(index) else {
@@ -414,7 +412,7 @@ struct NonFlatCounts {
 }
 
 impl NonFlatCounts {
-    fn of(out: &mut SceneWriter<'_>) -> Self {
+    fn of(out: &mut SceneWriter<'_, '_>) -> Self {
         Self {
             children: out.children().len(),
             images: out.images().len(),
@@ -431,11 +429,11 @@ fn collect_one(
     content_offset: Point,
     (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
     motion: &mut LayerMotion,
-    out: &mut SceneWriter<'_>,
+    out: &mut SceneWriter<'_, '_>,
 ) {
     match item {
         ItemRef::Layer(child_layer) => {
-            collect_child(child_layer, motion, child_context, out);
+            collect_child(child_layer, motion, (child_context, None), out);
         }
         ItemRef::Leaf(inline) => {
             collect_inline(inline, content_offset, child_context, out);
@@ -491,7 +489,7 @@ fn eligible_member<'a>(
 }
 
 fn bounds_within_viewport(bounds: Rect, viewport: (u32, u32), root_scale: f32) -> bool {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return false;
     }
     let right = (bounds.x + bounds.width) * root_scale + VIEWPORT_EDGE_MARGIN_PX;
@@ -513,7 +511,7 @@ fn can_skip_chunk(
     if context.settings.shown.is_some() {
         let target = retained.shown?;
         let setting = retained.setting?;
-        if !target.shown_valid_for_chunk(first_record, key, bounds, setting) {
+        if !target.valid_for_chunk(first_record, key, bounds, setting) {
             return None;
         }
     }

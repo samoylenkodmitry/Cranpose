@@ -4,7 +4,10 @@ use std::{fmt, iter::FusedIterator};
 
 use cranpose_ui_graphics::Size;
 
-use crate::{Constraints, ConstraintsHold, FlexParentData, Measurable, ParentData, Placeable};
+use crate::{
+    Constraints, ConstraintsHold, FlexParentData, HeldIntrinsic, IntrinsicKind, Measurable,
+    ParentData, Placeable,
+};
 
 /// A list of children that [`Measurables`] reads: its length and each
 /// child's measure, intrinsic sizes and parent data by the child's index. A
@@ -41,6 +44,17 @@ pub trait MeasurableList {
 
     /// See [`Measurable::max_intrinsic_height`].
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32;
+
+    /// See [`Measurable::intrinsic_range`].
+    fn intrinsic_range(&self, index: usize, kind: IntrinsicKind) -> HeldIntrinsic {
+        let size = match kind {
+            IntrinsicKind::MinWidth(height) => self.min_intrinsic_width(index, height),
+            IntrinsicKind::MaxWidth(height) => self.max_intrinsic_width(index, height),
+            IntrinsicKind::MinHeight(width) => self.min_intrinsic_height(index, width),
+            IntrinsicKind::MaxHeight(width) => self.max_intrinsic_height(index, width),
+        };
+        HeldIntrinsic::exact(size, kind.cross())
+    }
 
     /// See [`Measurable::parent_data`].
     fn parent_data(&self, _index: usize) -> ParentData {
@@ -84,6 +98,10 @@ impl<M: Measurable> MeasurableList for [M] {
         self[index].max_intrinsic_height(width)
     }
 
+    fn intrinsic_range(&self, index: usize, kind: IntrinsicKind) -> HeldIntrinsic {
+        self[index].intrinsic_range(kind)
+    }
+
     fn flex_parent_data(&self, index: usize) -> FlexParentData {
         self[index].flex_parent_data()
     }
@@ -123,6 +141,10 @@ macro_rules! slice_list {
 
             fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
                 <[M] as MeasurableList>::max_intrinsic_height(self.as_ref(), index, width)
+            }
+
+            fn intrinsic_range(&self, index: usize, kind: IntrinsicKind) -> HeldIntrinsic {
+                <[M] as MeasurableList>::intrinsic_range(self.as_ref(), index, kind)
             }
 
             fn flex_parent_data(&self, index: usize) -> FlexParentData {
@@ -222,6 +244,11 @@ impl MeasurableRef<'_> {
         self.list.max_intrinsic_height(self.index, width)
     }
 
+    /// See [`Measurable::intrinsic_range`].
+    pub fn intrinsic_range(self, kind: IntrinsicKind) -> HeldIntrinsic {
+        self.list.intrinsic_range(self.index, kind)
+    }
+
     /// See [`Measurable::flex_parent_data`].
     pub fn flex_parent_data(self) -> FlexParentData {
         self.list.flex_parent_data(self.index)
@@ -256,6 +283,10 @@ impl Measurable for MeasurableRef<'_> {
 
     fn max_intrinsic_height(&self, width: f32) -> f32 {
         (*self).max_intrinsic_height(width)
+    }
+
+    fn intrinsic_range(&self, kind: IntrinsicKind) -> HeldIntrinsic {
+        (*self).intrinsic_range(kind)
     }
 
     fn flex_parent_data(&self) -> FlexParentData {

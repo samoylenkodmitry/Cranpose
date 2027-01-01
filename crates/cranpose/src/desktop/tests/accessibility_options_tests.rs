@@ -42,7 +42,7 @@ fn the_environment_wins_over_the_system() {
 }
 
 #[test]
-fn gnome_interface_listing_reads_all_three_keys_in_one_pass() {
+fn gnome_interface_listing_reads_options_and_theme_in_one_pass() {
     let listing = "\
 org.gnome.desktop.interface color-scheme 'prefer-dark'
 org.gnome.desktop.interface enable-animations false
@@ -50,20 +50,52 @@ org.gnome.desktop.interface gtk-theme 'HighContrastInverse'
 org.gnome.desktop.interface text-scaling-factor 1.5000000000000004
 org.gnome.desktop.interface.extra text-scaling-factor 2.0
 ";
-    let options = gnome_interface_options(listing);
-    assert!((options.font_scale - 1.5).abs() < 1e-6);
-    assert!(options.reduce_motion);
-    assert!(options.increase_contrast);
-    assert!(!options.reduce_transparency);
-    assert!(!options.bold_text);
+    let outcome = gnome_interface_probe(listing);
+    assert!((outcome.options.font_scale - 1.5).abs() < 1e-6);
+    assert!(outcome.options.reduce_motion);
+    assert!(outcome.options.increase_contrast);
+    assert!(!outcome.options.reduce_transparency);
+    assert!(!outcome.options.bold_text);
+    assert_eq!(outcome.theme, Some(SystemTheme::Dark));
 
-    let defaults = gnome_interface_options("org.gnome.desktop.interface gtk-theme 'Adwaita'\n");
-    assert_eq!(defaults, AccessibilityOptions::default());
+    // `color-scheme` wins over `gtk-theme` regardless of line order.
+    let color_first = "\
+org.gnome.desktop.interface color-scheme 'default'
+org.gnome.desktop.interface gtk-theme 'Adwaita-dark'
+";
+    let gtk_first = "\
+org.gnome.desktop.interface gtk-theme 'Adwaita-dark'
+org.gnome.desktop.interface color-scheme 'default'
+";
+    assert_eq!(
+        gnome_interface_probe(color_first).theme,
+        Some(SystemTheme::Light)
+    );
+    assert_eq!(
+        gnome_interface_probe(gtk_first).theme,
+        Some(SystemTheme::Light)
+    );
+
+    // `gtk-theme` supplies dark when `color-scheme` is absent or unknown.
+    let gtk_only = "org.gnome.desktop.interface gtk-theme 'Adwaita-dark'\n";
+    assert_eq!(
+        gnome_interface_probe(gtk_only).theme,
+        Some(SystemTheme::Dark)
+    );
+
+    // Never guesses `Light` when neither key names a theme.
+    let defaults = gnome_interface_probe("org.gnome.desktop.interface gtk-theme 'Adwaita'\n");
+    assert_eq!(defaults.options, AccessibilityOptions::default());
+    assert_eq!(defaults.theme, None);
 }
 
 #[test]
 fn probe_without_system_read_is_immediately_ready_once() {
     let mut probe = OptionsProbe::start(OptionsSource::EnvironmentOnly, || {});
+    let waited = probe
+        .wait_ready(Duration::from_millis(50))
+        .expect("environment-only probe is immediately ready");
+    assert_eq!(waited.theme, None);
     assert!(probe.take_ready().is_some());
     assert!(probe.take_ready().is_none());
 }

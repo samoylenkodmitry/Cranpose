@@ -307,3 +307,253 @@ fn a_wear_scaling_lazy_column_subcomposes_its_rows_during_measurement() {
         "a wear scaling lazy column must subcompose at least its first visible rows"
     );
 }
+
+struct MeasuredWearList {
+    composition: cranpose_ui::TestComposition,
+    root: cranpose_core::NodeId,
+    state: cranpose_ui::widgets::wear::WearScalingListState,
+    viewport: f32,
+}
+
+impl MeasuredWearList {
+    fn new(
+        heights: Vec<f32>,
+        spec: cranpose_ui::widgets::wear::WearScalingLazyColumnSpec,
+        viewport: f32,
+    ) -> Self {
+        use std::{cell::RefCell, rc::Rc};
+
+        use cranpose_ui::{
+            LazyItems, Modifier, set_density,
+            widgets::{Spacer, wear::WearScalingLazyColumn},
+        };
+
+        let captured = Rc::new(RefCell::new(None));
+        let composition = run_test_composition({
+            let captured = Rc::clone(&captured);
+            move || {
+                set_density(2.0);
+                let state = rememberWearScalingListState(CentreAnchor::default());
+                *captured.borrow_mut() = Some(state);
+                let heights = heights.clone();
+                WearScalingLazyColumn(
+                    Modifier::empty().fill_max_size(),
+                    state,
+                    spec,
+                    move |scope| {
+                        scope.items(
+                            LazyItems::new(heights.len()).key(|index: usize| index as u64),
+                            move |index| {
+                                Spacer(Modifier::empty().size_points(0.0, heights[index]));
+                            },
+                        );
+                    },
+                );
+            }
+        });
+        let root = composition.root().expect("a composed list root");
+        let state = (*captured.borrow()).expect("captured wear list state");
+        let mut list = Self {
+            composition,
+            root,
+            state,
+            viewport,
+        };
+        list.layout();
+        list
+    }
+
+    fn layout(&mut self) {
+        self.composition
+            .measure_layout(
+                self.root,
+                cranpose_ui_graphics::Size::new(self.viewport, self.viewport),
+            )
+            .expect("the wear list measures");
+    }
+
+    fn scroll_and_layout(&mut self, delta: f32) {
+        self.state.scroll_by(delta);
+        self.composition
+            .process_invalid_scopes()
+            .expect("scroll recomposition");
+        self.layout();
+    }
+}
+
+fn assert_bounded_indicator(geometry: cranpose_ui::round_scroll_indicator::IndicatorGeometry) {
+    use cranpose_ui::round_scroll_indicator::{INDICATOR_MAX_THUMB, INDICATOR_MIN_THUMB};
+
+    assert!(
+        geometry.thumb.is_finite() && geometry.offset.is_finite(),
+        "indicator geometry must be finite: {geometry:?}"
+    );
+    assert!(
+        (INDICATOR_MIN_THUMB..=INDICATOR_MAX_THUMB).contains(&geometry.thumb),
+        "thumb must stay inside Wear bounds: {geometry:?}"
+    );
+    assert!(
+        geometry.offset >= 0.0 && geometry.offset + geometry.thumb <= 1.0 + 1e-6,
+        "thumb offset must stay inside track 0..=1: {geometry:?}"
+    );
+}
+
+#[test]
+fn short_scaling_list_fitting_a_192dp_watch_shows_and_tracks_scroll_indicator() {
+    use cranpose_ui::{
+        DrawScope, PaddingValues,
+        widgets::wear::{
+            ScrollIndicatorSpec, WearScalingLazyColumnSpec, draw_scroll_indicator,
+            indicator_for_scaling_list,
+        },
+    };
+    use cranpose_ui_graphics::{CommandRecording, DrawScopeDefault, Size};
+
+    let spec =
+        WearScalingLazyColumnSpec::default().content_padding(PaddingValues::symmetric(18.0, 36.0));
+    let mut list = MeasuredWearList::new(vec![48.0, 52.0, 52.0], spec, 192.0);
+    let info = list.state.layout_info();
+    assert!(
+        info.content <= info.viewport,
+        "header and two rows fit inside a 192dp watch: {info:?}"
+    );
+    assert!(
+        info.travel() > 0.0,
+        "a centring short list still travels between row centres: {info:?}"
+    );
+
+    let at_rest = indicator_for_scaling_list(&list.state)
+        .expect("a scrollable short list must expose an indicator");
+    assert_bounded_indicator(at_rest);
+
+    let mut recording = CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(192.0, 192.0), &mut recording);
+    draw_scroll_indicator(&mut scope, at_rest, ScrollIndicatorSpec::default());
+    assert!(
+        !scope.into_primitives().is_empty(),
+        "the short-list indicator must emit drawable primitives"
+    );
+
+    list.scroll_and_layout(-info.travel());
+    let at_top = indicator_for_scaling_list(&list.state).expect("indicator at top");
+    assert_bounded_indicator(at_top);
+    assert_eq!(at_top.thumb, at_rest.thumb);
+    assert!(
+        at_top.offset < at_rest.offset,
+        "scrolling up moves the thumb up: {at_top:?} vs {at_rest:?}"
+    );
+
+    list.scroll_and_layout(info.travel());
+    let at_end = indicator_for_scaling_list(&list.state).expect("indicator at bottom");
+    assert_bounded_indicator(at_end);
+    assert_eq!(at_end.thumb, at_rest.thumb);
+    assert!(
+        at_end.offset > at_rest.offset,
+        "scrolling down moves the thumb down: {at_end:?} vs {at_rest:?}"
+    );
+}
+
+#[test]
+fn short_unpadded_two_row_scaling_list_tracks_scroll_offset_without_freezing() {
+    use cranpose_ui::{
+        round_scroll_indicator::INDICATOR_MAX_THUMB,
+        widgets::wear::{WearScalingLazyColumnSpec, indicator_for_scaling_list},
+    };
+
+    let mut list = MeasuredWearList::new(
+        vec![52.0, 52.0],
+        WearScalingLazyColumnSpec::default(),
+        227.0,
+    );
+    let info = list.state.layout_info();
+    assert!(info.content <= info.viewport, "{info:?}");
+    assert!(info.travel() > 0.0, "{info:?}");
+
+    let at_end = indicator_for_scaling_list(&list.state).expect("indicator at rest/end");
+    assert_bounded_indicator(at_end);
+    assert_eq!(at_end.thumb, INDICATOR_MAX_THUMB);
+    assert!(
+        (at_end.offset + at_end.thumb - 1.0).abs() < 1e-4,
+        "at the bottom of travel the thumb sits at the bottom of the track: {at_end:?}"
+    );
+
+    list.scroll_and_layout(-info.travel() * 0.5);
+    let at_mid = indicator_for_scaling_list(&list.state).expect("indicator at midpoint");
+    assert_bounded_indicator(at_mid);
+    assert_eq!(at_mid.thumb, at_end.thumb);
+    assert!(
+        at_mid.offset > 0.0 && at_mid.offset < at_end.offset,
+        "midpoint must sit strictly between top and end: {at_mid:?} vs {at_end:?}"
+    );
+
+    list.scroll_and_layout(-info.travel());
+    let at_top = indicator_for_scaling_list(&list.state).expect("indicator at top");
+    assert_bounded_indicator(at_top);
+    assert_eq!(at_top.thumb, at_end.thumb);
+    assert!(
+        at_top.offset < at_mid.offset && at_top.offset.abs() < 1e-4,
+        "scrolling back to row 0 moves the thumb to the top: {at_top:?} vs {at_mid:?}"
+    );
+}
+
+#[test]
+fn unscrollable_scaling_lists_have_no_indicator() {
+    use cranpose_ui::{
+        PaddingValues,
+        widgets::wear::{WearScalingLazyColumnSpec, indicator_for_scaling_list},
+    };
+
+    run_test_composition(|| {
+        let unmeasured = rememberWearScalingListState(CentreAnchor::default());
+        assert_eq!(
+            indicator_for_scaling_list(&unmeasured),
+            None,
+            "an unmeasured list has zero viewport and no indicator"
+        );
+    });
+
+    let spec =
+        WearScalingLazyColumnSpec::default().content_padding(PaddingValues::symmetric(18.0, 34.0));
+    for heights in [Vec::new(), vec![52.0], vec![320.0]] {
+        let list = MeasuredWearList::new(heights.clone(), spec, 227.0);
+        assert_eq!(
+            list.state.layout_info().travel(),
+            0.0,
+            "rows {heights:?} cannot travel"
+        );
+        assert_eq!(
+            indicator_for_scaling_list(&list.state),
+            None,
+            "non-scrollable rows {heights:?} must not show an indicator"
+        );
+    }
+}
+
+#[test]
+fn long_scaling_list_indicator_remains_bounded_and_tracks_scroll() {
+    use cranpose_ui::{
+        PaddingValues,
+        widgets::wear::{WearScalingLazyColumnSpec, indicator_for_scaling_list},
+    };
+
+    let mut heights = vec![48.0];
+    heights.extend([52.0; 9]);
+    let spec =
+        WearScalingLazyColumnSpec::default().content_padding(PaddingValues::symmetric(18.0, 34.0));
+    let mut list = MeasuredWearList::new(heights, spec, 227.0);
+    let info = list.state.layout_info();
+    assert!(info.content > info.viewport, "{info:?}");
+    assert!(info.travel() > 0.0, "{info:?}");
+
+    let at_rest = indicator_for_scaling_list(&list.state).expect("long list indicator");
+    assert_bounded_indicator(at_rest);
+
+    list.scroll_and_layout(info.travel());
+    let at_end = indicator_for_scaling_list(&list.state).expect("long list indicator at end");
+    assert_bounded_indicator(at_end);
+    assert_eq!(at_end.thumb, at_rest.thumb);
+    assert!(
+        at_end.offset > at_rest.offset,
+        "long list indicator tracks to end: {at_end:?} vs {at_rest:?}"
+    );
+}

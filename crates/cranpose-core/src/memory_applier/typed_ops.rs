@@ -3,7 +3,7 @@ use std::any::{Any, TypeId};
 use super::{
     DenseSlot, LentNode, MemoryApplier, PooledShell, SlabTier, TypedRestore, node_slab::TypedSlab,
 };
-use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin};
+use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin, recycled_node::take_once};
 
 // Frees a popped slab-backed recycled node if `reset` unwinds before reattachment.
 struct PooledSlabSlotGuard<'a, N: Node + 'static> {
@@ -50,46 +50,84 @@ pub(crate) struct EmittedNode {
     pub(crate) mounted_under: Option<NodeId>,
 }
 
+#[derive(Clone, Copy)]
+enum FreshBoxedDest {
+    HighId,
+    Dense(Option<NodeId>),
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "typed slab ops in own module"
 )]
 impl MemoryApplier {
     #[inline]
-    fn alloc_fresh_typed<N: Node + 'static>(
+    fn alloc_fresh_typed<N: Node + 'static, S, R>(
         &mut self,
-        init: impl FnOnce() -> N,
-        prepare: impl FnOnce(&mut N, NodeId),
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        prepare: impl FnOnce(S, &mut N, NodeId) -> R,
         mount_parent: Option<NodeId>,
         tier: SlabTier,
-    ) -> EmittedNode {
+    ) -> (EmittedNode, R) {
         let stable_id = self.state.alloc_fresh_stable_id();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
-            let mut node = Box::write(Box::new_uninit(), init());
-            prepare(&mut node, stable_id);
-            return self.finish_fresh_high_id(stable_id, node);
+            return self.alloc_fresh_boxed_fallback(
+                state,
+                init,
+                prepare,
+                stable_id,
+                FreshBoxedDest::HighId,
+            );
         }
         let mount = mount_parent.filter(|&parent| parent != stable_id);
         let mut virtuality = NodeVirtuality::Concrete;
         let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) else {
-            let mut node = Box::write(Box::new_uninit(), init());
-            prepare(&mut node, stable_id);
-            return self.finish_fresh_boxed(stable_id, node, mount);
+            return self.alloc_fresh_boxed_fallback(
+                state,
+                init,
+                prepare,
+                stable_id,
+                FreshBoxedDest::Dense(mount),
+            );
         };
-        let index = slab.alloc_with(init, |node| {
-            prepare(node, stable_id);
+        let (index, outcome) = slab.alloc_with(state, init, |state, node| {
+            let outcome = prepare(state, node, stable_id);
             virtuality = NodeVirtuality::of(node);
             if let Some(parent) = mount {
                 node.mount_under(parent, stable_id);
             }
+            outcome
         });
-        let slot = DenseSlot::slab(slab_id, index);
+        let slot = DenseSlot::slab_in_bounds(slab_id, index);
         self.attach_fresh_dense_slot(stable_id, slot, virtuality);
-        EmittedNode {
-            id: stable_id,
-            generation: 0,
-            mounted_under: mount,
-        }
+        (
+            EmittedNode {
+                id: stable_id,
+                generation: 0,
+                mounted_under: mount,
+            },
+            outcome,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_fresh_boxed_fallback<N: Node + 'static, S, R>(
+        &mut self,
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        prepare: impl FnOnce(S, &mut N, NodeId) -> R,
+        stable_id: NodeId,
+        dest: FreshBoxedDest,
+    ) -> (EmittedNode, R) {
+        let mut node = Box::write(Box::new_uninit(), init(&mut state));
+        let outcome = prepare(state, &mut node, stable_id);
+        let emitted = match dest {
+            FreshBoxedDest::HighId => self.finish_fresh_high_id(stable_id, node),
+            FreshBoxedDest::Dense(mount) => self.finish_fresh_boxed(stable_id, node, mount),
+        };
+        (emitted, outcome)
     }
 
     #[cold]
@@ -132,7 +170,14 @@ impl MemoryApplier {
         init: impl FnOnce() -> N,
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
-        self.alloc_fresh_typed(init, |_, _| {}, mount_parent, SlabTier::Secondary)
+        self.alloc_fresh_typed(
+            (),
+            |()| init(),
+            |(), _, _| {},
+            mount_parent,
+            SlabTier::Secondary,
+        )
+        .0
     }
 
     // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
@@ -143,7 +188,7 @@ impl MemoryApplier {
         init: impl FnOnce() -> N,
     ) -> NodeId {
         let mut init = Some(init);
-        self.create_virtual_typed_dyn::<N>(&mut || init.take().expect("virtual init runs once")())
+        self.create_virtual_typed_dyn::<N>(&mut || take_once(&mut init)())
     }
 
     #[inline(never)]
@@ -151,47 +196,51 @@ impl MemoryApplier {
         &mut self,
         init: &mut dyn FnMut() -> N,
     ) -> NodeId {
-        self.alloc_fresh_typed(
-            init,
-            |node, id| {
+        self.alloc_fresh_typed::<N, (), ()>(
+            (),
+            |()| init(),
+            |(), node, id| {
                 debug_assert!(node.is_virtual(), "a virtual node reports `is_virtual`");
                 node.set_node_id(id);
             },
             None,
             SlabTier::Primary,
         )
+        .0
         .id
     }
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
     // place when available or constructing directly inside `TypedSlab<N>`.
-    pub(crate) fn emit_recyclable_typed<N: Node + 'static>(
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn emit_recyclable_typed<N: Node + 'static, S, R>(
         &mut self,
-        init: impl FnOnce() -> N,
-        reset: impl FnOnce(&mut N, RecyclableShell),
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        mut on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
         mount_parent: Option<NodeId>,
-    ) -> EmittedNode {
+    ) -> (EmittedNode, R) {
         let key = TypeId::of::<N>();
-        let taken = {
-            let pool = self.state.recycle_pools.pool_mut(key);
-            match pool.take() {
-                Some(pooled) => Some(pooled),
-                None => {
-                    pool.note_fresh_creation();
-                    None
-                }
+        if let Some(pooled) = self.state.recycle_pools.take_or_note_fresh(key) {
+            let mut pooled_state = Some(state);
+            let mut pooled_on_new = Some(on_new);
+            let mut outcome = None;
+            if let Some(emitted) = self.emit_pooled_typed(key, pooled, &mut |node, shell| {
+                outcome = Some(take_once(&mut pooled_on_new)(
+                    take_once(&mut pooled_state),
+                    node,
+                    shell,
+                ));
+            }) {
+                return (emitted, take_once(&mut outcome));
             }
-        };
-        let mut reset = Some(reset);
-        if let Some(pooled) = taken
-            && let Some(emitted) = self.emit_pooled_typed(key, pooled, &mut reset)
-        {
-            return emitted;
+            state = take_once(&mut pooled_state);
+            on_new = take_once(&mut pooled_on_new);
         }
-        let reset = reset.expect("fresh recyclable reset runs once");
         self.alloc_fresh_typed(
+            state,
             init,
-            |node, _| reset(node, RecyclableShell::Fresh),
+            |state, node, _| on_new(state, node, RecyclableShell::Fresh),
             mount_parent,
             SlabTier::Primary,
         )
@@ -199,11 +248,11 @@ impl MemoryApplier {
 
     #[cold]
     #[inline(never)]
-    fn emit_pooled_typed<N: Node + 'static, F: FnOnce(&mut N, RecyclableShell)>(
+    fn emit_pooled_typed<N: Node + 'static>(
         &mut self,
         key: TypeId,
         pooled: crate::PooledNode,
-        reset: &mut Option<F>,
+        reset: &mut dyn FnMut(&mut N, RecyclableShell),
     ) -> Option<EmittedNode> {
         let (stable_id, shell, origin) = pooled.into_parts();
         match shell {
@@ -214,10 +263,7 @@ impl MemoryApplier {
                         index,
                     };
                     if let Some(typed) = guard.slab.slot_mut(index) {
-                        (reset.take().expect("pooled slab reset runs once"))(
-                            typed,
-                            RecyclableShell::Pooled,
-                        );
+                        reset(typed, RecyclableShell::Pooled);
                         let virtuality = NodeVirtuality::of(typed);
                         guard.commit();
                         return Some(self.finish_pooled_slab(
@@ -238,10 +284,7 @@ impl MemoryApplier {
             }
             PooledShell::Boxed(mut boxed) => {
                 if let Some(typed) = boxed.as_any_mut().downcast_mut::<N>() {
-                    (reset.take().expect("pooled boxed reset runs once"))(
-                        typed,
-                        RecyclableShell::Pooled,
-                    );
+                    reset(typed, RecyclableShell::Pooled);
                     return Some(self.finish_pooled_boxed(stable_id, boxed, origin));
                 }
                 self.discard_mismatched_pooled_shell(key, None, std::any::type_name::<N>());
@@ -308,6 +351,7 @@ impl MemoryApplier {
         self.state.recycle_pools.pool_mut(key).note_fresh_creation();
     }
 
+    #[inline]
     pub(super) fn attach_fresh_dense_slot(
         &mut self,
         stable_id: NodeId,
@@ -388,39 +432,82 @@ impl MemoryApplier {
         (fresh_id, 0)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn cold_node_ref_with_generation(&self, id: NodeId) -> Option<(&dyn Node, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .node_ref(slot)
+                .map(|node| (node, generation));
+        }
+        self.high_id_node_with_generation(id).ok()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cold_node_mut_with_generation(&mut self, id: NodeId) -> Option<(&mut dyn Node, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .node_mut(slot)
+                .map(|node| (node, generation));
+        }
+        let slot = self.state.high_ids.get_mut(&id)?;
+        let generation = slot.generation;
+        slot.node.as_deref_mut().map(|node| (node, generation))
+    }
+
     /// Borrows the live node `id` directly as `N`, skipping trait-object downcasting when `N` is
     /// stored in a typed slab.
     #[inline(never)]
     pub fn typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        if let Some(slot) = self.state.stable_index.low_slot(id)
-            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
-        {
-            return slab.downcast_ref::<TypedSlab<N>>()?.slot_ref(slot.index());
+        if let Some(slot) = self.state.stable_index.low_slot(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_ref()
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(index);
+            }
+            if let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte()) {
+                return slab.downcast_ref::<TypedSlab<N>>()?.slot_ref(slot.index());
+            }
         }
         self.typed_ref_slow::<N>(id)
     }
 
     #[cold]
     #[inline(never)]
-    fn typed_ref_slow<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        if let Some(slot) = self.state.stable_index.slot(id) {
-            return self.state.slabs.typed_ref::<N>(slot);
-        }
-        self.high_id_typed_ref_with_generation::<N>(id)
-            .map(|(node, _)| node)
+    pub(super) fn typed_ref_slow<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
+        let (node, _) = self.cold_node_ref_with_generation(id)?;
+        let node: &dyn Any = node;
+        node.downcast_ref::<N>()
     }
 
     /// Borrows the live node `id` directly as `N` together with its stable-id generation,
     /// skipping trait-object downcasting when `N` is stored in a typed slab.
     #[inline(never)]
     pub fn typed_ref_with_generation<N: Node + 'static>(&self, id: NodeId) -> Option<(&N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
-        {
-            return slab
-                .downcast_ref::<TypedSlab<N>>()?
-                .slot_ref(slot.index())
-                .map(|node| (node, generation));
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_ref()
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(index)
+                    .map(|node| (node, generation));
+            }
+            if let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte()) {
+                return slab
+                    .downcast_ref::<TypedSlab<N>>()?
+                    .slot_ref(slot.index())
+                    .map(|node| (node, generation));
+            }
         }
         self.typed_ref_with_generation_slow::<N>(id)
     }
@@ -431,14 +518,9 @@ impl MemoryApplier {
         &self,
         id: NodeId,
     ) -> Option<(&N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
-            return self
-                .state
-                .slabs
-                .typed_ref::<N>(slot)
-                .map(|node| (node, generation));
-        }
-        self.high_id_typed_ref_with_generation(id)
+        let (node, generation) = self.cold_node_ref_with_generation(id)?;
+        let node: &dyn Any = node;
+        node.downcast_ref::<N>().map(|typed| (typed, generation))
     }
 
     /// Reads live nodes of type `N` with the type check of their slab kept, for a run of reads
@@ -450,16 +532,21 @@ impl MemoryApplier {
 
     /// Mutably borrows the live node `id` directly as `N`, skipping trait-object downcasting when
     /// `N` is stored in a typed slab.
-    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        if let Some(slot) = self.state.stable_index.low_slot(id)
-            && self.state.slabs.has_slab(slot.slab_byte())
+        if let Some(index) = self
+            .state
+            .stable_index
+            .low_slot(id)
+            .and_then(DenseSlot::primary_index)
         {
             return self
                 .state
                 .slabs
-                .slab_mut::<N>(slot.slab_byte())?
-                .slot_mut(slot.index());
+                .primary_any_mut()
+                .downcast_mut::<TypedSlab<N>>()?
+                .slot_mut(index);
         }
         self.typed_mut_slow::<N>(id)
     }
@@ -467,10 +554,9 @@ impl MemoryApplier {
     #[cold]
     #[inline(never)]
     fn typed_mut_slow<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        if let Some(slot) = self.state.stable_index.slot(id) {
-            return self.state.slabs.typed_mut::<N>(slot);
-        }
-        self.high_id_typed_mut(id)
+        let (node, _) = self.cold_node_mut_with_generation(id)?;
+        let node: &mut dyn Any = node;
+        node.downcast_mut::<N>()
     }
 
     /// Mutably borrows the live node `id` directly as `N` together with its stable-id generation.
@@ -479,15 +565,24 @@ impl MemoryApplier {
         &mut self,
         id: NodeId,
     ) -> Option<(&mut N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && self.state.slabs.has_slab(slot.slab_byte())
-        {
-            return self
-                .state
-                .slabs
-                .slab_mut::<N>(slot.slab_byte())?
-                .slot_mut(slot.index())
-                .map(|node| (node, generation));
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id) {
+            if let Some(index) = slot.primary_index() {
+                return self
+                    .state
+                    .slabs
+                    .primary_any_mut()
+                    .downcast_mut::<TypedSlab<N>>()?
+                    .slot_mut(index)
+                    .map(|node| (node, generation));
+            }
+            if self.state.slabs.has_slab(slot.slab_byte()) {
+                return self
+                    .state
+                    .slabs
+                    .slab_mut::<N>(slot.slab_byte())?
+                    .slot_mut(slot.index())
+                    .map(|node| (node, generation));
+            }
         }
         self.typed_mut_with_generation_slow::<N>(id)
     }
@@ -498,37 +593,64 @@ impl MemoryApplier {
         &mut self,
         id: NodeId,
     ) -> Option<(&mut N, u32)> {
-        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
-            return self
-                .state
-                .slabs
-                .typed_mut::<N>(slot)
-                .map(|node| (node, generation));
-        }
-        let slot = self.state.high_ids.get_mut(&id)?;
-        let generation = slot.generation;
-        let node: &mut dyn Any = slot.node.as_deref_mut()?;
+        let (node, generation) = self.cold_node_mut_with_generation(id)?;
+        let node: &mut dyn Any = node;
         node.downcast_mut::<N>().map(|typed| (typed, generation))
     }
 
-    // `typed_ref_with_generation` of an id with no dense slot, out of line: ids
-    // past `HIGH_ID_THRESHOLD` are rare.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn high_id_typed_ref_with_generation<N: Node + 'static>(
-        &self,
-        id: NodeId,
-    ) -> Option<(&N, u32)> {
-        let (node, generation) = self.high_id_node_with_generation(id).ok()?;
-        let node: &dyn Any = node;
-        node.downcast_ref::<N>().map(|typed| (typed, generation))
+    pub(crate) fn join_made_children_typed<N: Node + 'static>(
+        &mut self,
+        parent_id: NodeId,
+        children: &[NodeId],
+    ) -> bool {
+        let super::MemoryApplierState {
+            stable_index,
+            slabs,
+            ..
+        } = &mut self.state;
+        if let Some(index) = stable_index
+            .low_slot(parent_id)
+            .and_then(DenseSlot::primary_index)
+            && let Some(slab) = slabs.primary_any_mut().downcast_mut::<TypedSlab<N>>()
+            && let Some(parent) = slab.slot_mut(index)
+        {
+            if !parent.join_made_children(children) {
+                return false;
+            }
+            let primary: &TypedSlab<N> = &*slab;
+            let bound = if let Some(parent) = primary.slot_ref(index) {
+                let mut nodes = super::TypedNodes::from_primary(stable_index, primary);
+                parent.bind_joined_made_children_typed(parent_id, children, &mut nodes)
+            } else {
+                true
+            };
+            if !bound {
+                self.bind_joined_made_children_slow::<N>(index, children);
+            }
+            self.record_structural_change(parent_id);
+            return true;
+        }
+        self.join_made_children_fallback(parent_id, children)
     }
 
     #[cold]
     #[inline(never)]
-    fn high_id_typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        let node: &mut dyn Any = self.high_id_node_mut(id).ok()?;
-        node.downcast_mut::<N>()
+    fn bind_joined_made_children_slow<N: Node + 'static>(&self, index: u32, children: &[NodeId]) {
+        if let Some(parent) = self
+            .state
+            .slabs
+            .primary_any_ref()
+            .downcast_ref::<TypedSlab<N>>()
+            .and_then(|slab| slab.slot_ref(index))
+        {
+            parent.bind_joined_made_children(children, self);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn join_made_children_fallback(&mut self, parent_id: NodeId, children: &[NodeId]) -> bool {
+        <Self as Applier>::join_made_children(self, parent_id, children)
     }
 
     /// Lends the node `id` as a concrete `N` on the stack while `read` accesses both the node and

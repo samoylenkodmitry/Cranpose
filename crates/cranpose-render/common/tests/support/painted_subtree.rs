@@ -29,7 +29,21 @@ enum Painted {
 enum Paint {
     None,
     SwapRedGreen,
+    MixChannels,
     Half,
+}
+
+// Each channel of the result takes weights of its own from each channel of the
+// color, so a matrix read by the wrong side or in another order shows.
+fn mix_channels() -> ColorFilter {
+    #[rustfmt::skip]
+    let matrix = [
+        0.6, 0.3, 0.1, 0.0, 0.0,
+        0.1, 0.2, 0.5, 0.0, 0.0,
+        0.2, 0.4, 0.3, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ];
+    ColorFilter::matrix(matrix)
 }
 
 impl Paint {
@@ -38,6 +52,10 @@ impl Paint {
             Self::None => GraphicsLayer::default(),
             Self::SwapRedGreen => GraphicsLayer {
                 color_filter: Some(swap_red_green()),
+                ..Default::default()
+            },
+            Self::MixChannels => GraphicsLayer {
+                color_filter: Some(mix_channels()),
                 ..Default::default()
             },
             Self::Half => GraphicsLayer {
@@ -52,6 +70,11 @@ impl Paint {
         match self {
             Self::None => color,
             Self::SwapRedGreen => Color(color.1, color.0, color.2, color.3),
+            Self::MixChannels => {
+                let [red, green, blue, alpha] =
+                    mix_channels().apply_rgba([color.0, color.1, color.2, color.3]);
+                Color(red, green, blue, alpha)
+            }
             Self::Half => color.with_alpha(color.a() * 0.5),
         }
     }
@@ -195,7 +218,13 @@ fn assert_same(label: &str, parent: &[u8], hand: &[u8], plain: &[u8]) {
 // Its paint changes while the page stays, so a kept picture of it shows here.
 // One page goes before the next comes: a renderer holds its device alone.
 pub(crate) fn a_layers_paint_falls_on_all_it_draws<F: FilteredFrames>() {
-    let paints = [Paint::None, Paint::SwapRedGreen, Paint::Half, Paint::None];
+    let paints = [
+        Paint::None,
+        Paint::SwapRedGreen,
+        Paint::MixChannels,
+        Paint::Half,
+        Paint::None,
+    ];
     let [parent, hand] = [Painted::ByParent, Painted::ByHand].map(|painted| {
         let mut page = Page::<F>::new(painted);
         paints.map(|paint| page.pixels(paint))
@@ -203,8 +232,9 @@ pub(crate) fn a_layers_paint_falls_on_all_it_draws<F: FilteredFrames>() {
     let plain = &hand[0];
     assert_eq!(&parent[0], plain);
     assert_same("filter", &parent[1], &hand[1], plain);
-    assert_same("alpha", &parent[2], &hand[2], plain);
-    assert_eq!(&parent[3], plain, "the paint goes again");
+    assert_same("matrix", &parent[2], &hand[2], plain);
+    assert_same("alpha", &parent[3], &hand[3], plain);
+    assert_eq!(&parent[4], plain, "the paint goes again");
 }
 
 // The filter of a child comes before that of its parent: red that the child

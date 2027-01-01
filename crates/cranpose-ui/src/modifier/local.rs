@@ -344,6 +344,7 @@ impl ModifierLocalProviderElement {
         T: 'static,
         F: Fn() -> T + 'static,
     {
+        register_sync();
         let erased = Rc::new(move || -> Box<dyn Any> { Box::new(factory()) });
         Self {
             token: key.into_token(),
@@ -405,6 +406,7 @@ impl ModifierLocalConsumerElement {
     where
         F: for<'a> Fn(&mut ModifierLocalReadScope<'a>) + 'static,
     {
+        register_sync();
         Self {
             callback: Rc::new(callback),
         }
@@ -541,8 +543,51 @@ pub struct ModifierLocalManager {
     consumers: HashMap<usize, ConsumerState>,
 }
 
+impl crate::widgets::nodes::ModifierLocalsTable
+    for HashMap<cranpose_core::NodeId, super::ModifierLocalsHandle>
+{
+    fn insert(&mut self, id: cranpose_core::NodeId, locals: super::ModifierLocalsHandle) {
+        Self::insert(self, id, locals);
+    }
+
+    fn remove_is_empty(&mut self, id: cranpose_core::NodeId) -> bool {
+        Self::remove(self, &id);
+        self.is_empty()
+    }
+
+    fn resolve(
+        &self,
+        id: cranpose_core::NodeId,
+        token: &ModifierLocalToken,
+    ) -> Option<ResolvedModifierLocal> {
+        self.get(&id)?
+            .borrow()
+            .resolve(token)
+            .map(|value| value.with_source(ModifierLocalSource::Ancestor))
+    }
+}
+
+fn new_locals_table() -> Box<dyn crate::widgets::nodes::ModifierLocalsTable> {
+    Box::new(HashMap::<cranpose_core::NodeId, super::ModifierLocalsHandle>::default())
+}
+
+fn register_sync() {
+    super::rare_chain_state::register_sync_modifier_locals(sync_chain_modifier_locals);
+    crate::widgets::nodes::register_locals_table_factory(new_locals_table);
+}
+
+fn sync_chain_modifier_locals(
+    slot: &mut Option<std::num::NonZeroU32>,
+    chain: &ModifierNodeChain,
+    resolver: &mut ModifierLocalAncestorResolver<'_>,
+) -> ModifierInvalidations {
+    let locals = super::rare_chain_state::get_or_init_modifier_locals(slot);
+    locals.borrow_mut().sync(chain, resolver)
+}
+
 impl ModifierLocalManager {
     pub fn new() -> Self {
+        register_sync();
         Self::default()
     }
 

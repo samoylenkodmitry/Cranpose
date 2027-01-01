@@ -12,10 +12,42 @@ impl Applier for MemoryApplier {
         Some(self)
     }
 
+    #[inline]
     fn record_structural_change(&mut self, parent_id: NodeId) {
         if self.state.structural_change_parents.last() != Some(&parent_id) {
             self.state.structural_change_parents.push(parent_id);
         }
+    }
+
+    fn join_made_children(&mut self, parent_id: NodeId, children: &[NodeId]) -> bool {
+        let primary_index = self
+            .state
+            .stable_index
+            .low_slot(parent_id)
+            .and_then(super::dense_slot::DenseSlot::primary_index);
+        let parent = match primary_index {
+            Some(index) => self
+                .state
+                .slabs
+                .primary_mut()
+                .node_mut_result(index, parent_id),
+            None => self.node_mut_slow(parent_id),
+        };
+        let Ok(parent) = parent else {
+            return false;
+        };
+        if !parent.join_made_children(children) {
+            return false;
+        }
+        let parent_ref = match primary_index {
+            Some(index) => self.state.slabs.primary_ref().node_ref(index),
+            None => self.get_ref(parent_id).ok(),
+        };
+        if let Some(parent) = parent_ref {
+            parent.bind_joined_made_children(children, self);
+        }
+        self.record_structural_change(parent_id);
+        true
     }
 
     fn create(&mut self, node: Box<dyn Node>) -> NodeId {
@@ -136,6 +168,9 @@ impl Applier for MemoryApplier {
     }
 
     fn compact(&mut self) {
+        if self.state.active_dense_loans > 0 {
+            self.state.reconcile_orphaned_dense_loans();
+        }
         let live_count = self.state.live_count;
         let tombstone_count = self.tombstone_count();
         let capacity = live_count + tombstone_count;

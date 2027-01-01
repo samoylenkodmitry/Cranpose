@@ -85,40 +85,15 @@ fn full_output(solid: SolidOutput) -> VertexOutput {
     return output;
 }
 
-// What a solid fill drawn flat needs: `SolidOutput` without the position
-// its fragments read from the fragment coordinate instead, the stroke vector
-// whose only use for a fill is the turned flag, and the arc vector, which
-// carries a fill's interior only for a batch that tests it and a solid batch
-// never does (see `ShapeVariant::of_segment`). A tiling GPU stores every
+// What a solid fill drawn flat under a clip needs: `SolidOutput` without the
+// position its fragments read from the fragment coordinate instead, the stroke
+// vector whose only use for a fill is the turned flag, and the arc vector,
+// which carries a fill's interior only for a batch that tests it and a solid
+// batch never does (see `ShapeVariant::of_segment`). A tiling GPU stores every
 // vector a vertex writes, so the lean set saves the vertex stage those stores.
-struct ClippedFillOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(3) @interpolate(flat) rect: vec4<f32>,
-    @location(4) @interpolate(flat) radii: vec4<f32>,
-    @location(5) @interpolate(flat) clip_rect: vec4<f32>,
-}
-
-fn clipped_fill_output(full: VertexOutput) -> ClippedFillOutput {
-    return ClippedFillOutput(full.clip_position, full.color, full.rect, full.radii, full.clip_rect);
-}
-
-fn full_from_clipped_fill(fill: ClippedFillOutput) -> VertexOutput {
-    var solid: SolidOutput;
-    solid.clip_position = fill.clip_position;
-    solid.color = fill.color;
-    solid.world_pos = vec4<f32>(0.0, 0.0, vec2<f32>(UNDITHERED));
-    solid.rect = fill.rect;
-    solid.radii = fill.radii;
-    solid.clip_rect = fill.clip_rect;
-    solid.stroke_params = vec4<f32>(0.0);
-    solid.arc_params = vec4<f32>(0.0);
-    return full_output(solid);
-}
-
-// `ClippedFillOutput` under a rounded clip: the clip's radius, and `interior`,
-// a rect inside both the fill's corners and the clip's (see
-// `rounded_fill_interior`), whose pixels the fill covers whole.
+// It adds the clip's radius, zero for a rect clip, and `interior`, a rect
+// inside both the fill's corners and the clip's (see `rounded_fill_interior`),
+// whose pixels the fill covers whole.
 struct RoundedFillOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -173,14 +148,34 @@ fn larger_rect(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return select(a, b, rect_area(b) > rect_area(a));
 }
 
+// A flat solid fill as the shared fragment code reads it.
+fn full_from_fill(
+    clip_position: vec4<f32>,
+    color: vec4<f32>,
+    rect: vec4<f32>,
+    radii: vec4<f32>,
+    clip_rect: vec4<f32>,
+) -> VertexOutput {
+    var solid: SolidOutput;
+    solid.clip_position = clip_position;
+    solid.color = color;
+    solid.world_pos = vec4<f32>(0.0, 0.0, vec2<f32>(UNDITHERED));
+    solid.rect = rect;
+    solid.radii = radii;
+    solid.clip_rect = clip_rect;
+    solid.stroke_params = vec4<f32>(0.0);
+    solid.arc_params = vec4<f32>(0.0);
+    return full_output(solid);
+}
+
 fn full_from_rounded_fill(fill: RoundedFillOutput) -> VertexOutput {
-    var clipped: ClippedFillOutput;
-    clipped.clip_position = fill.clip_position;
-    clipped.color = fill.color;
-    clipped.rect = fill.rect;
-    clipped.radii = fill.radii;
-    clipped.clip_rect = fill.clip_rect;
-    var output = full_from_clipped_fill(clipped);
+    var output = full_from_fill(
+        fill.clip_position,
+        fill.color,
+        fill.rect,
+        fill.radii,
+        fill.clip_rect,
+    );
     output.brush.z = bitcast<u32>(fill.clip_radius);
     return output;
 }
@@ -227,19 +222,19 @@ fn rounded_stroke_output(full: VertexOutput) -> RoundedStrokeOutput {
 }
 
 fn full_from_rounded_stroke(stroke: RoundedStrokeOutput) -> VertexOutput {
-    var clipped: ClippedFillOutput;
-    clipped.clip_position = stroke.clip_position;
-    clipped.color = stroke.color;
-    clipped.rect = stroke.rect;
-    clipped.radii = stroke.radii;
-    clipped.clip_rect = stroke.clip_rect;
-    var output = full_from_clipped_fill(clipped);
+    var output = full_from_fill(
+        stroke.clip_position,
+        stroke.color,
+        stroke.rect,
+        stroke.radii,
+        stroke.clip_rect,
+    );
     output.stroke_params = vec4<f32>(stroke.stroke_params.xy, 0.0, 0.0);
     output.brush.z = bitcast<u32>(stroke.stroke_params.z);
     return output;
 }
 
-// `ClippedFillOutput` without the clip an unclipped fill has none of.
+// `RoundedFillOutput` without the clip an unclipped fill has none of.
 struct PlainFillOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -252,9 +247,7 @@ fn plain_fill_output(full: VertexOutput) -> PlainFillOutput {
 }
 
 fn full_from_plain_fill(plain: PlainFillOutput) -> VertexOutput {
-    return full_from_clipped_fill(
-        ClippedFillOutput(plain.clip_position, plain.color, plain.rect, plain.radii, vec4<f32>(0.0)),
-    );
+    return full_from_fill(plain.clip_position, plain.color, plain.rect, plain.radii, vec4<f32>(0.0));
 }
 
 struct DitheredFillOutput {
@@ -385,7 +378,7 @@ fn full_from_gradient_fill(fill: GradientFillOutput) -> VertexOutput {
 //   flags bit 0  canonicalize: the placement is rigidly snapped, so every
 //                device coordinate rounds to the 1/16 px grid
 //   flags bit 1  clip: `clip` holds a device clip rect
-//   flags bit 2  color filter: `color_matrix`/`color_offset` apply
+//   flags bit 2  color filter: the `filter_*` columns and `color_offset` apply
 //   flags bit 3  painted: the layer's alpha or filter applies, so a solid
 //                colour is quantized to 8-bit sRGB first, as the CPU
 //                brush resolution did; an unpainted colour passes as is
@@ -399,7 +392,13 @@ struct Placement {
     alpha: f32,
     // The corner radius of `clip` in device pixels; `0.0` for a rect clip.
     clip_radius: f32,
-    color_matrix: mat4x4<f32>,
+    // The color filter's matrix by its columns. Metal's compiler loads its
+    // matrix types for a module that holds a `mat4x4`, used or not: a fifth
+    // of the time that the universal pipeline takes to compile in Chrome.
+    filter_red: vec4<f32>,
+    filter_green: vec4<f32>,
+    filter_blue: vec4<f32>,
+    filter_alpha: vec4<f32>,
     color_offset: vec4<f32>,
     // The turn of the layer the records draw in place under: `transform`
     // (row-major 2x2) and `translation` carry their device space into the
@@ -429,7 +428,10 @@ struct Uniforms {
     reserved: vec2<f32>,
     inverse: vec4<f32>,
     origin: vec2<f32>,
-    origin_reserved: vec2<f32>,
+    // Where the bodies of a stored run's records begin behind its brushes, in
+    // vectors.
+    bodies_start: f32,
+    reserved_word: f32,
     placement: Placement,
 }
 
@@ -541,12 +543,10 @@ fn placement_at(index: u32) -> Placement {
         dither.xy,
         dither.z,
         dither.w,
-        mat4x4<f32>(
-            placement_words[first + 3u],
-            placement_words[first + 4u],
-            placement_words[first + 5u],
-            placement_words[first + 6u],
-        ),
+        placement_words[first + 3u],
+        placement_words[first + 4u],
+        placement_words[first + 5u],
+        placement_words[first + 6u],
         placement_words[first + 7u],
         placement_words[first + 8u],
         tail.xy,
@@ -590,7 +590,6 @@ const PLACEMENT_ROUNDING_CUT: u32 = 32u;
 const BAND_MARGIN: f32 = 0.5 + 1.0 / 16.0;
 const BAND_ANGULAR_PAD: f32 = 0.001;
 const BAND_MAX_STEP: f32 = 1.5707963267948966;
-const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
 
 // Which tier a pipeline draws from. The store tier draws one recording from
 // its retained buffers under the placement in `uniforms`; the arena tier
@@ -689,21 +688,11 @@ fn paint(color: vec4<f32>) -> vec4<f32> {
     var painted = floor(clamp(color, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5) / 255.0;
     painted.a = clamp(painted.a * placement.alpha, 0.0, 1.0);
     if ((placement.flags & PLACEMENT_FILTERED) != 0u) {
-        painted = clamp(placement.color_matrix * painted + placement.color_offset,
-                        vec4<f32>(0.0), vec4<f32>(1.0));
+        let filtered = placement.filter_red * painted.r + placement.filter_green * painted.g
+            + placement.filter_blue * painted.b + placement.filter_alpha * painted.a;
+        painted = clamp(filtered + placement.color_offset, vec4<f32>(0.0), vec4<f32>(1.0));
     }
     return painted;
-}
-
-// Gradient endpoint coordinates: relative to the record's device rect,
-// with an infinite coordinate meaning the rect's far edge (positive) or
-// origin.
-fn resolve_gradient_points(origin: vec4<f32>, extent: vec4<f32>, value: vec4<f32>) -> vec4<f32> {
-    return select(
-        select(origin, origin + extent, value > vec4<f32>(0.0)),
-        origin + value,
-        abs(value) < vec4<f32>(INFINITE_GRADIENT_POINT),
-    );
 }
 
 fn resolved_radii(record: ShapeRecord, scale: f32) -> vec4<f32> {
@@ -782,8 +771,13 @@ fn fill_arc_inset(rect: vec4<f32>, radii: vec4<f32>) -> vec4<f32> {
 // corner never leaves a pixel just short of full coverage.
 const ARC_INSET_SLACK: f32 = 0.015625;
 
-fn linear_gradient_line(params: vec4<f32>, rect: vec4<f32>, canonicalize: bool) -> vec4<f32> {
-    return device_coordinates(resolve_gradient_points(rect.xyxy, rect.zwzw, params), canonicalize);
+// Two points of a gradient, which the records' coordinates place, on the
+// device.
+fn gradient_points(points: vec4<f32>, canonicalize: bool) -> vec4<f32> {
+    return device_coordinates(
+        (points + placement.offset.xyxy) * placement.root_scale,
+        canonicalize,
+    );
 }
 
 // A linear gradient between two stops at a vertex: the stops' colours and
@@ -796,13 +790,11 @@ struct GradientRamp {
 
 fn vertex_gradient_ramp(
     record: ShapeRecord,
-    rect: vec4<f32>,
     canonicalize: bool,
-    scale: f32,
     position: vec2<f32>,
 ) -> GradientRamp {
     let brush = brush_at(record.brush - 1u);
-    let line = linear_gradient_line(brush.params * scale, rect, canonicalize);
+    let line = gradient_points(brush.params, canonicalize);
     let dir = line.zw - line.xy;
     let t = dot(position - line.xy, dir) / max(dot(dir, dir), 0.00001);
     let first = gradient_stop_at(brush.stop_start);
@@ -811,16 +803,9 @@ fn vertex_gradient_ramp(
     return GradientRamp(first.color, last.color, (t - first.position.x) / span);
 }
 
-fn vertex_gradient_color(record: ShapeRecord, rect: vec4<f32>, geometry: RecordGeometry, position: vec2<f32>) -> vec4<f32> {
-    let ramp = vertex_gradient_ramp(record, rect, geometry.canonicalize, geometry.scale, position);
+fn vertex_gradient_color(record: ShapeRecord, canonicalize: bool, position: vec2<f32>) -> vec4<f32> {
+    let ramp = vertex_gradient_ramp(record, canonicalize, position);
     return mix(ramp.first, ramp.last, ramp.t);
-}
-
-// The rect a slice of a path fill resolves its brush against: the one it
-// carries in its radii, the same for every slice of the fill.
-fn slice_brush_rect(record: ShapeRecord) -> vec4<f32> {
-    let scale = placement.root_scale;
-    return vec4<f32>((record.radii.xy + placement.offset) * scale, record.radii.zw * scale);
 }
 
 fn shape_output(
@@ -940,20 +925,20 @@ fn shape_output(
 
     output.gradient_params = vec4<f32>(0.0);
     output.brush = vec4<u32>(0u);
-    let brush_rect = select(geometry.rect, slice_brush_rect(record), trapezoid);
     if (!SHAPE_SOLID & (record.brush != 0u)) {
         let brush = brush_at(record.brush - 1u);
-        let rect = brush_rect;
-        let canonicalize = geometry.canonicalize;
-        let params = brush.params * scale;
-        if (brush.kind == BRUSH_LINEAR) {
-            output.gradient_params = linear_gradient_line(params, rect, canonicalize);
-        } else {
-            // A radial gradient's centre and radius, or a sweep's centre.
-            let center = device_coordinates((rect.xy + params.xy).xyxy, canonicalize).xy;
-            let radius = select(0.0, max(params.z, 1.1920929e-7), brush.kind == BRUSH_RADIAL);
-            output.gradient_params = vec4<f32>(center, radius, 0.0);
-        }
+        let linear = brush.kind == BRUSH_LINEAR;
+        // The ends of a line, or a radial or sweep gradient's centre.
+        let points = gradient_points(
+            select(brush.params.xyxy, brush.params, linear),
+            geometry.canonicalize,
+        );
+        let radius = select(
+            0.0,
+            max(brush.params.z * scale, 1.1920929e-7),
+            brush.kind == BRUSH_RADIAL,
+        );
+        output.gradient_params = select(vec4<f32>(points.xy, radius, 0.0), points, linear);
         output.brush = vec4<u32>(
             brush.kind | (brush.stop_count << BRUSH_COUNT_SHIFT),
             brush.stop_start,
@@ -968,7 +953,7 @@ fn shape_output(
         output.stop_color3 = stops.color3;
     } else if (SHAPE_DITHER) {
         if ((record.flags & RECORD_VERTEX_GRADIENT) != 0u) {
-            output.color = vertex_gradient_color(record, brush_rect, geometry, position);
+            output.color = vertex_gradient_color(record, geometry.canonicalize, position);
         } else {
             output.world_pos = vec4<f32>(position, vec2<f32>(UNDITHERED));
         }
@@ -1137,16 +1122,6 @@ fn vs_record_plain_fill(
 }
 
 @vertex
-fn vs_record_clipped_fill(
-    @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
-) -> ClippedFillOutput {
-    let record = shape_record(input);
-    return clipped_fill_output(placed_record_vertex(record, vertex_idx, instance));
-}
-
-@vertex
 fn vs_record_rounded_fill(
     @builtin(vertex_index) vertex_idx: u32,
     @builtin(instance_index) instance: u32,
@@ -1211,31 +1186,102 @@ fn flat_slice_vertex(record: ShapeRecord, local: u32, instance: u32) -> FlatSlic
     return out;
 }
 
-@vertex
-fn vs_record_slice(
-    @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
-) -> SliceOutput {
-    return flat_slice_vertex(shape_record(input), vertex_idx, instance).slice;
+// Two neighbours among the upright sides of a path's slices, which bound a
+// slice unless the first ends its slices.
+struct SliceSides {
+    @location(0) near: vec4<u32>,
+    @location(1) far: vec4<u32>,
+}
+
+const SIDE_PATH_MASK: u32 = 0x0FFFFFFFu;
+const SIDE_OPEN_SHIFT: u32 = 28u;
+const SIDE_ENDS: u32 = 0x40000000u;
+
+// A slice as a record, and the instance of its path among the records.
+struct PathSlice {
+    record: ShapeRecord,
+    instance: u32,
+}
+
+// What the slices of a path share.
+struct PathFill {
+    // The brush, the flags, the placement and the instance.
+    words: vec4<u32>,
+    color: vec4<u32>,
+}
+
+// The fill of the path that a side names: a row of the brush table, or in a
+// stored run the path's record, whose columns stand behind the brushes.
+fn path_fill(path: u32) -> PathFill {
+    if (SHAPE_TIER == TIER_STORE) {
+        let body = u32(uniforms.bodies_start) + path * 4u;
+        let words = brush_words[body + 2u];
+        return PathFill(
+            vec4<u32>(words.z, words.y, 0u, path),
+            brush_words[body + 1u],
+        );
+    }
+    let row = path * 3u;
+    return PathFill(brush_words[row], brush_words[row + 1u]);
+}
+
+// The slice between two sides.
+fn path_slice(input: SliceSides) -> PathSlice {
+    let fill = path_fill(input.near.w & SIDE_PATH_MASK);
+    let open = ((input.near.w >> SIDE_OPEN_SHIFT) & 3u) << RECORD_JOIN_SHIFT;
+    let ends = select(0u, RECORD_ARC_DEGENERATE, (input.near.w & SIDE_ENDS) != 0u);
+    let near = bitcast<vec3<f32>>(input.near.xyz);
+    let far = bitcast<vec3<f32>>(input.far.xyz);
+    return PathSlice(
+        ShapeRecord(
+            vec4<f32>(0.0),
+            vec4<f32>(0.0),
+            bitcast<vec4<f32>>(fill.color),
+            0.0,
+            fill.words.y | open | ends,
+            fill.words.x,
+            fill.words.z,
+            vec4<f32>(near.y, far.y, near.z, far.z),
+            vec4<f32>(near.x, far.x, 0.0, 0.0),
+        ),
+        fill.words.w,
+    );
 }
 
 @vertex
-fn vs_record_gradient_slice(
+fn vs_side(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> VertexOutput {
+    let slice = path_slice(input);
+    return placed_record_vertex(slice.record, vertex_idx, slice.instance);
+}
+
+@vertex
+fn vs_side_solid(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> SolidOutput {
+    let slice = path_slice(input);
+    return solid_output(placed_record_vertex(slice.record, vertex_idx, slice.instance));
+}
+
+@vertex
+fn vs_side_slice(@builtin(vertex_index) vertex_idx: u32, input: SliceSides) -> SliceOutput {
+    let slice = path_slice(input);
+    return flat_slice_vertex(slice.record, vertex_idx, slice.instance).slice;
+}
+
+@vertex
+fn vs_side_gradient_slice(
     @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
+    input: SliceSides,
 ) -> GradientSliceOutput {
-    return gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+    let slice = path_slice(input);
+    return gradient_slice_vertex(slice.record, vertex_idx, slice.instance);
 }
 
 @vertex
-fn vs_record_rounded_slice(
+fn vs_side_rounded_slice(
     @builtin(vertex_index) vertex_idx: u32,
-    @builtin(instance_index) instance: u32,
-    input: ShapeRecordInput,
+    input: SliceSides,
 ) -> RoundedSliceOutput {
-    let slice = gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+    let of_path = path_slice(input);
+    let slice = gradient_slice_vertex(of_path.record, vertex_idx, of_path.instance);
     let clipped = (placement.flags & PLACEMENT_CLIPPED) != 0u;
     let clip = CornerClip(
         slice.clip_rect.xy + slice.clip_rect.zw * 0.5,
@@ -1315,13 +1361,7 @@ fn gradient_slice_vertex(record: ShapeRecord, vertex_idx: u32, instance: u32) ->
     let flat = flat_slice_vertex(record, vertex_idx, instance);
     let slice = flat.slice;
     if (SHAPE_DITHER & ((record.flags & RECORD_VERTEX_GRADIENT) != 0u)) {
-        let ramp = vertex_gradient_ramp(
-            record,
-            slice_brush_rect(record),
-            false,
-            placement.root_scale,
-            flat.position,
-        );
+        let ramp = vertex_gradient_ramp(record, false, flat.position);
         return GradientSliceOutput(
             slice.clip_position,
             ramp.first,
@@ -2168,12 +2208,6 @@ fn fs_solid(input: SolidOutput) -> @location(0) vec4<f32> {
     return fragment();
 }
 
-@fragment
-fn fs_clipped_fill(input: ClippedFillOutput) -> @location(0) vec4<f32> {
-    frag = full_from_clipped_fill(input);
-    return fragment();
-}
-
 // A pixel inside both the fill's corners and its clip's takes the colour
 // whole, as the full ladder would give it, without either distance field.
 @fragment
@@ -2182,6 +2216,14 @@ fn fs_rounded_fill(input: RoundedFillOutput) -> @location(0) vec4<f32> {
     let interior = input.interior;
     let inside = (p.x >= interior.x) & (p.x <= interior.z) & (p.y >= interior.y) & (p.y <= interior.w);
     if (!SHAPE_DISCARD & inside) {
+        // Never true for a pixel inside. A discard here keeps Mali's compiler
+        // from reading the ladder's vectors for the pixels that skip it
+        // (Mali-G76: 1.0 cycle in place of 1.5). Only the uniform floor gets
+        // it, where no pass has a depth buffer: against one, a program that
+        // can discard costs a Mali-G31 more.
+        if (!SHAPE_BANDS & (interior.x > interior.z)) {
+            discard;
+        }
         return input.color;
     }
     frag = full_from_rounded_fill(input);

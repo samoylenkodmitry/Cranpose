@@ -3,9 +3,12 @@
 # uses. The arguments name more components for the nightly. A toolchain that
 # already has them is left alone, so a job never asks static.rust-lang.org for a
 # channel it holds: one failed download there once failed every Mac job of a
-# merge (cd56ae67e, 2026-12-18). An install that fails is tried again.
+# merge (cd56ae67e, 2026-12-18). An install that fails is tried again. A
+# toolchain that an ended install left without its compiler goes first, because
+# rustup adds nothing to it.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/rustup_lock.sh"
 stable="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$SCRIPT_DIR/../../rust-toolchain.toml")"
 nightly="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$SCRIPT_DIR/../../rust-toolchain-nightly.toml")"
 attempts="${CRANPOSE_TOOLCHAIN_INSTALL_ATTEMPTS:-3}"
@@ -21,19 +24,34 @@ has_components() {
     done
 }
 
-ensure() {
-    local toolchain=$1 attempt
+is_whole() {
+    has_components "$1" cargo rustc rust-std
+}
+
+# Runs in a shell of its own, which holds the lock: another job may have
+# installed the toolchain in the meantime.
+install() (
+    local toolchain=$1 component args=()
     shift
-    if has_components "$toolchain" "$@"; then
+    hold_rustup_lock || return 1
+    if ! is_whole "$toolchain"; then
+        rustup toolchain uninstall "$toolchain" || true
+    elif has_components "$toolchain" "$@"; then
         return 0
     fi
-    local args=()
-    local component
     for component in "$@"; do
         args+=(--component "$component")
     done
+    rustup toolchain install --no-self-update "$toolchain" --profile minimal "${args[@]}"
+)
+
+ensure() {
+    local toolchain=$1 attempt
+    if is_whole "$toolchain" && has_components "$@"; then
+        return 0
+    fi
     for attempt in $(seq 1 "$attempts"); do
-        if "$SCRIPT_DIR/rustup_locked.sh" toolchain install --no-self-update "$toolchain" --profile minimal "${args[@]}"; then
+        if install "$@"; then
             return 0
         fi
         echo "install_toolchains: installing $toolchain failed (attempt $attempt of $attempts)" >&2

@@ -338,7 +338,8 @@ impl ops::Index<Handle<crate::Expression>> for FunctionInfo {
 }
 
 /// Disruptor of the uniform control flow.
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum UniformityDisruptor {
     #[error("Expression {0:?} produced non-uniform result, and control flow depends on it")]

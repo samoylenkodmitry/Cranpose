@@ -2,6 +2,8 @@
 
 use std::{sync::Arc, time::Duration};
 
+use super::{MediaByteSource, MediaByteSourceRef};
+
 /// The gain applied while another app is being heard over this one.
 ///
 /// Ducking rather than pausing is what the platforms ask for on a transient
@@ -141,8 +143,9 @@ impl SubtitleConfiguration {
 /// takes: `file:` and `content:` on Android, `file:` on desktop and iOS,
 /// `blob:` for a file the browser handed over, `http:` and `https:` everywhere.
 /// Handing the platform a URI is also what keeps a streamed item streaming
-/// instead of being read into memory first. In-memory byte sources are also
-/// supported via [`MediaItem::from_bytes`].
+/// instead of being read into memory first. [`MediaItem::from_bytes`] plays from
+/// memory. [`MediaItem::from_source`] plays bytes that the application brings
+/// while the item plays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MediaItem {
     /// The source of the item, such as `file:`, `content:`, `blob:`, `http:` or `https:`.
@@ -158,6 +161,8 @@ pub struct MediaItem {
     pub subtitle_configurations: Vec<SubtitleConfiguration>,
     /// Optional in-memory encoded media bytes when playing from memory rather than a URI.
     pub bytes: Option<Arc<[u8]>>,
+    /// Optional source of encoded media bytes that arrive while the item plays.
+    pub source: Option<MediaByteSourceRef>,
     /// The title, artist and artwork that the platform media session shows for the item.
     pub metadata: MediaMetadata,
 }
@@ -176,6 +181,18 @@ impl MediaItem {
         Self {
             mime_type: Some(mime_type.into()),
             bytes: Some(bytes.into()),
+            ..Self::default()
+        }
+    }
+
+    /// An item whose encoded bytes the application brings while it plays, and a MIME type hint.
+    pub fn from_source(
+        source: impl MediaByteSource + 'static,
+        mime_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            mime_type: Some(mime_type.into()),
+            source: Some(MediaByteSourceRef::new(source)),
             ..Self::default()
         }
     }

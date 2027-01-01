@@ -3,8 +3,10 @@ use std::{rc::Rc, sync::Arc};
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, CompositingStrategy, Density, Dp, GradientBlurDirection,
     GradientBlurProfile, GradientCutMaskSpec, GradientFadeMaskSpec, LayerShape, Px, RenderEffect,
-    RoundedCornerShape, RuntimeShader, TransformOrigin, gradient_blur_effect,
-    gradient_cut_mask_effect, gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
+    RoundedCornerShape, RuntimeShader, TransformOrigin,
+    float::is_finite_positive,
+    gradient_blur_effect, gradient_cut_mask_effect, gradient_fade_dst_out_effect,
+    rounded_alpha_mask_effect,
     space::{LayerSpace, Mat4, MeshSurface, MeshSurfaces, Scene3d},
 };
 
@@ -588,8 +590,8 @@ impl Modifier {
         corner_radius: f32,
         edge_feather: f32,
     ) -> Self {
-        let has_radius = corner_radius.is_finite() && corner_radius > 0.0;
-        let has_feather = edge_feather.is_finite() && edge_feather > 0.0;
+        let has_radius = is_finite_positive(corner_radius);
+        let has_feather = is_finite_positive(edge_feather);
         if !has_radius && !has_feather {
             return self;
         }

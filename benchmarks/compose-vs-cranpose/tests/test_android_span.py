@@ -61,6 +61,8 @@ if command[:1] == ['gfxinfo']:
     print('Uptime:', awake, 'Realtime:', booted)
 if command == ['thermalservice'] and 'FIXTURE_HANGS' in os.environ:
     time.sleep(60)
+if command == ['thermalservice'] and 'FIXTURE_THERMAL_S' in os.environ:
+    time.sleep(float(os.environ['FIXTURE_THERMAL_S']))
 if command[:2] == ['SurfaceFlinger', '--list']:
     print(os.environ['FIXTURE_LAYER'])
 elif command[:2] == ['SurfaceFlinger', '--latency']:
@@ -78,7 +80,11 @@ elif command[:2] == ['SurfaceFlinger', '--latency']:
 PIDOF = '#!/bin/sh\necho "$FIXTURE_PID"\n'
 # A Mali reader that only a signal ends.
 READER = '#!/bin/sh\nwhile :; do echo "M 1.0 1"; sleep 0.1; done\n'
-PS = '#!/bin/sh\necho "PID NAME"\necho "$FIXTURE_PID $FIXTURE_PACKAGE"\n'
+PS = '''#!/bin/sh
+if [ -n "$FIXTURE_PS_S" ]; then sleep "$FIXTURE_PS_S"; fi
+echo "PID NAME"
+echo "$FIXTURE_PID $FIXTURE_PACKAGE"
+'''
 
 
 def stand_in_tools(scratch):
@@ -111,7 +117,10 @@ class Phone(measure.Device):
     def window(self, *args):
         """The command that runs the script with `args`, and its environment."""
         script = self.folder / 'perf_window.sh'
-        script.write_text((BENCHMARK / 'perf_window.sh').read_text().replace('/data/local/tmp', str(self.folder)))
+        # This host's kernel keeps no clocks for a thread, so the app's come from a file.
+        script.write_text((BENCHMARK / 'perf_window.sh').read_text()
+                          .replace('/data/local/tmp', str(self.folder))
+                          .replace('/proc/$pid/task/*/time_in_state', f'{self.folder}/clocks/*'))
         env = dict(os.environ, PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}', FIXTURE_PID=str(self.pid),
                    FIXTURE_PACKAGE=self.package, FIXTURE_LAYER=self.layer, FIXTURE_FPS=str(FPS),
                    FIXTURE_STATE=str(self.folder))
@@ -127,7 +136,7 @@ class Phone(measure.Device):
             return f'    nowRTC={wall}=2026-12-22 nowELAPSED={booted}\nUptime: {awake} Realtime: {booted}\n'
         if args[:1] == ('pidof',):
             return str(self.pid)
-        if args == ('dumpsys', 'window'):
+        if args[:2] == ('dumpsys', 'window'):
             return f'mCurrentFocus=Window{{1a2b u0 {self.package}/dev.cranpose.android.CranposeActivity}}'
         return ''
 
@@ -135,13 +144,17 @@ class Phone(measure.Device):
         return ''
 
 
-def measured(run_s, interval):
+def measured(run_s, interval, app=('sleep', '60'), clocks=()):
     """One leg of `run_s` seconds on the stand-in phone, which reads its
-    counters each `interval` seconds; the run and the script's output."""
+    counters each `interval` seconds; the run and the script's output. The app
+    is the command `app`, and its threads ran at `clocks`, a text for each."""
     with tempfile.TemporaryDirectory() as folder:
         scratch = Path(folder)
         tools = stand_in_tools(scratch)
-        app = subprocess.Popen(['sleep', '60'])
+        (scratch / 'clocks').mkdir()
+        for thread, text in enumerate(clocks):
+            (scratch / 'clocks' / str(thread)).write_text(text)
+        app = subprocess.Popen(app)
         try:
             args = SimpleNamespace(run=run_s, interval=interval, load='default', extra='', started=time.monotonic(),
                                    clock_ticks=100, screenshots=False)
@@ -181,6 +194,22 @@ class WholeSpanTest(unittest.TestCase):
         self.assertEqual(len(run['fps_by_second']), int(run_s))
         self.assertLessEqual(max(run['frame_ms']), run_s * 1000)
         self.assert_counts_every_present(run, run_s)
+
+    @patch.dict(os.environ, FIXTURE_THERMAL_S='1.6', FIXTURE_PS_S='0.7')
+    def test_slow_device_queries_cannot_extend_the_cpu_window(self):
+        run, output = measured(1.0, 0.25, app=('sh', '-c', 'while :; do :; done'))
+        self.assert_counts_every_present(run, 1.0)
+        self.assertAlmostEqual(measure.measured_span_s(output), 1.0, delta=0.15)
+        self.assertLess(run['cpu_ms_per_frame'] * run['frames'], 1300)
+
+    def test_a_leg_tells_its_cpu_time_in_cycles_where_the_kernel_keeps_the_clocks(self):
+        # Three quarters of the time at 1 GHz and a quarter at 2 GHz.
+        clocks = ('cpu0\n500000 0\n1000000 200\ncpu6\n2000000 100\n', 'cpu0\n1000000 100\ncpu6\n2000000 0\n')
+        run, _ = measured(3.0, 0.5, app=('sh', '-c', 'while :; do :; done'), clocks=clocks)
+        self.assertGreater(run['cpu_ms_per_frame'], 10)
+        self.assertAlmostEqual(run['cpu_mcycles_per_frame'], run['cpu_ms_per_frame'] * 1.25, places=6)
+        self.assertEqual(list(run['cpu_mcycles_by_cores']), ['cpu0', 'cpu6'])
+        self.assertIsNone(measured(3.0, 0.5)[0]['cpu_mcycles_per_frame'])
 
     def page_run(self, said):
         """A run of 3 s of a page in Chrome that presents blank frames from

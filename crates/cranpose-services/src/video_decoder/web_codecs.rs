@@ -17,7 +17,7 @@ use web_time::Instant;
 
 use super::{
     AccessUnit, ColorPrimaries, ColorRange, ColorTransfer, CropRect, DecodeOrder, DecoderConfig,
-    DecoderError, DecoderOutput, VideoCodec, VideoColorInfo, VideoFrame, VideoRotation,
+    DecoderError, DecoderOutput, VideoCodec, VideoColorInfo, VideoFrame,
     admission::Admission,
     annex_b::AccessUnitNals,
     frame_queue::{FrameQueue, Frames},
@@ -71,7 +71,6 @@ struct Shared {
     live: Arc<AtomicUsize>,
     depth: usize,
     order: DecodeOrder,
-    rotation: VideoRotation,
     config_color: Option<VideoColorInfo>,
     stream_meta: Mutex<StreamMetadata>,
 }
@@ -109,12 +108,11 @@ impl Backend {
         };
         let depth = depth.max(2);
         let shared = Arc::new(Shared {
-            queue: Arc::new(FrameQueue::new(depth, 0)),
+            queue: Arc::new(FrameQueue::new(depth, 0).with_rotation(rotation)),
             pending: Mutex::new(PendingUnits::new()),
             live: Arc::new(AtomicUsize::new(0)),
             depth,
             order,
-            rotation,
             config_color: color,
             stream_meta: Mutex::new(StreamMetadata::default()),
         });
@@ -304,12 +302,14 @@ fn handle_output(shared: &Shared, frame: web_sys::VideoFrame) {
     };
     let info = PendingUnit::into_frame_info(unit, pts_us);
     let image = Image::from_video_frame(frame, Some(&shared.live));
+    let stream = *shared.stream_meta.lock();
     let video_frame = VideoFrame::new(
         info,
         (coded_w, coded_h),
         crop,
         color,
-        shared.rotation,
+        stream.chroma_location.unwrap_or_default(),
+        shared.queue.rotation(),
         image,
     );
     let mut frames = shared.queue.frames.lock();

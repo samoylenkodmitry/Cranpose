@@ -2,12 +2,9 @@ use cranpose_services::{
     HostController, MediaCommand, PlatformDirectories, clear_application_id, clear_host_controller,
     observe_media_commands, set_application_id, set_host_controller,
 };
-use zbus::{
-    blocking::{Proxy, fdo::PropertiesProxy},
-    names::InterfaceName,
-};
 
 use super::*;
+use crate::dbus::{Destination, decode::Received};
 
 #[test]
 fn an_app_name_becomes_one_bus_name_element() {
@@ -26,23 +23,15 @@ fn a_stopped_or_closed_item_reads_as_stopped() {
     assert_eq!(status_name(None), "Stopped");
 }
 
-// Runs under `just mpris`, which provides a disposable session bus.
+// Runs under `just session-bus`, which provides a disposable session bus.
 #[test]
 #[ignore = "requires a session bus"]
 fn a_client_reads_the_playing_item_and_its_commands_reach_the_app() {
     let scratch = crate::test_scratch_dir("mpris");
     set_host_controller(Arc::new(ScratchHost(scratch.clone())));
     set_application_id("cranpose-mpris-test").expect("application id");
-    let shown = Arc::<Mutex<Shown>>::default();
     let name = bus_name("cranpose-mpris-test");
-    let connection = connect(&name, "MPRIS test", &shown).expect("the session bus");
-    let mut controls = Controls {
-        connection,
-        shown,
-        tracks: 0,
-        item: None,
-        cover: None,
-    };
+    let mut controls = Controls::connect(&name, "MPRIS test".to_owned()).expect("the session bus");
     let mut metadata = MediaMetadata::titled("Bus Song");
     metadata.artist = "Artist".to_owned();
     metadata.duration = Some(Duration::from_secs(90));
@@ -53,37 +42,51 @@ fn a_client_reads_the_playing_item_and_its_commands_reach_the_app() {
         position: Duration::ZERO,
     }));
 
-    let client = Connection::session().expect("a client connection");
-    let properties = (|| {
-        PropertiesProxy::builder(&client)
-            .destination(name.as_str())?
-            .path(PATH)?
-            .build()
-    })()
-    .expect("the player's properties");
-    let player = InterfaceName::from_static_str(PLAYER).expect("interface name");
-    let read = |property: &str| properties.get(player.clone(), property).expect(property);
+    let mut client = Connection::open(&BusAddress::session()).expect("a client connection");
+    let mut read = |property: &str| {
+        let properties = Destination {
+            name: &name,
+            path: PATH,
+            interface: "org.freedesktop.DBus.Properties",
+        };
+        client
+            .call(properties, "Get", &(PLAYER, property))
+            .expect(property)
+    };
+    let text = |reply: &Message| {
+        let (value,): (Received<'_>,) = reply.read().expect("a variant");
+        value.get::<String>().expect("a text")
+    };
 
-    assert_eq!(String::try_from(read("PlaybackStatus")).unwrap(), "Playing");
-    let metadata = HashMap::<String, OwnedValue>::try_from(read("Metadata")).unwrap();
-    let text = |key: &str| String::try_from(metadata[key].try_clone().unwrap()).unwrap();
-    assert_eq!(text("xesam:title"), "Bus Song");
-    assert_eq!(
-        i64::try_from(&metadata["mpris:length"]).unwrap(),
-        90_000_000
-    );
-    let cover = text("mpris:artUrl");
+    assert_eq!(text(&read("PlaybackStatus")), "Playing");
+    let reply = read("Metadata");
+    let (metadata,): (Received<'_>,) = reply.read().expect("a variant");
+    let Dict(metadata) = metadata
+        .get::<Dict<&str, Received<'_>>>()
+        .expect("a dictionary");
+    let value = |key: &str| {
+        let found = metadata.iter().find(|(name, _)| *name == key);
+        found.expect(key).1
+    };
+    assert_eq!(value("xesam:title").get(), Some("Bus Song"));
+    assert_eq!(value("mpris:length").get(), Some(90_000_000_i64));
+    let cover: String = value("mpris:artUrl").get().expect("the cover");
     assert!(cover.starts_with("file://"), "{cover}");
 
     let heard = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&heard);
     let _observer = observe_media_commands(move |command| lock_commands(&sink).push(command));
-    let methods = Proxy::new(&client, name.as_str(), PATH, PLAYER).expect("player proxy");
-    methods.call_method("Next", &()).expect("Next");
+    let player = Destination {
+        name: &name,
+        path: PATH,
+        interface: PLAYER,
+    };
+    let mut caller = Connection::open(&BusAddress::session()).expect("a client connection");
+    caller.call(player, "Next", &()).expect("Next");
     assert_eq!(*lock_commands(&heard), [MediaCommand::Next]);
 
     controls.show(None);
-    assert_eq!(String::try_from(read("PlaybackStatus")).unwrap(), "Stopped");
+    assert_eq!(text(&read("PlaybackStatus")), "Stopped");
     let path = cover.trim_start_matches("file://");
     assert!(
         !Path::new(path).exists(),
