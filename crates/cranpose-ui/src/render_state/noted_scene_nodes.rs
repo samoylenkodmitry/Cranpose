@@ -57,11 +57,14 @@ impl<T: NotedNode> NotedSceneNodes<T> {
 
     // Moves the nodes into `output`, dropping what `output` held.
     pub(super) fn take_into(&mut self, output: &mut Vec<T>) {
-        output.clear();
         if self.nodes.is_empty() {
+            // A caller can drain a quiet pass into the previous pass's list.
+            // Give its storage back to the next pass before the caller leaves.
             trim_spare(&mut self.nodes, 0);
+            self.recycle(output);
             return;
         }
+        output.clear();
         self.take += 1;
         trim_spare(output, self.nodes.len());
         std::mem::swap(&mut self.nodes, output);
