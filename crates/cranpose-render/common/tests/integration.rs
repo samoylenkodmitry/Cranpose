@@ -5,6 +5,7 @@ mod annotated_text_baselines;
 mod app_supplied_font_raster;
 mod background_churn;
 mod background_redraws;
+mod byte_blend;
 mod color_glyphs;
 mod compact_scene_storage;
 mod dirty_update_order;

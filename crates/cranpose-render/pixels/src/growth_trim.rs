@@ -18,7 +18,8 @@ pub(crate) fn trim(picture: &mut Picture) {
     scene.images.trim_growth_slack();
     scene.texts.trim_growth_slack();
     scene.shadows.trim_growth_slack();
-    scene.backdrop_blurs.trim_growth_slack();
+    scene.backdrops.trim_growth_slack();
+    scene.under_corners.take();
     scene.order.trim_growth_slack();
     scene.subtrees.trim_growth_slack();
     scene.passed_down.trim_growth_slack();

@@ -4,7 +4,10 @@ use cranpose_render_common::{scene_store::LayerRef, style_shared::scale_corner_r
 use cranpose_ui_graphics::{CornerRadii, GraphicsLayer, LayerShape, Rect, RenderEffect};
 
 use super::RasterLayerMapping;
-use crate::scene::{BackdropBlurDraw, RasterScene};
+use crate::{
+    backdrop::{BackdropDraw, BackdropWork},
+    scene::RasterScene,
+};
 
 pub(super) fn is_backdrop_effect_supported(effect: &RenderEffect) -> bool {
     matches!(effect, RenderEffect::Blur { .. })
@@ -25,7 +28,7 @@ pub(super) fn extract_backdrop_blur(effect: &RenderEffect) -> Option<(f32, f32)>
     }
 }
 
-fn resolve_layer_radii(
+pub(super) fn resolve_layer_radii(
     layer: &GraphicsLayer,
     local_bounds: Rect,
     scale_x: f32,
@@ -67,12 +70,11 @@ pub(super) fn push_backdrop_blur_of(
         mapping.scale_x,
         mapping.scale_y,
     );
-    scene.push_backdrop_blur(BackdropBlurDraw {
+    scene.push_backdrop(BackdropDraw {
         rect: mapping.transformed_bounds,
         snap_anchor: None,
         radii,
         clip: visual_clip,
-        radius_x,
-        radius_y,
+        work: BackdropWork::Blur { radius_x, radius_y },
     });
 }

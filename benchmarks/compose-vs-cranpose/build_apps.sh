@@ -185,7 +185,7 @@ rust_app() {
 # cores by default) build at once, each in a target of its own. A lane's
 # output follows when it ends.
 lanes=${PERF_BUILD_LANES:-$(( ($(getconf _NPROCESSORS_ONLN) + 2) / 3 ))}
-lane_jobs=()
+lane_names=()
 
 # usage: in_lane NAME COMMAND...
 in_lane() {
@@ -195,18 +195,26 @@ in_lane() {
         sleep 1
     done
     mkdir -p "$cache/lanes"
-    "$@" > "$cache/lanes/$name.out" 2>&1 &
-    lane_jobs+=("$name:$!")
+    rm -f "$cache/lanes/$name.built"
+    ("$@"; : > "$cache/lanes/$name.built") > "$cache/lanes/$name.out" 2>&1 &
+    lane_names+=("$name")
 }
 
-# Waits for every lane, prints each one's output and fails when one failed.
+# Waits for every lane, prints each one's output and fails when one failed. A
+# lane that did its work leaves a file, since bash forgets the status of a job
+# as soon as the system gives the job's number to another process, which the
+# compilers of half an hour make likely.
 lanes_done() {
-    local entry failed=0
-    for entry in ${lane_jobs[@]+"${lane_jobs[@]}"}; do
-        wait "${entry##*:}" || failed=1
-        cat "$cache/lanes/${entry%%:*}.out"
+    local name failed=0
+    wait
+    for name in ${lane_names[@]+"${lane_names[@]}"}; do
+        cat "$cache/lanes/$name.out"
+        if [[ ! -e $cache/lanes/$name.built ]]; then
+            echo "$name: its build stopped"
+            failed=1
+        fi
     done
-    lane_jobs=()
+    lane_names=()
     return "$failed"
 }
 
