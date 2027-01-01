@@ -185,8 +185,12 @@ fn compose(canvas: &mut [u8], stride: usize, frame: &Frame<'_>) -> Result<Vec<u8
         let begin = (top + y) * stride + left;
         let range = begin..begin + row;
         let output = &mut shown[range.clone()];
-        let (pixels, _) = output.as_chunks_mut::<4>();
-        for (pixel, rgba) in pixels.iter_mut().zip(patch.as_chunks::<4>().0) {
+        for (pixel, rgba) in output
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(patch.as_chunks::<4>().0)
+        {
             if rgba[3] != 0 {
                 *pixel = *rgba;
             }
