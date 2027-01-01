@@ -72,7 +72,7 @@ fn share_at(x: u32, y: u32) -> f32 {
 }
 
 pub(super) fn assert_gradient_decorations_frame(pixels: &[u8], width: u32, height: u32) {
-    assert_eq!((width, height), (WIDTH, HEIGHT));
+    assert_eq!((width, height), (WIDTH, HEIGHT), "the picture's size");
     // The pixels that the ink covers whole: red and blue make one full channel.
     let covered = |x: u32, y: u32| {
         let [red, green, blue, _] = sample_pixel(pixels, WIDTH, x, y);
