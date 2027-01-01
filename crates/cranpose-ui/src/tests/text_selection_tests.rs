@@ -151,56 +151,64 @@ fn selection_handle_dots_sit_on_the_correct_side_of_the_line() {
     }
 }
 
+const fn at(y: f32) -> Point {
+    Point::new(50.0, y)
+}
+
 #[test]
 fn start_handle_grab_never_drifts() {
-    let mut grab = HandleGrabOffset::begin_for(108.0, 100.0, false);
-    assert_eq!(grab.track(108.0), 8.0);
-    assert_eq!(grab.track(160.0), 8.0, "no drift on long downward travel");
+    let mut grab = HandleGrabOffset::begin_for(at(108.0), at(100.0), false);
+    assert_eq!(grab.track(at(108.0)), at(116.0));
+    assert_eq!(
+        grab.track(at(160.0)),
+        at(168.0),
+        "no drift on long downward travel"
+    );
     assert_eq!(grab.drift_progress(), 0.0);
 }
 
 #[test]
 fn grab_offset_has_follow_drift_and_strict_phases() {
-    let mut grab = HandleGrabOffset::begin(108.0, 100.0);
-    assert_eq!(grab.bias(), 8.0);
+    let mut grab = HandleGrabOffset::begin(at(108.0), at(100.0));
+    assert_eq!(grab.tip(at(100.0)), at(108.0));
+    assert_eq!(
+        grab.track(at(108.0)),
+        at(116.0),
+        "initial travel follows exactly"
+    );
 
-    let direct_bias = grab.track(108.0);
-    assert_eq!(direct_bias, 8.0, "initial travel follows exactly");
-    assert_eq!(108.0 + direct_bias, 116.0);
-
-    let drifting_bias = grab.track(132.0);
-    assert!(drifting_bias < 8.0 && drifting_bias > grab_bias_full_view());
+    let drifting = grab.track(at(132.0)).y - 132.0;
+    assert!(drifting < 8.0 && drifting > grab_bias_full_view());
     assert!((0.0..1.0).contains(&grab.drift_progress()));
 
-    assert_eq!(grab.track(156.0), grab_bias_full_view());
+    assert_eq!(grab.track(at(156.0)), at(156.0 + grab_bias_full_view()));
     assert_eq!(grab.drift_progress(), 1.0);
-    assert_eq!(grab.track(220.0), grab_bias_full_view());
+    assert_eq!(grab.track(at(220.0)), at(220.0 + grab_bias_full_view()));
 }
 
 #[test]
 fn grab_offset_is_cadence_independent_and_never_unwinds() {
-    let mut single = HandleGrabOffset::begin(108.0, 100.0);
-    single.track(140.0);
+    let mut single = HandleGrabOffset::begin(at(108.0), at(100.0));
+    single.track(at(140.0));
 
-    let mut sampled = HandleGrabOffset::begin(108.0, 100.0);
+    let mut sampled = HandleGrabOffset::begin(at(108.0), at(100.0));
     for y in [104.0, 109.0, 116.0, 130.0, 140.0] {
-        sampled.track(y);
+        sampled.track(at(y));
     }
-    assert_eq!(sampled.bias(), single.bias());
+    assert_eq!(sampled.tip(Point::ZERO), single.tip(Point::ZERO));
     assert_eq!(sampled.drift_progress(), single.drift_progress());
 
-    let migrated = sampled.bias();
-    sampled.track(90.0);
+    let migrated = sampled.tip(Point::ZERO);
+    sampled.track(at(90.0));
     assert_eq!(
-        sampled.bias(),
+        sampled.tip(Point::ZERO),
         migrated,
         "upward travel cannot unwind drift"
     );
 
     let deep = grab_bias_full_view() - 10.0;
-    let mut already_visible = HandleGrabOffset::begin(deep, 0.0);
-    already_visible.track(100.0);
-    assert_eq!(already_visible.bias(), deep);
+    let mut already_visible = HandleGrabOffset::begin(at(deep), at(0.0));
+    assert_eq!(already_visible.track(at(100.0)), at(100.0 + deep));
 }
 
 #[test]

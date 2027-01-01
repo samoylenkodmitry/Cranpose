@@ -3,22 +3,22 @@ use crate::text::AnnotatedString;
 
 #[test]
 fn handle_grab_bias_reads_the_live_tip_not_a_snapshot() {
-    let tip_y: Rc<Cell<f32>> = Rc::new(Cell::new(100.0));
+    let live_tip = Rc::new(Cell::new(Point::new(40.0, 100.0)));
     let drag_bias: Rc<Cell<Option<HandleGrabOffset>>> = Rc::new(Cell::new(None));
     let grab = {
-        let tip_y = Rc::clone(&tip_y);
+        let live_tip = Rc::clone(&live_tip);
         let drag_bias = Rc::clone(&drag_bias);
-        move |finger_y: f32| {
-            track_handle_grab(&drag_bias, HandleKind::SelectionEnd, tip_y.get(), finger_y)
+        move |finger: Point| {
+            track_handle_grab(&drag_bias, HandleKind::SelectionEnd, live_tip.get(), finger)
         }
     };
 
-    tip_y.set(148.0);
-    let bias = grab(160.0);
+    let moved = Point::new(90.0, 148.0);
+    live_tip.set(moved);
     assert_eq!(
-        bias,
-        148.0 - 160.0,
-        "the grab bias must anchor on the handle's CURRENT line"
+        grab(Point::new(80.0, 160.0)),
+        moved,
+        "the grab must hold the handle where it stands now"
     );
 }
 use std::sync::Arc;
