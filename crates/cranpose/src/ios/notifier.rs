@@ -9,20 +9,27 @@ use std::{
 };
 
 use block2::RcBlock;
-use cranpose_services::{Notifier, NotifyRequest, publish_opened_link, set_platform_notifier};
+use cranpose_services::{
+    NotificationAction, NotificationCategory, NotificationInput, NotificationResponse,
+    NotificationSound, Notifier, NotifyRequest, notification_categories,
+    publish_notification_response, publish_opened_link, set_platform_notifier,
+};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{Bool, ProtocolObject},
 };
 use objc2_foundation::{
-    NSArray, NSError, NSMutableDictionary, NSObject, NSObjectProtocol, NSString,
+    NSArray, NSError, NSMutableDictionary, NSObject, NSObjectProtocol, NSSet, NSString,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
-    UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationAction, UNNotificationActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier,
+    UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 
 const LINK_KEY: &str = "dev.cranpose.notification.link";
@@ -56,6 +63,23 @@ pub(crate) fn refresh_allowed() {
 struct IosNotifier;
 
 impl Notifier for IosNotifier {
+    fn set_categories(&self, groups: &[NotificationCategory]) {
+        let categories: Vec<_> = groups
+            .iter()
+            .map(|group| {
+                let actions: Vec<_> = group.actions.iter().map(notification_action).collect();
+                UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                    &NSString::from_str(&group.id),
+                    &NSArray::from_retained_slice(&actions),
+                    &NSArray::new(),
+                    UNNotificationCategoryOptions::empty(),
+                )
+            })
+            .collect();
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setNotificationCategories(&NSSet::from_retained_slice(&categories));
+    }
+
     fn request_permission(&self) {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let options = UNAuthorizationOptions::Alert
@@ -81,6 +105,71 @@ impl Notifier for IosNotifier {
         center.removePendingNotificationRequestsWithIdentifiers(&ids);
         center.removeDeliveredNotificationsWithIdentifiers(&ids);
     }
+}
+
+fn notification_action(action: &NotificationAction) -> Retained<UNNotificationAction> {
+    let id = NSString::from_str(&action.id);
+    let title = NSString::from_str(&action.title);
+    let options = UNNotificationActionOptions::AuthenticationRequired;
+    match &action.input {
+        NotificationInput::Button => UNNotificationAction::actionWithIdentifier_title_options(
+            &id, &title, options,
+        ),
+        NotificationInput::Text { send, placeholder } => {
+            UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                &id, &title, options, &NSString::from_str(send), &NSString::from_str(placeholder),
+            ).into_super()
+        }
+    }
+}
+
+fn deliver_response(response: &UNNotificationResponse) {
+    let request = response.notification().request();
+    if request.trigger().is_some() {
+        return;
+    }
+    let id = response.actionIdentifier();
+    // SAFETY: UserNotifications exports immutable identifiers for these reserved actions.
+    let (open, dismissed) = unsafe {
+        (
+            UNNotificationDefaultActionIdentifier,
+            UNNotificationDismissActionIdentifier,
+        )
+    };
+    if *id == *open {
+        if let Some(link) = notification_link(&request) {
+            publish_opened_link(link);
+        }
+        return;
+    }
+    let category = request.content().categoryIdentifier().to_string();
+    if *id == *dismissed || category.is_empty() {
+        return;
+    }
+    let action_id = id.to_string();
+    let text = response
+        .downcast_ref::<UNTextInputNotificationResponse>()
+        .map(|answer| answer.userText().to_string());
+    if text.as_deref().is_some_and(|reply| reply.trim().is_empty()) {
+        return;
+    }
+    // The system may wake the process before the application registers its categories.
+    if let Some(groups) = notification_categories()
+        && !groups.iter().any(|group| {
+            group.id == category
+                && group.actions.iter().any(|action| {
+                    action.id == action_id
+                        && matches!(action.input, NotificationInput::Text { .. }) == text.is_some()
+                })
+        })
+    {
+        return;
+    }
+    publish_notification_response(NotificationResponse {
+        notification_id: request.identifier().to_string(),
+        action_id,
+        text,
+    });
 }
 
 fn install_delegate() {
@@ -121,12 +210,7 @@ define_class!(
             response: &UNNotificationResponse,
             completion: &block2::DynBlock<dyn Fn()>,
         ) {
-            // SAFETY: UserNotifications exports this immutable system action identifier.
-            if *response.actionIdentifier() == *unsafe { UNNotificationDefaultActionIdentifier }
-                && let Some(link) = notification_link(&response.notification().request())
-            {
-                publish_opened_link(link);
-            }
+            deliver_response(response);
             completion.call(());
         }
     }
@@ -146,7 +230,18 @@ pub fn notification_request(request: &NotifyRequest) -> Retained<UNNotificationR
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&request.title));
     content.setBody(&NSString::from_str(&request.body));
-    content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if let Some(category) = &request.category {
+        content.setCategoryIdentifier(&NSString::from_str(category));
+    }
+    match &request.sound {
+        NotificationSound::Silent => {}
+        NotificationSound::Named(name) if !name.is_empty() && !name.contains(['/', '\\']) => {
+            content.setSound(Some(&UNNotificationSound::soundNamed(&NSString::from_str(
+                name,
+            ))));
+        }
+        _ => content.setSound(Some(&UNNotificationSound::defaultSound())),
+    }
     if let Some(link) = &request.deeplink {
         let info: Retained<NSMutableDictionary> = NSMutableDictionary::new();
         let key = NSString::from_str(LINK_KEY);

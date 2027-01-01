@@ -160,6 +160,7 @@ ios = [
     "dep:oslog",
 ]
 android = [
+    "dep:serde_json",
     "cranpose-platform-android",
     "cranpose-render-wgpu?/backend-gles",
     "cranpose-services/uri-android",
@@ -1053,6 +1054,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, optional
     "block2",
     "UNUserNotificationCenter",
     "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
     "UNNotificationRequest",
     "UNNotificationContent",
     "UNNotificationResponse",

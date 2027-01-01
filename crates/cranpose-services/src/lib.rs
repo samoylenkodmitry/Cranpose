@@ -68,6 +68,7 @@ mod native_http_client;
 pub mod navigation;
 pub mod network_request;
 pub mod network_status;
+pub mod notification_actions;
 pub mod notifier;
 pub mod opened_links;
 pub mod passkeys;
@@ -410,6 +411,12 @@ pub use network_request::{
 pub use network_status::{
     Connectivity, Metering, NetworkMonitor, NetworkMonitorRef, NetworkStatus,
     clear_platform_network_monitor, network_monitor, network_status, set_platform_network_monitor,
+};
+pub use notification_actions::{
+    NotificationAction, NotificationCategory, NotificationInput, NotificationResponse,
+    NotificationSound, clear_notification_responses, notification_categories,
+    observe_notification_responses, publish_notification_response, rememberNotificationResponses,
+    set_notification_categories,
 };
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
