@@ -45,8 +45,9 @@ pub fn visit_text_backgrounds(
 /// Calls `visit` with each line `layout`'s text draws under or through its
 /// glyphs, in layout pixels from its top left corner, with its brush: where
 /// the font of the run under it places its underline and its line through
-/// the text. Glyphs whose style names no color draw their lines in
-/// `fallback`.
+/// the text. A gradient lies over the whole layout, as the glyphs' does, with
+/// its points counted from the corner of the line. Glyphs whose style names no
+/// color draw their lines in `fallback`.
 pub fn visit_text_lines(
     layout: &TextLayout,
     text: StyledTextRef<'_>,
@@ -64,6 +65,12 @@ pub fn visit_text_lines(
     {
         return;
     }
+    let painted = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: layout.width(),
+        height: layout.height(),
+    };
     let mut rects = Vec::new();
     visit_span_styles(text, style, |range, merged| {
         let Some(decoration) = merged
@@ -93,7 +100,8 @@ pub fn visit_text_lines(
                     width: rect.width,
                     height: thickness * scale,
                 };
-                visit(decoration_rect, &brush);
+                let area = painted.translate(-decoration_rect.x, -decoration_rect.y);
+                visit(decoration_rect, &brush.clone().over(area));
             };
             if decoration.contains(TextDecoration::UNDERLINE) {
                 line_rect(metrics.underline_top, metrics.underline_thickness);
