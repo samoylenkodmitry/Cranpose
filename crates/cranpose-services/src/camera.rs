@@ -154,7 +154,7 @@ impl CameraFrame {
                 let pixel = &mut rgba[dst..dst + 4];
                 match self.format {
                     FrameFormat::Rgba8 => {
-                        pixel.copy_from_slice(&self.bytes[source * 4..source * 4 + 4])
+                        pixel.copy_from_slice(&self.bytes[source * 4..source * 4 + 4]);
                     }
                     FrameFormat::Rgb8 => {
                         pixel[..3].copy_from_slice(&self.bytes[source * 3..source * 3 + 3]);
