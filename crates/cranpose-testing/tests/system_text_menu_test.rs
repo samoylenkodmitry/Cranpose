@@ -209,9 +209,11 @@ fn the_menu_of_the_system_leaves_with_the_focus() {
     assert_eq!(form.requests().len(), 1);
 }
 
+type KeyboardEdit = fn(&mut Form) -> bool;
+
 #[test]
 fn the_menu_of_the_system_leaves_when_the_keyboard_changes_the_text() {
-    let edits: [(&str, fn(&mut Form) -> bool); 4] = [
+    let edits: [(&str, KeyboardEdit); 4] = [
         ("a composition", |form| {
             let shell = form.robot.shell_mut();
             shell.on_ime_preedit("z", Some((1, 1)))
