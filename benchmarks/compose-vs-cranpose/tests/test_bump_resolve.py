@@ -20,6 +20,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cranpose_build_stub import CARGO_INSTALL
+
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
 SPEC = importlib.util.spec_from_file_location('versions', BENCHMARK / 'versions.py')
@@ -186,8 +188,7 @@ with open(record, 'r+') as handle:
 # writes the app's program, holding the pin it built with, unless the app
 # pins the version `bump` moved it to. Such a build starts WRITER, waits
 # until it holds the record half written, and fails.
-CARGO = """#!/bin/sh
-[ "$1" = build ] || exit 0
+CARGO = "#!/bin/sh\n" + CARGO_INSTALL + """[ "$1" = build ] || exit 0
 app=$(basename "$PWD")
 app=${app%-app}
 for moved in $FIXTURE_MOVED; do
@@ -265,6 +266,7 @@ class BuildAppsRevertTest(unittest.TestCase):
             self.assertEqual({app: entry['reverted'] for app, entry in json.loads(record.read_text()).items()},
                              {app: True for app in MOVED})
             self.assertTrue((here / 'egui-app/target/release/perf-compare-egui').exists())
+            self.assertTrue((here / 'cranpose-app/target/release/perf-compare').exists())
 
 if __name__ == '__main__':
     unittest.main()

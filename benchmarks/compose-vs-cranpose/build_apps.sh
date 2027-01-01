@@ -40,6 +40,8 @@ fi
 cache=${PERF_BUILD_CACHE:-$default_cache}
 mode=${1:?usage: build_apps.sh desktop | android DIR | release TAG | browser DIR | cranpose-page DIR | linux}
 mkdir -p "$cache"
+# The cranpose-build release that links Cranpose's Linux app.
+cranpose_build=0.7.5
 
 export PATH="$cache/flutter/bin:$HOME/flutter/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
 export DOTNET_ROOT=${DOTNET_ROOT:-$cache/dotnet}
@@ -158,11 +160,30 @@ cargo_app() {
     (cd "$here/$1" && env -u CARGO_TARGET_DIR cargo build --release)
 }
 
+# Cranpose's desktop app in folder $1, built into target $2. On Linux
+# cranpose-build links it, as the guide builds a Linux release.
+cranpose_desktop() {
+    local app=$1 target=$2
+    if [[ $(uname) != Linux ]]; then
+        (cd "$app" && CARGO_TARGET_DIR="$target" cargo build --release)
+        return
+    fi
+    local tool=$cache/cranpose-build-$cranpose_build
+    if [[ ! -x $tool/bin/cranpose-build ]]; then
+        cargo install --quiet --locked --root "$tool" \
+            --git https://github.com/samoylenkodmitry/cranpose-build --tag "v$cranpose_build" cranpose-build
+    fi
+    rm -rf "$target/package"
+    "$tool/bin/cranpose-build" build --platform linux --release --manifest-path "$app/Cargo.toml" \
+        --target-dir "$target" --output-dir "$target/package"
+    install -D "$target/x86_64-unknown-linux-gnu/release/perf-compare" "$target/release/perf-compare"
+}
+
 # Cranpose's app reads the whole workspace, which moves every night.
 cranpose_app() {
     step cranpose
     rust_target cranpose-app
-    cargo_app cranpose-app
+    cranpose_desktop "$here/cranpose-app" "$cache/targets/cranpose-app"
 }
 
 # Each other Rust app, unless what it reads did not change. perf-data holds
@@ -552,7 +573,7 @@ release)
     fi
     step "cranpose $tag"
     mkdir -p "$cache/targets/cranpose-release"
-    (cd "$app" && CARGO_TARGET_DIR="$cache/targets/cranpose-release" cargo build --release)
+    cranpose_desktop "$app" "$cache/targets/cranpose-release"
     # The desktop screens the release's app knows, which desktop.py runs it on.
     {
         echo gauntlet

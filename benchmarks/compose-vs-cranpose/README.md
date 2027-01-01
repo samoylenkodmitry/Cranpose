@@ -1094,6 +1094,9 @@ reason the failure of each of its starts, and the dashboard shows the reason
 in its row. Skjár's app needs Odin's compiler: `skjar-app/build.sh` builds it
 from source at the tag it pins, with the newest LLVM from 17 to 22 on the
 machine. The build cache keeps the compiler.
+`cranpose-build` links Cranpose's Linux app, as the
+[guide](../../docs/guide.md#get-the-optimizations-of-the-measured-apps) builds a
+Linux release. `build_apps.sh` installs the release of the tool that it names.
 Each app starts as `mangohud APP`, as MangoHud's README starts any app:
 MangoHud's Vulkan layer attaches to a Vulkan app and its OpenGL hooks to a GL
 one, and each leg records which one attached (`mangohud_attach`), which
