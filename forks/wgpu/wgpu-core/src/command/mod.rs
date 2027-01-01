@@ -691,6 +691,11 @@ const COMMAND_BUFFERS: usize = 8;
 /// (Cranpose fork).
 pub(crate) const BARRIERS: usize = 4;
 
+// A shadow pass takes one offset or four. Keep as many as fit in
+// the two words that a spilled list uses for its pointer and length.
+const INLINE_OFFSETS: usize = size_of::<[usize; 2]>() / size_of::<wgt::DynamicOffset>();
+type DynamicOffsets = SmallVec<[wgt::DynamicOffset; INLINE_OFFSETS]>;
+
 /// A raw [`CommandEncoder`][rce], and the raw [`CommandBuffer`][rcb]s built from it.
 ///
 /// Each wgpu-core [`CommandBuffer`] owns an instance of this type, which is
@@ -1854,7 +1859,7 @@ pub struct BasePass<C, E> {
     ///
     /// Each successive `SetBindGroup` consumes the next
     /// [`num_dynamic_offsets`] values from this list.
-    pub dynamic_offsets: Vec<wgt::DynamicOffset>,
+    pub dynamic_offsets: DynamicOffsets,
 
     /// Strings used by debug instructions.
     ///
@@ -1869,7 +1874,7 @@ impl<C: Clone, E: Clone> BasePass<C, E> {
             label: label.as_deref().map(str::to_owned),
             error: None,
             commands: Vec::new(),
-            dynamic_offsets: Vec::new(),
+            dynamic_offsets: DynamicOffsets::new(),
             string_data: Vec::new(),
         }
     }
@@ -1879,7 +1884,7 @@ impl<C: Clone, E: Clone> BasePass<C, E> {
             label: label.as_deref().map(str::to_owned),
             error: Some(err),
             commands: Vec::new(),
-            dynamic_offsets: Vec::new(),
+            dynamic_offsets: DynamicOffsets::new(),
             string_data: Vec::new(),
         }
     }
@@ -2384,7 +2389,7 @@ impl BindGroupStateChange {
         &mut self,
         bind_group: &Option<Arc<BindGroup>>,
         index: u32,
-        dynamic_offsets: &mut Vec<u32>,
+        dynamic_offsets: &mut DynamicOffsets,
         offsets: &[wgt::DynamicOffset],
     ) -> bool {
         // For now never deduplicate bind groups with dynamic offsets.

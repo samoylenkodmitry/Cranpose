@@ -124,7 +124,7 @@ use crate::{
 
 use super::{
     draw::validate_mesh_draw_multiview, pass, render_command::ArcRenderCommand, DrawCommandFamily,
-    DrawKind,
+    DrawKind, DynamicOffsets,
 };
 
 /// Describes a [`RenderBundleEncoder`].
@@ -375,7 +375,7 @@ impl RenderBundleEncoder {
             pipeline: None,
             vertex: Default::default(),
             index: None,
-            flat_dynamic_offsets: Vec::new(),
+            flat_dynamic_offsets: DynamicOffsets::new(),
             device: Arc::clone(&self.device),
             commands: Vec::new(),
             buffer_memory_init_actions: Vec::new(),
@@ -1482,7 +1482,7 @@ impl RenderBundle {
                 label: desc.label.as_ref().map(|l| l.to_string()),
                 error: None,
                 commands: Vec::new(),
-                dynamic_offsets: Vec::new(),
+                dynamic_offsets: DynamicOffsets::new(),
                 string_data: Vec::new(),
             },
             is_depth_read_only: false,
@@ -1825,7 +1825,7 @@ struct State<'offsets> {
     /// [`dynamic_offsets`] list.
     ///
     /// [`dynamic_offsets`]: BasePass::dynamic_offsets
-    flat_dynamic_offsets: Vec<wgt::DynamicOffset>,
+    flat_dynamic_offsets: DynamicOffsets,
 
     device: Arc<Device>,
     commands: Vec<ArcRenderCommand>,

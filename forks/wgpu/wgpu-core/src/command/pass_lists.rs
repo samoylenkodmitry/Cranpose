@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use super::ArcRenderCommand;
+use super::{ArcRenderCommand, DynamicOffsets};
 use crate::lock::{rank, Mutex};
 
 /// The most lists kept: the passes of one frame wait for the encoder's
@@ -14,7 +14,7 @@ const ALWAYS_KEPT_COMMANDS: usize = 1024;
 #[derive(Default)]
 pub(super) struct PassList {
     pub(super) commands: Vec<ArcRenderCommand>,
-    pub(super) dynamic_offsets: Vec<wgt::DynamicOffset>,
+    pub(super) dynamic_offsets: DynamicOffsets,
 }
 
 /// The emptied lists of encoded render passes, owned by a `Device`: the next
