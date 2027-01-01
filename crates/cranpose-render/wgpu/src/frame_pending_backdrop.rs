@@ -31,6 +31,33 @@ pub(super) struct PendingBackdrop<'a> {
     pub(super) heavy: bool,
     pub(super) stage: usize,
     pub(super) support: Option<DeviceRect>,
+    // What the effect draws without its faint fringe. `None` where only the
+    // fringe shows.
+    pub(super) body: Option<DeviceRect>,
+    // The part of the capture that the body samples.
+    pub(super) reads: DeviceRect,
+}
+
+// The body of `effect` in `visible`, and the part of `capture_rect` that the
+// body samples.
+pub(super) fn body_and_reads(
+    effect: &RenderEffect,
+    layer_rect: DeviceRect,
+    visible: DeviceRect,
+    capture_rect: DeviceRect,
+    scale: f32,
+) -> (Option<DeviceRect>, DeviceRect) {
+    let fringe = effect.output_fringe();
+    if fringe <= 0.0 {
+        return (Some(visible), capture_rect);
+    }
+    let body = layer_rect.expand((effect.output_padding() - fringe) * scale);
+    let body = body.intersect(visible);
+    let reads = body
+        .map(|body| expanded_backdrop_rect(effect, body, Some(layer_rect), scale))
+        .and_then(|reads| reads.intersect(capture_rect))
+        .unwrap_or(capture_rect);
+    (body, reads)
 }
 
 impl PendingBackdrop<'_> {
@@ -115,6 +142,8 @@ pub(super) fn plan_backdrop<'a>(
         None => capture_bounds,
     };
     let capture_rect = expanded.intersect(reach).unwrap_or(visible).snap_out();
+    let shown = support.unwrap_or(visible);
+    let (body, reads) = body_and_reads(&backdrop.effect, layer_rect, shown, capture_rect, scale);
     Some(PendingBackdrop {
         z,
         alpha: backdrop.alpha,
@@ -131,5 +160,7 @@ pub(super) fn plan_backdrop<'a>(
         heavy: false,
         stage: 0,
         support,
+        body,
+        reads,
     })
 }

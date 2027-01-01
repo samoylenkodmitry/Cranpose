@@ -2,8 +2,16 @@
 // other outlines, a finger elsewhere in the window moves its light, and it draws the same bytes
 // with the folded pipeline of the material as with the general one.
 
-use cranpose_liquid::{Glass, GlassDynamics, GlassLean, GlassLens, GlassRipple, GlassSlosh};
-use support::{page::*, striped_glass::*};
+use cranpose_liquid::{
+    Glass, GlassDynamics, GlassLean, GlassLens, GlassRipple, GlassSlosh, LiquidModifierExt,
+    LiquidShape, LiquidTheme, LiquidThemeSpec,
+};
+use cranpose_ui_graphics::{Brush, Rect};
+use support::{
+    page::*,
+    page_pair::{PageRun, capture_page_pair},
+    striped_glass::*,
+};
 
 use crate::support;
 
@@ -136,4 +144,162 @@ fn a_drop_draws_the_same_with_its_own_pipeline_and_the_general_one() {
     ] {
         assert_general_pipeline_matches(page, what);
     }
+}
+
+const WIDE: (u32, u32) = (720, 720);
+// The page is dark down to here, and bright below.
+const SHORE: f32 = 150.0;
+
+// A panel of drop glass over most of the window.
+#[composable]
+fn WidePanelPage() {
+    LiquidTheme(LiquidThemeSpec::default(), || {
+        FramePage(WIDE.0, WIDE.1, Color::WHITE, || {
+            Box(
+                Modifier::empty().fill_max_size().draw_behind(|scope| {
+                    let sky = Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: scope.size().width,
+                        height: SHORE,
+                    };
+                    scope.draw_rect_at(sky, Brush::solid(Color::from_rgb_u8(20, 40, 80)));
+                }),
+                BoxSpec::default(),
+                || {
+                    let glass = card(Glass {
+                        lens: Some(LENS),
+                        ..Glass::clear()
+                    });
+                    Box(
+                        rect_modifier([20.0, 20.0, 680.0, 680.0]).glass_effect(glass),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                },
+            );
+        });
+    });
+}
+
+#[test]
+fn a_wide_panel_shows_what_lies_under_it_in_its_place() {
+    let run = || PageRun {
+        page: WidePanelPage,
+        toggle: None,
+    };
+    let Some(((frame, _), _)) = capture_page_pair(WIDE, run(), run()) else {
+        return;
+    };
+    let red = |y: u32| frame.pixels[((y * frame.width + WIDE.0 / 2) * 4) as usize];
+    let between = red(80).midpoint(red(400));
+    let bright = (80..400)
+        .find(|y| red(*y) > between)
+        .expect("the bright part");
+    assert!(
+        (bright as f32 - SHORE).abs() <= 3.0,
+        "the shore at {SHORE} shows at {bright} through the panel"
+    );
+}
+
+const ROUND: f32 = 100.0;
+const GROWN: f32 = 1.3;
+
+// A round glass of `size` at the middle of the page, drawn `growth` times larger.
+#[composable]
+fn RoundGlassPage(size: f32, growth: f32) {
+    LiquidTheme(LiquidThemeSpec::default(), move || {
+        FramePage(FRAME.0, FRAME.1, Color::WHITE, move || {
+            let at = |length: u32| (length as f32 - size) * 0.5;
+            let glass = Glass::regular()
+                .shape(LiquidShape::RoundedRect(size * 0.5))
+                .tint(Color::from_rgb_u8(20, 90, 200))
+                .shadow(false)
+                .no_clip();
+            let dynamics = GlassDynamics {
+                growth: Some(growth),
+                ..GlassDynamics::default()
+            };
+            Box(
+                rect_modifier([at(FRAME.0), at(FRAME.1), size, size])
+                    .scale(growth)
+                    .glass_effect_with(glass, move || dynamics.clone()),
+                BoxSpec::default(),
+                || {},
+            );
+        });
+    });
+}
+
+#[composable]
+fn GrownPage() {
+    RoundGlassPage(ROUND, GROWN);
+}
+
+#[composable]
+fn LargePage() {
+    RoundGlassPage(ROUND * GROWN, 1.0);
+}
+
+#[test]
+fn a_round_glass_that_grows_stays_round() {
+    let Some((grown, large)) = capture_both(GrownPage, LargePage) else {
+        return;
+    };
+    let half = ROUND * GROWN * 0.5;
+    let (middle_x, middle_y) = (FRAME.0 as f32 * 0.5, FRAME.1 as f32 * 0.5);
+    let corners = changes(&grown, &large)
+        .into_iter()
+        .filter(|(x, y, _)| (x - middle_x).hypot(y - middle_y) > half + 1.5)
+        .count();
+    assert_eq!(corners, 0, "glass outside the circle");
+}
+
+const BUBBLE: f32 = 60.0;
+const GAP: f32 = 8.0;
+const BUBBLES: usize = 8;
+
+// A column of drops that stand as close as the bubbles of a chat.
+#[composable]
+fn ColumnPage() {
+    LiquidTheme(LiquidThemeSpec::default(), || {
+        FramePage(WIDE.0, WIDE.1, Color::WHITE, || {
+            for index in 0..BUBBLES {
+                let glass = Glass {
+                    lens: Some(LENS),
+                    ..Glass::clear()
+                };
+                let dynamics = GlassDynamics {
+                    ripple: Some(GlassRipple {
+                        height_dp: 7.0,
+                        length_dp: 90.0,
+                        phase: 1.0,
+                        drop: 1.0,
+                        seed: index as f32 / BUBBLES as f32,
+                        slosh: GlassSlosh::default(),
+                    }),
+                    ..GlassDynamics::default()
+                };
+                let top = 20.0 + index as f32 * (BUBBLE + GAP);
+                Box(
+                    rect_modifier([40.0, top, 400.0, BUBBLE])
+                        .glass_effect_with(card(glass), move || dynamics.clone()),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
+        });
+    });
+}
+
+#[test]
+fn a_column_of_drops_reads_the_page_once() {
+    let run = || PageRun {
+        page: ColumnPage,
+        toggle: None,
+    };
+    let Some(((_, stats), _)) = capture_page_pair(WIDE, run(), run()) else {
+        return;
+    };
+    assert_eq!(stats.stages, 1, "{stats:?}");
 }

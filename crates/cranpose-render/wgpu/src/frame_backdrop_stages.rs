@@ -17,8 +17,10 @@ use super::{
     batched_effect, blit_read_rect, capture, capture_window, child_composite_support, composite_z,
     direct_page::{DirectPageSource, stage_composites_into},
     direct_side_slots, domain_read_rect, effect_reads, ensure_sorted_by_key, filtered_ops_in_range,
-    grid_rounded_mask, log_stage, record_side_result_copies, shaded_backdrop, shader_tail,
-    stage_blur_regions, stage_diagnostics_enabled,
+    grid_rounded_mask, log_stage,
+    pending_backdrop::body_and_reads,
+    record_side_result_copies, shaded_backdrop, shader_tail, stage_blur_regions,
+    stage_diagnostics_enabled,
     stage_plan::{
         AtlasView, ResolveStages, StageLayout, StagePlanScratch, atlas_independent,
         backdrop_cache_keys_use_pending, expanded_backdrop_rect, hash_beneath,
@@ -382,6 +384,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .intersect(pass.capture_bounds().unwrap_or(expanded))
             .unwrap_or(visible)
             .snap_out();
+        let (body, reads) = body_and_reads(backdrop, dest, support, capture_rect, scale);
         let mut item = PendingBackdrop {
             z,
             alpha,
@@ -396,6 +399,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             heavy: false,
             stage: 0,
             support: Some(support),
+            body,
+            reads,
         };
         if !self.backdrop_draws_now(&mut item) {
             return Ok(self.backdrop_placeholder(&item, scale));

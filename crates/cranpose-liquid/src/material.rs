@@ -26,8 +26,9 @@ use cranpose_ui_graphics::{
 
 use crate::{
     appearance::GlassTintAmount,
+    glass_dynamics_match::glass_dynamics_match,
     glass_lens::{GlassLean, GlassLens},
-    glass_morph::{GlassMorph, glass_morphs_match, set_morph_uniforms},
+    glass_morph::{GlassMorph, set_morph_uniforms},
     glass_ripple::GlassRipple,
     glass_touch::{GlassTouch, rememberTouchedGlass},
     theme::LiquidColors,
@@ -217,6 +218,9 @@ pub struct GlassDynamics {
     pub touch: Option<(f32, f32, f32)>,
     /// Radius of the touch glow in dp; absent, nonpositive and nonfinite values use 58 dp.
     pub touch_radius_dp: Option<f32>,
+    /// How many times larger than its layout the glass is drawn. Its corners grow with it, so a
+    /// round glass stays round. Absent, nonpositive and nonfinite values use one.
+    pub growth: Option<f32>,
     /// Dome press depth: how squashed the interactive dome is. At 1 the
     /// pressed dome refracts deep and vivid (wide rim band, strong
     /// chromatic split — the reference toggle's gray-hold rainbow); toward
@@ -1356,7 +1360,9 @@ impl ResolvedGlass {
             set_morph_uniforms(shader, morph, activity);
         } else {
             shader.set_float2(0, 0.0, 0.0);
-            self.shape.set_shader_corners(shader, density);
+            let growth = dynamics.growth.filter(|g| g.is_finite() && *g > 0.0);
+            let corners = density * growth.unwrap_or(1.0);
+            self.shape.set_shader_corners(shader, corners);
         }
         if let Some(ripple) = dynamics.ripple {
             ripple.set_uniforms(shader);
@@ -1477,25 +1483,20 @@ impl ResolvedGlass {
         } else {
             self.set_shadow_uniforms(&mut shader, dynamics, density, activity)
         };
-        let morph_pad = dynamics.morph.as_ref().map_or(0.0, GlassMorph::field_reach);
-        let slosh_pad = dynamics.ripple.map_or(0.0, GlassRipple::reach);
+        let padding = crate::glass_padding::PaddingInput {
+            dynamics,
+            projection,
+            refraction: (refraction_mode, refraction_reach, spectrum_reach),
+            fold_depth: self.fold_depth,
+            optical_zoom: self.optical_zoom,
+            blur_reach: wcksrd_blur_radius / density,
+            shadow_reach,
+            is_drop: self.lens.is_some() && dynamics.morph.is_none(),
+        };
         if content_mask {
             shader.set_input_padding(0.0);
         } else {
-            crate::glass_padding::apply(
-                &mut shader,
-                &crate::glass_padding::PaddingInput {
-                    dynamics,
-                    projection,
-                    refraction: (refraction_mode, refraction_reach, spectrum_reach),
-                    fold_depth: self.fold_depth,
-                    optical_zoom: self.optical_zoom,
-                    extra_pad: morph_pad + slosh_pad + wcksrd_blur_radius / density,
-                },
-            );
-        }
-        if slosh_pad > 0.0 && !content_mask {
-            shader.set_output_padding(shadow_reach + slosh_pad);
+            padding.apply(&mut shader);
         }
         if let Some(morph) = dynamics.morph.as_ref() {
             let shadow = (shadow_reach, shadow_offset);
@@ -1690,7 +1691,13 @@ impl LiquidModifierExt for Modifier {
         };
         let lit = Rc::clone(&touched);
         let modifier = modifier
-            .graphics_layer(move || layer(current_density(), lit.light_up(dynamics())))
+            .graphics_layer(move || {
+                let mut dynamics = lit.light_up(dynamics());
+                if !options.reduce_motion {
+                    dynamics = lit.grown(dynamics);
+                }
+                layer(current_density(), dynamics)
+            })
             .rounded_corner_shape(outline);
         touched.watch(modifier)
     }
@@ -1783,82 +1790,6 @@ fn cached_glass_layers<T: Clone>(
         }));
         value
     }
-}
-
-fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
-    let bits = |d: &GlassDynamics| {
-        let GlassDynamics {
-            contact_light,
-            refraction,
-            shadow,
-            ring_shadow,
-            edge_return_depth_dp,
-            optical_projection,
-            activity,
-            resting_tint,
-            highlight_boost,
-            saturation_boost,
-            tint_alpha_multiplier,
-            tint_crossfade,
-            morph: _,
-            touch,
-            touch_radius_dp,
-            press_depth,
-            ripple,
-            lean,
-        } = d;
-        (
-            (
-                contact_light.to_bits(),
-                ripple.map(GlassRipple::to_bits),
-                lean.map(GlassLean::to_bits),
-                ring_shadow.map(|(ring, width)| (shadow_bits(ring), width.to_bits())),
-                tint_crossfade.map(|(Color(r, g, b, a), p)| [r, g, b, a, p].map(f32::to_bits)),
-            ),
-            refraction.map(|refraction| {
-                match refraction {
-                    GlassRefraction::Radial => [0.0, 0.0, 0.0, 0.0],
-                    GlassRefraction::Surface { reach_dp } => [1.0, reach_dp, 0.0, 0.0],
-                    GlassRefraction::EdgeLens { reach_dp } => [2.0, reach_dp, 0.0, 0.0],
-                    GlassRefraction::LayeredSurface {
-                        reach_dp,
-                        return_reach_dp,
-                        return_depth_dp,
-                    } => [3.0, reach_dp, return_reach_dp, return_depth_dp],
-                }
-                .map(f32::to_bits)
-            }),
-            shadow.map(shadow_bits),
-            edge_return_depth_dp.map(f32::to_bits),
-            optical_projection.map(|(x, y)| [x, y].map(f32::to_bits)),
-            activity.map(f32::to_bits),
-            resting_tint.map(|Color(r, g, b, a)| [r, g, b, a].map(f32::to_bits)),
-            [*highlight_boost, *saturation_boost].map(f32::to_bits),
-            tint_alpha_multiplier.map(f32::to_bits),
-            touch.map(|(x, y, strength)| [x, y, strength].map(f32::to_bits)),
-            press_depth.map(f32::to_bits),
-            touch_radius_dp.map(f32::to_bits),
-        )
-    };
-    bits(a) == bits(b)
-        && match (&a.morph, &b.morph) {
-            (None, None) => true,
-            (Some(a), Some(b)) => glass_morphs_match(a, b),
-            _ => false,
-        }
-}
-
-fn shadow_bits(shadow: GlassShadow) -> [u32; 7] {
-    [
-        shadow.color.r(),
-        shadow.color.g(),
-        shadow.color.b(),
-        shadow.color.a(),
-        shadow.radius,
-        shadow.offset_y,
-        shadow.spread,
-    ]
-    .map(f32::to_bits)
 }
 
 #[cfg(test)]

@@ -160,6 +160,16 @@ impl TouchedGlass {
         TouchAnswer::of(size).layer(size, lift, (x, y))
     }
 
+    // `dynamics` of a glass that grows under the finger, as `layer` draws it.
+    pub(crate) fn grown(&self, mut dynamics: GlassDynamics) -> GlassDynamics {
+        if let Some(contact) = self.contact.get() {
+            let [lift, ..] = contact.states();
+            let growth = TouchAnswer::of(self.size.get()).scale(lift.get());
+            dynamics.growth = (growth != 1.0).then_some(growth);
+        }
+        dynamics
+    }
+
     // `dynamics` with the light of the finger.
     pub(crate) fn light_up(&self, mut dynamics: GlassDynamics) -> GlassDynamics {
         let Some(contact) = self.contact.get() else {
