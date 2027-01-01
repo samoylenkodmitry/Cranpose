@@ -53,7 +53,8 @@ impl Strips {
         self.rings = 0;
     }
 
-    // Adds the ring that is the outline of `edges` moved out by `grow`.
+    // The fill, stroke and line paths share this loop at eleven call sites.
+    #[inline(never)]
     pub(super) fn outline(&mut self, coverage: f32, edges: &RoundedRect, grow: f32) {
         let corner = Corner {
             at: [0.0; 2],

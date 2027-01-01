@@ -48,11 +48,11 @@ impl CornerArcs {
             .reserve_exact(2 * (MOST_STEPS + 1) * (MOST_STEPS + 2));
         for steps in 0..=MOST_STEPS {
             for start in ARC_STARTS {
-                self.units.extend((0..=steps).map(|step| {
+                for step in 0..=steps {
                     let turned = std::f32::consts::FRAC_PI_2 * step as f32;
                     let angle = start + turned / steps.max(1) as f32;
-                    [angle.cos(), angle.sin()]
-                }));
+                    self.units.push([angle.cos(), angle.sin()]);
+                }
             }
         }
     }
