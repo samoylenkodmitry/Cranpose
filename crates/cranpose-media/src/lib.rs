@@ -30,6 +30,31 @@ pub use cranpose_services::media::{path_from_uri, uri_for_path};
 #[cfg(not(target_arch = "wasm32"))]
 pub use player::{OutputFactory, SoftwareMediaPlayer};
 
+/// Decode a short local recording and atomically install it as a notification
+/// sound. Call on the IO dispatcher. The system plays it when the app is asleep.
+/// This uses the same codec features as the software player.
+pub fn install_notification_clip(
+    clip: &cranpose_services::NotificationClip,
+    recording: std::sync::Arc<[u8]>,
+) -> Result<(), cranpose_services::MediaError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use source::SampleSource;
+        let decoder = decode::Decoder::from_recording(recording)?;
+        clip.install_pcm(
+            decoder.sample_rate().get(),
+            decoder.channels().get(),
+            decoder,
+        )
+        .map_err(|error| cranpose_services::MediaError::Failed(error.to_string()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (clip, recording);
+        Err(cranpose_services::MediaError::Unsupported)
+    }
+}
+
 /// Whether this build can decode media in process.
 ///
 /// False on the web, which uses the browser's media stack.
