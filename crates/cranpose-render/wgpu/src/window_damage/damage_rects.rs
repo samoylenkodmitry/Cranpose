@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use arrayvec::ArrayVec;
+
 use super::{Damage, DeviceRect, Held, PacketDamage, Repaint};
 
 // The most rects a frame's damage keeps apart: changes far apart, such as
@@ -568,23 +570,8 @@ const MAX_OVERLAP_SPLITS: u8 = 32;
 
 #[derive(Default)]
 struct PendingRects {
-    // Most adds leave no pieces. Only the first piece needs the stack.
-    pieces: Option<DamageRects>,
+    pieces: ArrayVec<DeviceRect, MAX_DAMAGE_RECTS>,
     splits: u8,
-}
-
-impl PendingRects {
-    fn fits(&self, extra: usize) -> bool {
-        self.pieces
-            .as_ref()
-            .is_none_or(|pieces| usize::from(pieces.len) + extra <= MAX_DAMAGE_RECTS)
-    }
-
-    fn pop(&mut self) -> Option<DeviceRect> {
-        let pieces = self.pieces.as_mut()?;
-        pieces.len = pieces.len.checked_sub(1)?;
-        Some(pieces.rects[usize::from(pieces.len)])
-    }
 }
 
 struct RectPieces {
@@ -636,7 +623,7 @@ impl Merge<'_> {
         }
         let mut pending = PendingRects::default();
         self.place(rect, &mut pending);
-        while let Some(piece) = pending.pop() {
+        while let Some(piece) = pending.pieces.pop() {
             if !self.held.holds(piece) {
                 self.place(piece, &mut pending);
             }
@@ -756,15 +743,12 @@ impl Merge<'_> {
         } else {
             (true, from_rect)
         };
-        let extra = pieces.len - usize::from(trim_rect);
+        let extra = &pieces.rects[usize::from(trim_rect)..pieces.len];
         let max_pieces = 1 + usize::from(usize::from(self.held.len) + 1 < MAX_DAMAGE_RECTS);
-        if pieces.len <= max_pieces && pending.fits(extra) {
+        if pieces.len <= max_pieces && pending.pieces.try_extend_from_slice(extra).is_ok() {
             pending.splits += 1;
             if !trim_rect {
                 self.take(at, added);
-            }
-            for &piece in &pieces.rects[usize::from(trim_rect)..pieces.len] {
-                pending.pieces.get_or_insert_default().push(piece);
             }
             return OverlapStep::Continue(if trim_rect { pieces.rects[0] } else { rect });
         }

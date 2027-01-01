@@ -693,6 +693,7 @@ dependencies = [
 name = "cranpose-render-wgpu"
 version = "0.36.0"
 dependencies = [
+ "arrayvec",
  "bytemuck",
  "cranpose-core",
  "cranpose-gl-templates",
