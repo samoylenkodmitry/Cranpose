@@ -42,7 +42,8 @@ pub struct NodeReads {
     reader: Cell<Option<NodeId>>,
     // The reads of the running pass, with the node that made each.
     seen: RefCell<Vec<(NodeId, ObjectId)>>,
-    // The nodes the pass ran again that hold reads of an earlier run.
+    // The nodes that left or that the pass ran again, and that hold reads of
+    // an earlier run.
     ran_again: RefCell<Vec<NodeId>>,
     // The last run of each node that read a state.
     by_node: RefCell<HashMap<NodeId, NodeRun>>,
@@ -154,10 +155,11 @@ impl NodeReads {
         }
     }
 
-    /// Notes that `node` ran work that cannot read snapshot state, retiring
-    /// any reads from an earlier run without pushing a `ReaderGuard`.
+    /// Drops the reads of `node` at the end of the running pass, or of the
+    /// next one outside a pass, as when it leaves or runs work that cannot
+    /// read snapshot state.
     #[inline]
-    pub fn note_non_reading(&self, node: NodeId) {
+    pub fn forget(&self, node: NodeId) {
         if self.holders.get() != 0 {
             self.note_run(node);
         }
@@ -178,26 +180,6 @@ impl NodeReads {
     #[inline]
     pub fn seen(&self) -> usize {
         self.seen.borrow().len()
-    }
-
-    /// Drops the reads `node` holds, as when it leaves.
-    pub fn forget(&self, node: NodeId) {
-        if self.holders.get() == 0 {
-            return;
-        }
-        let Some(run) = self.by_node.borrow_mut().remove(&node) else {
-            return;
-        };
-        self.holders.set(self.holders.get() - 1);
-        let mut by_state = self.by_state.borrow_mut();
-        for state in run.states {
-            if let Some(readers) = by_state.get_mut(&state) {
-                readers.nodes.retain(|reader| *reader != node);
-                if readers.nodes.is_empty() {
-                    by_state.remove(&state);
-                }
-            }
-        }
     }
 
     // Out of line: few passes run a node that holds reads.
@@ -235,7 +217,8 @@ impl NodeReads {
     fn empty_runs(&self) {
         let mut by_node = self.by_node.borrow_mut();
         let mut left = self.left.borrow_mut();
-        for node in self.ran_again.borrow().iter() {
+        let ran_again = self.ran_again.borrow();
+        for node in ran_again.iter() {
             if let Some(run) = by_node.get_mut(node) {
                 left.extend(run.states.drain(..));
             }
@@ -248,9 +231,14 @@ impl NodeReads {
             if std::mem::replace(&mut readers.swept, true) {
                 return false;
             }
-            readers
-                .nodes
-                .retain(|node| by_node.get(node).is_some_and(|run| !run.states.is_empty()));
+            // Comparing with a few nodes costs less than a lookup.
+            if ran_again.len() <= 4 {
+                readers.nodes.retain(|node| !ran_again.contains(node));
+            } else {
+                readers
+                    .nodes
+                    .retain(|node| by_node.get(node).is_some_and(|run| !run.states.is_empty()));
+            }
             true
         });
     }

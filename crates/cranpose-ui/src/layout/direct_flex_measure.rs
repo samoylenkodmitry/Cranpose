@@ -39,7 +39,7 @@ pub(super) fn run_direct_flex_measure(
         };
         let child_states = runtime_state.child_states();
         let cleanup = PassCleanup(child_states);
-        pass.context.measure_reads.note_non_reading(node_id);
+        pass.context.measure_reads.forget(node_id);
         let hold_demand = parts.cache().hold_demand(constraints);
         let direct = DirectFlexParent {
             parent_id: node_id,
