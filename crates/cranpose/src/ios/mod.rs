@@ -58,7 +58,7 @@ pub(crate) mod media;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod media_artwork;
 #[cfg(feature = "renderer-wgpu")]
-pub(crate) mod notifier;
+pub(crate) use crate::apple::notifier;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod pick_future;
 #[cfg(feature = "renderer-wgpu")]

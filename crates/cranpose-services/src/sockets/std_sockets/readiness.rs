@@ -24,7 +24,9 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        let _ = self.0.wake();
+        if let Err(error) = self.0.wake() {
+            log::debug!("UDP event source already closed: {error}");
+        }
     }
 }
 

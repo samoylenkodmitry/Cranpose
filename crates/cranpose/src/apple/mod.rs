@@ -166,3 +166,12 @@ pub(crate) mod thermal;
     )
 ))]
 pub(crate) mod wearable;
+
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        all(target_os = "ios", feature = "ios"),
+        all(target_os = "macos", feature = "desktop-shell")
+    )
+))]
+pub(crate) mod notifier;

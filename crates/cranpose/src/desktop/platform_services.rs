@@ -21,6 +21,8 @@ pub(super) fn register(capabilities: &AppCapabilities) {
 
     #[cfg(target_os = "linux")]
     super::linux_notifications::register();
+    #[cfg(target_os = "macos")]
+    crate::apple::notifier::register();
 
     super::power::register();
 
@@ -29,6 +31,8 @@ pub(super) fn register(capabilities: &AppCapabilities) {
     // On Linux, `linux_network::register()` runs after Frame 0 in `post_frame0`.
     #[cfg(target_os = "windows")]
     super::windows_network::register();
+    #[cfg(target_os = "windows")]
+    super::windows_notifications::register();
 
     #[cfg(target_os = "macos")]
     super::macos_badge::register();

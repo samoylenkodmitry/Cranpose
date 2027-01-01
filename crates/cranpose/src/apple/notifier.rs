@@ -1,4 +1,4 @@
-#![expect(unsafe_code, reason = "Objective-C messages to UIKit")]
+#![expect(unsafe_code, reason = "Objective-C calls to UserNotifications")]
 
 use std::{
     ptr::NonNull,
@@ -35,9 +35,33 @@ use objc2_user_notifications::{
 const LINK_KEY: &str = "dev.cranpose.notification.link";
 
 pub(crate) fn register() {
-    set_platform_notifier(Arc::new(IosNotifier));
+    #[cfg(target_os = "macos")]
+    {
+        // UserNotifications requires an application bundle. Keep the existing
+        // desktop notifier for command-line binaries and embedded hosts.
+        let bundle = objc2_foundation::NSBundle::mainBundle();
+        if bundle.bundleIdentifier().is_none()
+            || !bundle
+                .bundleURL()
+                .pathExtension()
+                .is_some_and(|ext| ext.to_string().eq_ignore_ascii_case("app"))
+            || UNUserNotificationCenter::currentNotificationCenter()
+                .delegate()
+                .is_some()
+        {
+            return;
+        }
+    }
+    set_platform_notifier(Arc::new(AppleNotifier));
     install_delegate();
     refresh_allowed();
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn activated() {
+    if crate::thread_state::with(|state| state.notification_delegate.borrow().is_some()) {
+        refresh_allowed();
+    }
 }
 
 // The system answers on a thread of its own, so a caller reads its last answer.
@@ -60,9 +84,9 @@ pub(crate) fn refresh_allowed() {
         .getNotificationSettingsWithCompletionHandler(&answered);
 }
 
-struct IosNotifier;
+struct AppleNotifier;
 
-impl Notifier for IosNotifier {
+impl Notifier for AppleNotifier {
     fn sound_directory(&self) -> Option<std::path::PathBuf> {
         Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Sounds"))
     }
@@ -181,7 +205,7 @@ fn install_delegate() {
     let center = UNUserNotificationCenter::currentNotificationCenter();
     center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     crate::thread_state::with(|state| {
-        *state.ios.notification_delegate.borrow_mut() = Some(delegate);
+        *state.notification_delegate.borrow_mut() = Some(delegate);
     });
 }
 
@@ -229,7 +253,7 @@ impl NotificationDelegate {
     }
 }
 
-/// Builds the immediate local request that an iOS host passes to UserNotifications.
+/// Builds the immediate local request that the host passes to UserNotifications.
 pub fn notification_request(request: &NotifyRequest) -> Retained<UNNotificationRequest> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&request.title));
