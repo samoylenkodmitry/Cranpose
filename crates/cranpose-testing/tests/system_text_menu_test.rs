@@ -210,6 +210,38 @@ fn the_menu_of_the_system_leaves_with_the_focus() {
 }
 
 #[test]
+fn the_menu_of_the_system_leaves_when_the_keyboard_changes_the_text() {
+    let edits: [(&str, fn(&mut Form) -> bool); 4] = [
+        ("a composition", |form| {
+            let shell = form.robot.shell_mut();
+            shell.on_ime_preedit("z", Some((1, 1)))
+        }),
+        ("a commit", |form| form.robot.shell_mut().on_paste("z")),
+        ("a deletion", |form| {
+            form.robot.shell_mut().on_ime_delete_surrounding(1, 0)
+        }),
+        ("a selection", |form| {
+            form.robot.shell_mut().on_ime_set_selection(2, 2)
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut form = Form::new();
+        form.select_first_word();
+        open_system_menu(&mut form.robot);
+        let dismissed = form.system.dismissals.get();
+        let _: bool = form.robot.shell_mut().on_ime_preedit("", None);
+        let _: bool = form.robot.shell_mut().on_ime_set_selection(0, 5);
+        assert_eq!(
+            form.system.dismissals.get(),
+            dismissed,
+            "a keyboard that changes nothing leaves the menu open"
+        );
+        assert!(edit(&mut form), "{name} reaches the field");
+        assert!(form.system.dismissals.get() > dismissed, "{name}");
+    }
+}
+
+#[test]
 fn the_keyboard_reaches_the_control_of_the_system() {
     let mut form = Form::new();
     form.select_first_word();

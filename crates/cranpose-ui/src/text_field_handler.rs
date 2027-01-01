@@ -208,7 +208,9 @@ impl TextFieldHandler {
         })
     }
 
+    // The text or the caret moved. The system's menu belongs to what they were.
     fn on_text_mutated(&self) {
+        dismiss_text_menu();
         crate::cursor_animation::reset_cursor_blink();
         if let Some(node_id) = self.node_id {
             crate::schedule_layout_repass(node_id);
@@ -265,7 +267,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             return self.perform_ime_action(crate::ImeAction::Default);
         }
 
-        let revision_before = self.state.text_revision();
         let consumed = handle_key_event_impl(
             &self.state,
             event,
@@ -280,9 +281,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         );
 
         if consumed {
-            if self.state.text_revision() != revision_before {
-                dismiss_text_menu();
-            }
             self.on_text_mutated();
         }
 
@@ -291,7 +289,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
 
     fn insert_text(&self, text: &str) {
         self.edit_as_user(|buffer| buffer.insert(text));
-        dismiss_text_menu();
         self.on_text_mutated();
     }
 
@@ -302,7 +299,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
 
         self.edit_as_user(|buffer| buffer.delete_surrounding(before_bytes, after_bytes));
         self.state.set_desired_x(None);
-        dismiss_text_menu();
         self.on_text_mutated();
     }
 
@@ -313,7 +309,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
     fn cut_selection(&self) -> Option<String> {
         let (selection, text) = self.selected_text()?;
         self.edit_as_user(|buffer| buffer.delete(selection));
-        dismiss_text_menu();
         self.on_text_mutated();
         Some(text)
     }
@@ -325,7 +320,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         }
         self.edit_as_user(|buffer| buffer.delete(selection));
         self.state.set_desired_x(None);
-        dismiss_text_menu();
         self.on_text_mutated();
         true
     }
@@ -352,7 +346,6 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         }
         self.state.undo();
         self.state.set_desired_x(None);
-        dismiss_text_menu();
         self.on_text_mutated();
         true
     }
@@ -363,12 +356,14 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
         }
         self.state.redo();
         self.state.set_desired_x(None);
-        dismiss_text_menu();
         self.on_text_mutated();
         true
     }
 
     fn set_composition(&self, text: &str, cursor: Option<(usize, usize)>) {
+        if text.is_empty() && self.state.composition().is_none() {
+            return;
+        }
         self.edit_as_user(|buffer| {
             if text.is_empty() {
                 if let Some(range) = buffer.composition() {
@@ -431,8 +426,11 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
                 text.floor_char_boundary(start_bytes.max(end_bytes)),
             )
         });
-        self.state
-            .set_selection(cranpose_foundation::text::TextRange::new(start, end));
+        let selection = cranpose_foundation::text::TextRange::new(start, end);
+        if selection != self.state.selection() {
+            dismiss_text_menu();
+        }
+        self.state.set_selection(selection);
         crate::cursor_animation::reset_cursor_blink();
         crate::request_render_invalidation();
     }
