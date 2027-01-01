@@ -231,9 +231,13 @@ impl NodeReads {
             if std::mem::replace(&mut readers.swept, true) {
                 return false;
             }
-            // Comparing with a few nodes costs less than a lookup.
+            // Finding a few nodes costs less than a lookup for each reader.
             if ran_again.len() <= 4 {
-                readers.nodes.retain(|node| !ran_again.contains(node));
+                for gone in ran_again.iter() {
+                    if let Some(at) = readers.nodes.iter().position(|node| node == gone) {
+                        readers.nodes.remove(at);
+                    }
+                }
             } else {
                 readers
                     .nodes
