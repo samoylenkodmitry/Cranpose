@@ -96,8 +96,9 @@ fn a_caret_where_a_line_wraps_ends_the_upper_line() {
         .find(|offset| geometry.caret_rect(*offset).y > top)
         .expect("the narrow field wraps the text");
     let wrap = below - 1;
+    let (line, rest) = text.split_at(wrap);
     assert!(
-        text[..wrap].ends_with(' ') && !text[wrap..].starts_with(' '),
+        line.ends_with(' ') && !rest.starts_with(' '),
         "the line wraps before the word at {wrap}"
     );
     assert!(geometry.caret_rect(wrap).x > geometry.caret_rect(below).x);
