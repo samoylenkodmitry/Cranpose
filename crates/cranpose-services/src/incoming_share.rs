@@ -39,6 +39,29 @@ pub struct IncomingContent {
 }
 
 impl IncomingContent {
+    /// Creates an unnamed UTF-8 text share, including a URL shared as text.
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::from_bytes(text.into().into_bytes()).with_mime_type("text/plain")
+    }
+
+    /// Borrows a plain text share without opening a provider or treating a named file as text.
+    #[must_use]
+    pub fn plain_text(&self) -> Option<&str> {
+        let mime = self.mime_type.as_deref()?.split(';').next()?;
+        if !mime.trim().eq_ignore_ascii_case("text/plain")
+            || self
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            return None;
+        }
+        match &self.source {
+            IncomingSource::Bytes(bytes) => std::str::from_utf8(bytes).ok(),
+            IncomingSource::Uri(_) => None,
+        }
+    }
+
     /// An item whose bytes the platform already has.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self {
@@ -126,7 +149,6 @@ pub fn observe_incoming_content(
 /// Publishes content shared into the application. Callable from any thread; the
 /// framework moves each item onto the UI thread before a composition sees it.
 pub fn publish_incoming_content(content: IncomingContent) {
-    log::info!("incoming share: item {}", content.display_name());
     INBOX.publish(content);
 }
 

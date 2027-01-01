@@ -235,7 +235,7 @@ impl NodeReads {
             if ran_again.len() <= 4 {
                 for gone in ran_again.iter() {
                     if let Some(at) = readers.nodes.iter().position(|node| node == gone) {
-                        readers.nodes.remove(at);
+                        readers.nodes.swap_remove(at);
                     }
                 }
             } else {
