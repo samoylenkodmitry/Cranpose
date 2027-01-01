@@ -1,15 +1,18 @@
 package dev.cranpose.android;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -26,6 +29,29 @@ final class CranposeNotifications {
     private static final int NOTIFICATION_ID = 1;
 
     private CranposeNotifications() {}
+
+    static boolean openSettings(Activity activity) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        String app = activity.getPackageName();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && open(activity, new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, app))) {
+            return true;
+        }
+        return open(activity, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", app, null)));
+    }
+
+    private static boolean open(Activity activity, Intent intent) {
+        try {
+            activity.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
 
     static boolean allowed(Context context) {
         NotificationManager manager = manager(context);

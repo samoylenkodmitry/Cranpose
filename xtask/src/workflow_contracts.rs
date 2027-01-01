@@ -19,8 +19,9 @@ const OPT_IN_PULL_REQUEST: &str = "github.event_name != 'pull_request' || (githu
 // GitHub's Linux machine, or the runner that the owner's repository variable
 // names while GitHub has a bad day.
 const CHECKS_RUNNER: &str = "${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '[\"ubuntu-26.04\"]') }}";
-const RELEASE_ASSETS: [&str; 3] = [
-    "${{ matrix.artifact_name }}.tar.gz",
+const RELEASE_ASSETS: [&str; 4] = [
+    "cranpose-demo-linux-x86_64.tar.gz",
+    "cranpose-demo-macos-aarch64.tar.gz",
     "cranpose-demo-windows-x86_64.zip",
     "apps/android-demo/android/app/build/outputs/apk/release/app-release.apk",
 ];
