@@ -5,7 +5,7 @@ use cranpose_render_common::RenderScene;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{KeyboardCapitalization, KeyboardType, Rect, text_field_focus::ImeCaretGeometry};
 use winit::{
-    dpi::{LogicalPosition, LogicalSize, Position, Size},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size},
     window::{
         ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
         ImeRequestError, Window,
@@ -68,32 +68,50 @@ impl DesktopImeRect {
         f32::from_bits(self.height_bits)
     }
 
-    pub(super) fn to_winit(self) -> (Position, Size) {
-        (
-            LogicalPosition::new(f64::from(self.x()), f64::from(self.y())).into(),
-            LogicalSize::new(f64::from(self.width()), f64::from(self.height())).into(),
-        )
+    // In pixels: the window's own scale may differ from winit's.
+    pub(super) fn to_winit(self, scale: f64) -> (Position, Size) {
+        let position: PhysicalPosition<i32> =
+            LogicalPosition::new(f64::from(self.x()), f64::from(self.y())).to_physical(scale);
+        let size: PhysicalSize<u32> =
+            LogicalSize::new(f64::from(self.width()), f64::from(self.height())).to_physical(scale);
+        (position.into(), size.into())
+    }
+}
+
+// The pixels of a window per logical pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WindowScale(u64);
+
+impl WindowScale {
+    pub(super) fn new(factor: f64) -> Self {
+        Self(factor.to_bits())
+    }
+
+    pub(super) fn factor(self) -> f64 {
+        f64::from_bits(self.0)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DesktopImeState {
     pub(super) cursor_area: DesktopImeRect,
+    pub(super) scale: WindowScale,
     pub(super) hint: ImeHint,
     pub(super) purpose: ImePurpose,
 }
 
 impl DesktopImeState {
-    pub(super) fn fallback() -> Self {
+    pub(super) fn fallback(scale: WindowScale) -> Self {
         Self {
             cursor_area: DesktopImeRect::default_fallback(),
+            scale,
             hint: ImeHint::NONE,
             purpose: ImePurpose::Normal,
         }
     }
 
     pub(super) fn to_request_data(self) -> ImeRequestData {
-        let (position, size) = self.cursor_area.to_winit();
+        let (position, size) = self.cursor_area.to_winit(self.scale.factor());
         ImeRequestData::default()
             .with_cursor_area(position, size)
             .with_hint_and_purpose(self.hint, self.purpose)
@@ -104,8 +122,10 @@ impl DesktopImeState {
             return None;
         }
         let mut data = ImeRequestData::default();
-        if previous.is_none_or(|prev| prev.cursor_area != next.cursor_area) {
-            let (position, size) = next.cursor_area.to_winit();
+        if previous
+            .is_none_or(|prev| (prev.cursor_area, prev.scale) != (next.cursor_area, next.scale))
+        {
+            let (position, size) = next.cursor_area.to_winit(next.scale.factor());
             data = data.with_cursor_area(position, size);
         }
         if previous.is_none_or(|prev| (prev.hint, prev.purpose) != (next.hint, next.purpose)) {
@@ -140,6 +160,7 @@ pub(super) struct ImeFieldSnapshot<'a> {
     pub(super) caret_geometry: Option<&'a ImeCaretGeometry>,
     pub(super) field_bounds: Option<Rect>,
     pub(super) sensitivity: FieldSensitivity,
+    pub(super) scale: WindowScale,
 }
 
 pub(super) fn ime_capabilities() -> ImeCapabilities {
@@ -220,6 +241,7 @@ pub(super) fn ime_cursor_area(snapshot: &ImeFieldSnapshot<'_>) -> DesktopImeRect
 pub(super) fn compute_ime_state(snapshot: &ImeFieldSnapshot<'_>) -> DesktopImeState {
     DesktopImeState {
         cursor_area: ime_cursor_area(snapshot),
+        scale: snapshot.scale,
         hint: ime_hint(snapshot.editor, snapshot.sensitivity),
         purpose: ime_purpose(
             snapshot.editor.keyboard_options.keyboard_type,
@@ -325,7 +347,7 @@ pub(super) fn dispatch_ime_event(
 
 pub(super) fn sync_surface_ime(
     surface: &mut SurfaceMut<'_, WgpuRenderer>,
-    window: &dyn Window,
+    (window, scale): (&dyn Window, WindowScale),
     tracker: &DesktopImeTracker,
 ) {
     if !tracker.is_enabled() {
@@ -352,6 +374,7 @@ pub(super) fn sync_surface_ime(
         caret_geometry: caret_geometry.as_ref(),
         field_bounds,
         sensitivity,
+        scale,
     });
     let Some(update_data) = tracker.plan_update(next, edit_count, layer_moves) else {
         return;
@@ -390,8 +413,9 @@ impl DesktopTextInput {
     }
 
     fn initial_state_from_focus() -> DesktopImeState {
+        let scale = WindowScale::new(f64::from(cranpose_ui::current_density()));
         let Some(editor) = cranpose_ui::text_field_focus::focused_editor_state() else {
-            return DesktopImeState::fallback();
+            return DesktopImeState::fallback(scale);
         };
         let caret_geometry = cranpose_ui::text_field_focus::focused_caret_geometry();
         let field_bounds = if caret_geometry.is_none() {
@@ -407,6 +431,7 @@ impl DesktopTextInput {
             caret_geometry: caret_geometry.as_ref(),
             field_bounds,
             sensitivity,
+            scale,
         })
     }
 }

@@ -5,7 +5,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use cranpose_app_shell::{AppShell, Key, KeyEvent, KeyEventType, Modifiers};
-use cranpose_core::{location_key, remember};
+use cranpose_core::remember;
 use cranpose_ui::{
     BasicTextField, Column, ColumnSpec, Modifier, Text, TextFieldState, TextRange, TextStyle,
     widgets::{SelectionContainer, local_selection_registrar},
@@ -26,7 +26,7 @@ fn press(shell: &mut AppShell<CheckingRenderer>, key: Key, text: &str) {
 fn the_stamp_follows_what_a_person_selects_and_types() {
     let (field, container) = (Slot::default(), Slot::default());
     let (field_slot, container_slot) = (Rc::clone(&field), Rc::clone(&container));
-    let mut shell = checking_shell(location_key(file!(), line!(), column!()), move || {
+    let (mut shell, _) = checking_shell(false, move || {
         let (field_slot, container_slot) = (Rc::clone(&field_slot), Rc::clone(&container_slot));
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             let state = remember(|| TextFieldState::new("first second")).with(|state| *state);
@@ -71,6 +71,14 @@ fn the_stamp_follows_what_a_person_selects_and_types() {
     press(&mut shell, Key::X, "x");
     let typed = shell.primary().text_selection_stamp();
     assert_ne!(first_word, typed, "typing replaced the word");
+    assert!(
+        shell.primary().ime_field_can_undo(),
+        "an edit menu can undo what was typed"
+    );
+    assert!(
+        !shell.primary().ime_field_can_redo(),
+        "nothing was undone yet"
+    );
 
     shell
         .app_context()

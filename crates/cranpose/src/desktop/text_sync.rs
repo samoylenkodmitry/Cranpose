@@ -23,7 +23,9 @@ use crate::desktop::text_edit_menu::{DesktopTextMenuBridge, drain_pending_text_m
 use crate::desktop::{
     input::dispatch_keyboard_input,
     text_edit_menu::dispatch_other_mouse_button,
-    text_input::{DesktopImeTracker, DesktopTextInput, dispatch_ime_event, sync_surface_ime},
+    text_input::{
+        DesktopImeTracker, DesktopTextInput, WindowScale, dispatch_ime_event, sync_surface_ime,
+    },
     x11_window_client::NativeWindowPlatformProbe,
 };
 
@@ -380,8 +382,11 @@ impl App {
         let Some(app) = self.app.as_mut() else {
             return;
         };
-        if let (Some(window), Some(tracker)) = (self.window.as_ref(), self.primary_ime.as_ref()) {
-            sync_surface_ime(&mut app.primary(), window.as_ref(), tracker);
+        if let (Some(window), Some(platform), Some(tracker)) =
+            (&self.window, &self.platform, &self.primary_ime)
+        {
+            let scale = WindowScale::new(platform.scale_factor());
+            sync_surface_ime(&mut app.primary(), (window.as_ref(), scale), tracker);
         }
         #[expect(
             clippy::iter_over_hash_type,
@@ -391,7 +396,8 @@ impl App {
             if native.ime.is_enabled()
                 && let Some(mut surface) = native_surface(app, native)
             {
-                sync_surface_ime(&mut surface, native.window.as_ref(), &native.ime);
+                let scale = WindowScale::new(native.platform.scale_factor());
+                sync_surface_ime(&mut surface, (native.window.as_ref(), scale), &native.ime);
             }
         }
     }

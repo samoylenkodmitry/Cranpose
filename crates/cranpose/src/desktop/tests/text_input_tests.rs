@@ -1,13 +1,17 @@
 use cranpose_app_shell::ImeEditorState;
 use cranpose_ui::{
-    KeyboardCapitalization, KeyboardOptions, KeyboardType, ProjectiveTransform, Rect,
+    KeyboardCapitalization, KeyboardOptions, KeyboardType, Rect,
     text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
 };
-use winit::window::{ImeEnableRequest, ImeHint, ImePurpose};
+use cranpose_ui_graphics::ProjectiveTransform;
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    window::{ImeEnableRequest, ImeHint, ImePurpose},
+};
 
 use super::{
     DesktopImeRect, DesktopImeState, DesktopImeTracker, FieldSensitivity, ImeFieldSnapshot,
-    compute_ime_state, ime_capabilities, ime_cursor_area, ime_hint, ime_purpose,
+    WindowScale, compute_ime_state, ime_capabilities, ime_cursor_area, ime_hint, ime_purpose,
 };
 
 fn sample_editor(text: &str, start: usize, end: usize) -> ImeEditorState {
@@ -29,7 +33,10 @@ fn ime_capabilities_enable_cursor_area_and_hint_and_purpose() {
         caps.hint_and_purpose(),
         "hint_and_purpose capability must be enabled"
     );
-    let enable = ImeEnableRequest::new(caps, DesktopImeState::fallback().to_request_data());
+    let enable = ImeEnableRequest::new(
+        caps,
+        DesktopImeState::fallback(WindowScale::new(1.0)).to_request_data(),
+    );
     assert!(
         enable.is_some(),
         "fallback IME state must satisfy enabled capabilities"
@@ -139,6 +146,7 @@ fn ime_cursor_area_converts_utf8_byte_offsets_and_prefers_composition() {
         caret_geometry: Some(&geometry),
         field_bounds: None,
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     assert_eq!(area.x().to_bits(), 112.0_f32.to_bits(), "x after 'é'");
     assert_eq!(area.y().to_bits(), 54.0_f32.to_bits(), "y with translation");
@@ -152,6 +160,7 @@ fn ime_cursor_area_converts_utf8_byte_offsets_and_prefers_composition() {
         caret_geometry: Some(&geometry),
         field_bounds: None,
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     assert_eq!(
         comp_area.x().to_bits(),
@@ -214,6 +223,7 @@ fn ime_cursor_area_tracks_multiline_caret_geometry_and_falls_back_to_field_bound
         caret_geometry: Some(&geometry),
         field_bounds: Some(bounds),
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     assert_eq!(
         from_multiline.x().to_bits(),
@@ -236,6 +246,7 @@ fn ime_cursor_area_tracks_multiline_caret_geometry_and_falls_back_to_field_bound
         caret_geometry: None,
         field_bounds: Some(bounds),
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     assert_eq!(
         from_bounds,
@@ -264,6 +275,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         caret_geometry: Some(&initial_geometry),
         field_bounds: None,
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     tracker.on_enabled(initial);
     assert!(
@@ -286,6 +298,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         caret_geometry: Some(&initial_geometry),
         field_bounds: None,
         sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.0),
     });
     assert!(tracker.needs_sync(1, 0), "edit count bump triggers sync");
     let move_diff = tracker
@@ -304,6 +317,30 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         "repeated caret state is deduplicated"
     );
 
+    // A desktop that scales the window by its own factor places the caret's
+    // area by that factor, whatever scale winit gives the window.
+    let scaled = compute_ime_state(&ImeFieldSnapshot {
+        editor: &moved_editor,
+        caret_geometry: Some(&initial_geometry),
+        field_bounds: None,
+        sensitivity: FieldSensitivity::Normal,
+        scale: WindowScale::new(1.5),
+    });
+    assert_eq!(
+        tracker
+            .plan_update(scaled, 1, 0)
+            .and_then(|update| update.cursor_area),
+        Some((
+            PhysicalPosition::new(60, 30).into(),
+            PhysicalSize::new(2, 27).into()
+        )),
+        "a new scale sends the area again, in pixels"
+    );
+    assert!(
+        tracker.plan_update(moved, 1, 0).is_some(),
+        "the first scale sends it once more"
+    );
+
     // Tabbing directly into a password field (AlreadyEnabled) updates purpose and hint.
     tracker.on_already_enabled();
     let password_state = compute_ime_state(&ImeFieldSnapshot {
@@ -311,6 +348,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         caret_geometry: Some(&initial_geometry),
         field_bounds: None,
         sensitivity: FieldSensitivity::Password,
+        scale: WindowScale::new(1.0),
     });
     let pw_diff = tracker
         .plan_update(password_state, 2, 0)
