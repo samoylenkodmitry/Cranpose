@@ -193,7 +193,7 @@ pub trait SpeechBackend: Send + Sync {
     fn availability(&self) -> SpeechAvailability;
 
     /// Begins listening for speech using `request`, delivering events via
-    /// [`publish_speech_event`].
+    /// [`SpeechSession::publish`] for asynchronous callbacks or [`publish_speech_event`].
     fn start(&self, request: &SpeechRequest) -> Result<(), SpeechError>;
 
     /// Finishes audio capture gracefully so the recognizer can emit any final
@@ -213,6 +213,8 @@ type EventObserverFn = Arc<dyn Fn(SpeechEvent) + Send + Sync>;
 struct SpeechHub {
     observers: Vec<(u64, EventObserverFn)>,
     pending_events: Vec<SpeechEvent>,
+    session: Option<SpeechSession>,
+    generation: u64,
 }
 
 static PLATFORM: ServiceRegistry<dyn SpeechBackend> =
@@ -233,6 +235,58 @@ fn backend() -> Option<SpeechBackendRef> {
     PLATFORM.get()
 }
 
+/// Identity of one asynchronous dictation request, including permission prompts.
+/// A backend captures this value at start and passes it into native callbacks.
+/// Cancelling dictation invalidates it before the platform tears down audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeechSession(u64);
+
+impl SpeechSession {
+    /// Begins a new request and discards undelivered results from its predecessor.
+    /// Call this once in [`SpeechBackend::start`] after synchronous checks pass.
+    #[must_use]
+    pub fn begin() -> Self {
+        let mut hub = lock_hub();
+        hub.generation = hub.generation.wrapping_add(1);
+        let session = Self(hub.generation);
+        hub.session = Some(session);
+        hub.pending_events.clear();
+        session
+    }
+
+    /// The request that a graceful [`SpeechBackend::stop`] should finish.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        lock_hub().session
+    }
+
+    /// Whether an asynchronous permission answer may still start capture.
+    #[must_use]
+    pub fn is_current(self) -> bool {
+        Self::current() == Some(self)
+    }
+
+    /// Discards a synchronous start failure without ending a newer request.
+    pub fn discard(self) {
+        let mut hub = lock_hub();
+        if hub.session == Some(self) {
+            hub.session = None;
+            hub.pending_events.clear();
+        }
+    }
+
+    /// Delivers an event only for this request. [`SpeechEvent::Ended`] retires it.
+    pub fn publish(self, event: SpeechEvent) {
+        deliver(Some(self), event);
+    }
+}
+
+fn invalidate_session() {
+    let mut hub = lock_hub();
+    hub.session = None;
+    hub.pending_events.clear();
+}
+
 /// Guard keeping a [`SpeechEvent`] observer registered until dropped.
 pub struct SpeechObserver {
     id: u64,
@@ -246,11 +300,14 @@ impl Drop for SpeechObserver {
 
 /// Installs or clears the platform speech recognition backend.
 pub fn set_platform_speech(backend: Option<SpeechBackendRef>) {
+    if SpeechSession::current().is_some() {
+        cancel_speech_recognition();
+    }
     match backend {
         Some(backend) => PLATFORM.set(backend),
         None => {
             PLATFORM.clear();
-            lock_hub().pending_events.clear();
+            invalidate_session();
         }
     }
 }
@@ -295,6 +352,7 @@ pub fn stop_speech_recognition() -> Result<(), SpeechError> {
 
 /// Aborts any active speech recognition session immediately.
 pub fn cancel_speech_recognition() {
+    invalidate_session();
     if let Some(backend) = backend() {
         backend.cancel();
     }
@@ -304,8 +362,20 @@ pub fn cancel_speech_recognition() {
 /// fixture to all registered observers, buffering briefly if none is attached
 /// yet.
 pub fn publish_speech_event(event: SpeechEvent) {
+    deliver(None, event);
+}
+
+fn deliver(session: Option<SpeechSession>, event: SpeechEvent) {
     let observers: Vec<EventObserverFn> = {
         let mut hub = lock_hub();
+        if let Some(session) = session {
+            if hub.session != Some(session) {
+                return;
+            }
+            if event == SpeechEvent::Ended {
+                hub.session = None;
+            }
+        }
         if hub.observers.is_empty() {
             if hub.pending_events.len() >= MAX_PENDING_EVENTS {
                 hub.pending_events.remove(0);

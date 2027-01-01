@@ -10,7 +10,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 use crate::speech::{
     SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechRequest,
-    publish_speech_event,
+    SpeechSession,
 };
 
 const ACTIVE_GLOBAL_KEY: &str = "__cranpose_active_speech_recognition";
@@ -100,7 +100,7 @@ fn js_index(value: Option<f64>) -> u32 {
     out
 }
 
-fn handle_result_event(event: &JsValue) {
+fn handle_result_event(session: SpeechSession, event: &JsValue) {
     let Ok(results) = Reflect::get(event, &JsValue::from_str("results")) else {
         return;
     };
@@ -144,11 +144,11 @@ fn handle_result_event(event: &JsValue) {
     }
     let trimmed_final = final_buf.trim();
     if !trimmed_final.is_empty() {
-        publish_speech_event(SpeechEvent::FinalTranscript(trimmed_final.to_owned()));
+        session.publish(SpeechEvent::FinalTranscript(trimmed_final.to_owned()));
     }
     let trimmed_interim = interim_buf.trim();
     if !trimmed_interim.is_empty() {
-        publish_speech_event(SpeechEvent::PartialTranscript(trimmed_interim.to_owned()));
+        session.publish(SpeechEvent::PartialTranscript(trimmed_interim.to_owned()));
     }
 }
 
@@ -182,19 +182,20 @@ impl SpeechBackend for WebSpeech {
             set_prop(&recognizer, "lang", &JsValue::from_str(locale));
         }
 
-        let on_start = Closure::wrap(Box::new(|| {
-            publish_speech_event(SpeechEvent::Started);
+        let session = SpeechSession::begin();
+        let on_start = Closure::wrap(Box::new(move || {
+            session.publish(SpeechEvent::Started);
         }) as Box<dyn FnMut()>);
-        let on_result = Closure::wrap(Box::new(|event: JsValue| {
-            handle_result_event(&event);
+        let on_result = Closure::wrap(Box::new(move |event: JsValue| {
+            handle_result_event(session, &event);
         }) as Box<dyn FnMut(JsValue)>);
-        let on_error = Closure::wrap(Box::new(|event: JsValue| {
+        let on_error = Closure::wrap(Box::new(move |event: JsValue| {
             let code = Reflect::get(&event, &JsValue::from_str("error"))
                 .ok()
                 .and_then(|v| v.as_string())
                 .unwrap_or_else(|| "unknown".to_owned());
             if let Some(err) = map_web_error(&code) {
-                publish_speech_event(SpeechEvent::Error(err));
+                session.publish(SpeechEvent::Error(err));
             }
         }) as Box<dyn FnMut(JsValue)>);
 
@@ -215,12 +216,13 @@ impl SpeechBackend for WebSpeech {
                 store_active_recognizer(None);
             }
             drop(closures_for_end.borrow_mut().take());
-            publish_speech_event(SpeechEvent::Ended);
+            session.publish(SpeechEvent::Ended);
         });
         set_prop(&recognizer, "onend", &on_end);
 
         store_active_recognizer(Some(&recognizer));
         if let Err(err) = call_method(&recognizer, "start") {
+            session.discard();
             clear_handlers(&recognizer);
             store_active_recognizer(None);
             drop(closures.borrow_mut().take());
