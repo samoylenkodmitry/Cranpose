@@ -197,14 +197,25 @@ fn a_selection_takes_a_rectangle_per_line_and_per_direction() {
 #[test]
 fn a_selection_is_as_wide_as_its_characters() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(ARABIC_VF)]);
-    for (text, align, width) in [
-        (TEXT, TextAlign::Start, 150.0),
-        (TEXT, TextAlign::Justify, 150.0),
-        ("one\n\ntwo three", TextAlign::Center, 80.0),
-        ("abc مرحبا def مرحبا", TextAlign::Start, f32::INFINITY),
-        ("مرحبا abc مرحبا بالعالم 123", TextAlign::End, 90.0),
+    let family = FontFamily::Default;
+    for (text, align, width, letter_spacing) in [
+        (TEXT, TextAlign::Start, 150.0, None),
+        (TEXT, TextAlign::Justify, 150.0, None),
+        (TEXT, TextAlign::Justify, 150.0, Some(1.5)),
+        ("one\n\ntwo three", TextAlign::Center, 80.0, None),
+        (
+            "abc مرحبا def مرحبا",
+            TextAlign::Start,
+            f32::INFINITY,
+            Some(0.7),
+        ),
+        ("مرحبا abc مرحبا بالعالم 123", TextAlign::End, 90.0, None),
     ] {
-        let laid = plain(&resolver, text, align, width);
+        let spaced = ShapingSpan {
+            letter_spacing,
+            ..span(0..text.len(), &family, 400)
+        };
+        let laid = layout(&resolver, text, &[spaced], align, width);
         let offsets: Vec<usize> = (0..=text.len())
             .filter(|at| text.is_char_boundary(*at))
             .collect();

@@ -168,9 +168,7 @@ impl LineRun {
     }
 
     // Whether the text from `start` to `end` holds all of the run, whose first
-    // and last cluster then reach from `left` to `right`. They do not in a
-    // justified line: its last spaces are wider too, and `right` does not
-    // count them.
+    // and last cluster then reach from `left` to `right`.
     fn is_whole_in(&self, start: usize, end: usize) -> bool {
         let (first, last) = (self.text.start(), self.text.end());
         start <= first
@@ -178,7 +176,6 @@ impl LineRun {
             && start < last
             && first < end
             && self.glyphs.start() < self.glyphs.end()
-            && self.word_spacing == 0.0
     }
 
     // Pixels per design unit of `face`, the run's typeface.
@@ -909,14 +906,19 @@ impl TextLayout {
 
     // The caret x of `offset` inside `run`, from the line's left edge.
     fn caret_in_run(&self, run: &LineRun, offset: usize) -> f32 {
+        if run.is_whole_in(0, offset) {
+            return if run.level.is_rtl() {
+                run.left()
+            } else {
+                run.right()
+            };
+        }
         let (glyphs, face) = self.body.run_glyphs(run);
         let clusters = run.clusters(glyphs, face);
         let width = |cluster: Cluster| cluster.width;
         if run.level.is_rtl() {
             let before = clusters.skip_while(|cluster| cluster.offset >= offset);
             run.right() - before.map(width).sum::<f32>()
-        } else if run.is_whole_in(0, offset) {
-            run.right()
         } else {
             let before = clusters.take_while(|cluster| cluster.offset < offset);
             run.left() + before.map(width).sum::<f32>()
