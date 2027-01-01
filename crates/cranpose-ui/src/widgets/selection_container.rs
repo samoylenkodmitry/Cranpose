@@ -23,6 +23,7 @@ use crate::{
         TextSelection,
     },
     text::{AnnotatedString, SharedTextStyle, TextLayoutOptions},
+    text_menu_session::{offers_text_menu, present_text_menu},
     text_selection::{HANDLE_RADIUS, HandleGrabOffset, HandleKind},
     widgets::{
         Box, BoxSpec, LiquidTextMenu, MenuAnchor, SelectionHandle, SelectionLoupe, TextMenuItem,
@@ -95,8 +96,7 @@ pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
 
 /// Adds application actions to the same menu as Copy and Select All.
 /// The builder receives the current byte offsets, including reversed selections.
-/// Cranpose closes the selection before invoking an action. Secondary clicks
-/// and keyboard menu requests use this menu too.
+/// Cranpose closes the selection before invoking an action.
 #[composable]
 pub fn SelectionContainerWithActions(
     modifier: Modifier,
@@ -134,7 +134,6 @@ fn SelectableContent(
         })
         .with(Rc::clone)
     };
-    gesture.custom_menu.set(actions.is_some());
     {
         let gesture = Rc::clone(&gesture);
         crate::UnhandledKeyEvents(move |event| gesture.on_key(event));
@@ -362,17 +361,21 @@ fn selection_menu(
             },
         ));
     }
+    let request = gesture.menu_request(place, line);
+    if offers_text_menu(request) {
+        let gesture = Rc::clone(gesture);
+        items.push(TextMenuItem::system_menu(move || {
+            gesture.close_menu();
+            present_text_menu(request);
+        }));
+    }
     match (place, line) {
         (MenuPlace::Click(at), _) => {
             let gesture = Rc::clone(gesture);
             ClickedTextMenu(at, items, move || gesture.close_menu());
         }
         (MenuPlace::Text, Some(line)) => {
-            let anchor = MenuAnchor {
-                center_x: line.x + line.width * 0.5,
-                line_top: line.y,
-                line_bottom: line.y + line.height,
-            };
+            let anchor = MenuAnchor::over(line, line.x + line.width * 0.5);
             LiquidTextMenu(anchor, visible, items);
         }
         (MenuPlace::Text, None) => {}

@@ -25,3 +25,4 @@ blue = नीला
 opacity = अपारदर्शिता
 hex-color = sRGB हेक्स रंग #
 add-swatch = रंग को नमूनों में जोड़ें
+system-menu = सिस्टम मेन्यू

@@ -25,3 +25,4 @@ blue = Lam
 opacity = Độ mờ đục
 hex-color = Mã màu Hex sRGB #
 add-swatch = Thêm màu vào mẫu
+system-menu = Menu hệ thống

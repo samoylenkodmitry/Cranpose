@@ -4359,8 +4359,6 @@ impl ApplicationHandler for App {
                 last_cursor_position: &mut self.last_cursor_position,
                 last_frame_start_time: &mut self.last_frame_start_time,
                 redraw_pending: &mut self.primary_redraw_pending,
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                text_menu: self.primary_text.menu.as_ref(),
                 ime: self.primary_text.ime.as_deref(),
             },
             event,

@@ -2,20 +2,16 @@
 // parity, native platform text menu hooks, multi-line/wrapped ImeCaretGeometry,
 // grapheme-safe handle clamping, and SelectionContainer touch handles.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use cranpose_app_shell::PointerSource;
 use cranpose_core::remember;
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
     BasicSecureTextField, BasicTextField, BasicTextFieldOptions, Column, ColumnSpec,
-    FocusRequester, Key, Modifier, Modifiers, PlatformTextMenuHandler, Point, PointerButton,
-    ScrollState, SecureTextFieldOptions, Size, Text, TextEditingPlatform, TextFieldLineLimits,
-    TextFieldState, TextMenuAction, TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
-    TextRange, TextStyle,
+    FocusRequester, Key, Modifier, Modifiers, Point, PointerButton, ScrollState,
+    SecureTextFieldOptions, Size, Text, TextEditingPlatform, TextFieldLineLimits, TextFieldState,
+    TextMenuAction, TextMenuMutability, TextMenuPrivacy, TextRange, TextStyle,
     clipboard_session::{clipboard_read_text, clipboard_write_text},
     text_selection::{
         HANDLE_GRAB_SLOP, HANDLE_RADIUS, HandleKind, selection_after_handle_drag_in_text,
@@ -23,7 +19,9 @@ use cranpose_ui::{
     widgets::SelectionContainer,
 };
 
-use crate::support_text_field::{FocusedField, find_end_selection_handle, text_width};
+use crate::support_text_field::{
+    FocusedField, RecordingMenuHandler, find_end_selection_handle, open_system_menu, text_width,
+};
 
 const CMD: Modifiers = Modifiers {
     meta: true,
@@ -52,34 +50,6 @@ const CTRL_SHIFT: Modifiers = Modifiers {
     shift: true,
     ..Modifiers::NONE
 };
-
-#[derive(Clone, Default)]
-struct RecordingMenuHandler {
-    claim: Rc<Cell<bool>>,
-    requests: Rc<RefCell<Vec<TextMenuRequest>>>,
-    dismissals: Rc<Cell<u32>>,
-}
-
-impl RecordingMenuHandler {
-    fn claiming() -> Self {
-        Self {
-            claim: Rc::new(Cell::new(true)),
-            requests: Rc::new(RefCell::new(Vec::new())),
-            dismissals: Rc::new(Cell::new(0)),
-        }
-    }
-}
-
-impl PlatformTextMenuHandler for RecordingMenuHandler {
-    fn present_text_menu(&self, request: TextMenuRequest) -> bool {
-        self.requests.borrow_mut().push(request);
-        self.claim.get()
-    }
-
-    fn dismiss_text_menu(&self) {
-        self.dismissals.set(self.dismissals.get() + 1);
-    }
-}
 
 fn right_click(robot: &mut RobotTestRule<TestRenderer>, x: f32, y: f32) {
     robot.shell_mut().set_pointer_source(PointerSource::Mouse);
@@ -333,7 +303,7 @@ fn menu_fixture() -> MenuFixture {
         );
     });
     robot.wait_for_idle();
-    let handler = RecordingMenuHandler::claiming();
+    let handler = RecordingMenuHandler::offering();
     robot.shell_mut().set_platform_text_menu(handler.clone());
     robot
         .shell_mut()
@@ -353,7 +323,7 @@ fn platform_text_menu_hook_handles_editable_and_secure_fields() {
     let mut fx = menu_fixture();
 
     // Right-click inside existing selection on editable field: preserves
-    // selection, offers Cut/Copy/Paste/Delete/SelectAll, suppresses fallback.
+    // selection, offers Cut/Copy/Paste/Delete/SelectAll to the system's menu.
     fx.plain.set_selection(TextRange::new(0, 5));
     let inside_x = 20.0 + text_width(fx.robot.shell_mut(), "al");
     right_click(&mut fx.robot, inside_x, 30.0);
@@ -362,10 +332,7 @@ fn platform_text_menu_hook_handles_editable_and_secure_fields() {
         TextRange::new(0, 5),
         "right-click inside selection preserves it"
     );
-    assert!(
-        !fx.robot.find_by_text("Copy").exists(),
-        "claiming native menu suppresses in-tree fallback"
-    );
+    open_system_menu(&mut fx.robot);
     let req = fx
         .handler
         .requests
@@ -432,6 +399,7 @@ fn platform_text_menu_hook_handles_editable_and_secure_fields() {
     // Secure field: Cut/Copy withheld, privacy == Secure.
     fx.secret.set_selection(TextRange::new(0, 4));
     right_click(&mut fx.robot, 28.0, 66.0);
+    open_system_menu(&mut fx.robot);
     let sec_req = fx
         .handler
         .requests
@@ -455,11 +423,12 @@ fn platform_text_menu_hook_handles_editable_and_secure_fields() {
 }
 
 #[test]
-fn platform_text_menu_hook_handles_readonly_fallback_and_focus_loss() {
+fn platform_text_menu_hook_handles_readonly_text_and_focus_loss() {
     let mut fx = menu_fixture();
 
     // Read-only SelectionContainer: mutability == ReadOnly, SelectAll & Copy dispatch.
     right_click(&mut fx.robot, 28.0, 102.0);
+    open_system_menu(&mut fx.robot);
     let ro_req = fx
         .handler
         .requests
@@ -499,12 +468,11 @@ fn platform_text_menu_hook_handles_readonly_fallback_and_focus_loss() {
         "SelectionContainer Copy writes selected text to clipboard"
     );
 
-    // When native handler declines, fallback menu opens and focus loss dismisses it.
-    fx.handler.claim.set(false);
+    // Focus loss closes both menus.
     right_click(&mut fx.robot, 28.0, 30.0);
     assert!(
         fx.robot.find_by_text("Select all").exists(),
-        "declining native handler opens fallback menu"
+        "a right click opens the drawn menu"
     );
     let dismissals_before = fx.handler.dismissals.get();
     fx.other_focus
@@ -513,7 +481,7 @@ fn platform_text_menu_hook_handles_readonly_fallback_and_focus_loss() {
     fx.robot.wait_for_motion();
     assert!(
         !fx.robot.find_by_text("Select all").exists(),
-        "focus loss must dismiss fallback menu"
+        "focus loss must dismiss the drawn menu"
     );
     assert!(
         fx.handler.dismissals.get() > dismissals_before,

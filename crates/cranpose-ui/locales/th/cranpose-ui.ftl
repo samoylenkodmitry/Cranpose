@@ -25,3 +25,4 @@ blue = น้ำเงิน
 opacity = ความทึบ
 hex-color = สี sRGB Hex #
 add-swatch = เพิ่มสีไปยังตัวอย่างสี
+system-menu = เมนูระบบ

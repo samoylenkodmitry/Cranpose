@@ -50,6 +50,7 @@ pub mod slider;
 pub mod spacer;
 pub mod swipe_to_dismiss;
 pub mod text;
+mod text_menu_keys;
 pub mod text_selection_menu;
 pub mod wear;
 

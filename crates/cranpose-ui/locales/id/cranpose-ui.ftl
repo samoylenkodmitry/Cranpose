@@ -25,3 +25,4 @@ blue = Biru
 opacity = Opasitas
 hex-color = Warna Hex sRGB #
 add-swatch = Tambahkan warna ke contoh
+system-menu = Menu sistem

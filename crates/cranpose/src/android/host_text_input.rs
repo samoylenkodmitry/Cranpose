@@ -50,7 +50,8 @@ impl AndroidInputMethod {
             }
         }
         if self.session.is_active() {
-            self.session.sync_editor_state(shell.ime_editor_state());
+            self.session
+                .sync_editor_state(shell.ime_editor_state().as_ref());
         }
     }
 }

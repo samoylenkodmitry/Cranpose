@@ -3,24 +3,34 @@ package dev.cranpose.android;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.Build;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
+import android.view.ActionMode;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Invisible editor view giving cranpose text fields a real {@link InputConnection}.
@@ -53,6 +63,13 @@ import java.nio.charset.StandardCharsets;
  */
 public final class CranposeTextInput {
     private static final String TAG = "CranposeTextInput";
+
+    private static final int TEXT_ACTION_CUT = 1;
+    private static final int TEXT_ACTION_COPY = 2;
+    private static final int TEXT_ACTION_PASTE = 3;
+    private static final int TEXT_ACTION_SELECT_ALL = 4;
+    private static final int ACTION_PROCESS_TEXT_BASE = 100;
+    private static final int REQUEST_PROCESS_TEXT = 0x0C9A0000 + 0x500;
 
     private static volatile SessionState current;
 
@@ -105,10 +122,14 @@ public final class CranposeTextInput {
                     // The session already owns a queue handle; drop the new one.
                     nativeImeReleaseQueue(queueHandle);
                     // The same view now stands for another field.
+                    dismissActionMode(state);
                     exitAutofill(activity, state);
                     state.inputType = inputType;
                     state.imeOptions = imeOptions;
                     state.autofillHint = autofillHint;
+                    state.hasCursorAnchor = false;
+                    state.cursorUpdateMonitor = false;
+                    state.cursorUpdatePendingImmediate = false;
                     state.editable.replace(0, state.editable.length(), text);
                     BaseInputConnection.removeComposingSpans(state.editable);
                     setSelectionClamped(state.editable, selStart, selEnd);
@@ -147,6 +168,7 @@ public final class CranposeTextInput {
                     return;
                 }
                 current = null;
+                dismissActionMode(state);
                 exitAutofill(activity, state);
                 detachKeyboardListener(state);
                 InputMethodManager imm = inputMethodManager(activity);
@@ -197,6 +219,142 @@ public final class CranposeTextInput {
             });
         } catch (RuntimeException error) {
             Log.w(TAG, "Failed to place cranpose text input", error);
+        }
+    }
+
+    /**
+     * Caches the live caret insertion marker (in window-frame physical pixels)
+     * and composing span (in UTF-16 offsets), dispatching {@link CursorAnchorInfo}
+     * to the IME whenever {@link InputConnection#requestCursorUpdates} enabled
+     * immediate or monitor updates.
+     */
+    public static void updateCursorAnchor(
+            Activity activity,
+            float insertionX,
+            float insertionTop,
+            float insertionBaseline,
+            float insertionBottom,
+            int compStart,
+            int compEnd
+    ) {
+        try {
+            activity.runOnUiThread(() -> {
+                SessionState state = current;
+                if (state == null || state.disposed || state.view == null) {
+                    return;
+                }
+                state.hasCursorAnchor = true;
+                state.insertionX = insertionX;
+                state.insertionTop = insertionTop;
+                state.insertionBaseline = insertionBaseline;
+                state.insertionBottom = insertionBottom;
+                state.cursorCompStart = compStart;
+                state.cursorCompEnd = compEnd;
+                if (state.cursorUpdateMonitor || state.cursorUpdatePendingImmediate) {
+                    state.cursorUpdatePendingImmediate = false;
+                    dispatchCursorAnchorInfo(activity, state);
+                }
+            });
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Failed to update cursor anchor info", error);
+        }
+    }
+
+    private static void dispatchCursorAnchorInfo(Context context, SessionState state) {
+        if (state.disposed || state.view == null || !state.hasCursorAnchor) {
+            return;
+        }
+        InputMethodManager imm = inputMethodManager(context);
+        if (imm == null) {
+            return;
+        }
+        int[] windowOrigin = new int[2];
+        state.view.getRootView().getLocationOnScreen(windowOrigin);
+        Matrix matrix = new Matrix();
+        matrix.setTranslate(windowOrigin[0], windowOrigin[1]);
+
+        CursorAnchorInfo.Builder builder = state.cursorAnchorBuilder;
+        builder.reset();
+        builder.setMatrix(matrix);
+
+        int selStart = Math.max(0, Selection.getSelectionStart(state.editable));
+        int selEnd = Math.max(0, Selection.getSelectionEnd(state.editable));
+        builder.setSelectionRange(selStart, selEnd);
+
+        int length = state.editable.length();
+        if (state.cursorCompStart >= 0
+                && state.cursorCompEnd > state.cursorCompStart
+                && state.cursorCompEnd <= length) {
+            builder.setComposingText(
+                    state.cursorCompStart,
+                    state.editable.subSequence(state.cursorCompStart, state.cursorCompEnd)
+            );
+        }
+        builder.setInsertionMarkerLocation(
+                state.insertionX,
+                state.insertionTop,
+                state.insertionBaseline,
+                state.insertionBottom,
+                CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION
+        );
+        imm.updateCursorAnchorInfo(state.view, builder.build());
+    }
+
+    /**
+     * Shows a native Android floating {@link ActionMode} menu anchored to
+     * {@code [left, top, width, height]} in window-frame physical pixels,
+     * populated with standard Cut/Copy/Paste/Select All actions and any
+     * matching {@link Intent#ACTION_PROCESS_TEXT} helpers when non-secure text
+     * is selected.
+     */
+    public static void showTextActionMenu(
+            Activity activity,
+            int left,
+            int top,
+            int width,
+            int height,
+            boolean canCut,
+            boolean canCopy,
+            boolean canPaste,
+            boolean canSelectAll
+    ) {
+        try {
+            activity.runOnUiThread(() -> {
+                SessionState state = current;
+                if (state == null || state.disposed || state.view == null) {
+                    return;
+                }
+                dismissActionMode(state);
+                FloatingMenu menu = new FloatingMenu(
+                        activity, state, new Rect(left, top, left + width, top + height));
+                menu.canCut = canCut;
+                menu.canCopy = canCopy;
+                menu.canPaste = canPaste;
+                menu.canSelectAll = canSelectAll;
+                if (canCopy) {
+                    menu.takeTextHelpers();
+                }
+                state.actionMode = state.view.startActionMode(menu, ActionMode.TYPE_FLOATING);
+            });
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Failed to show the text menu", error);
+        }
+    }
+
+    /** Dismisses any active native text {@link ActionMode} menu. */
+    public static void hideTextActionMenu(Activity activity) {
+        try {
+            activity.runOnUiThread(() -> dismissActionMode(current));
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Failed to hide floating text ActionMode", error);
+        }
+    }
+
+    private static void dismissActionMode(SessionState state) {
+        if (state != null && state.actionMode != null) {
+            ActionMode mode = state.actionMode;
+            state.actionMode = null;
+            mode.finish();
         }
     }
 
@@ -287,6 +445,11 @@ public final class CranposeTextInput {
                             candStart,
                             candEnd
                     );
+                    state.cursorCompStart = candStart;
+                    state.cursorCompEnd = candEnd;
+                    if (state.cursorUpdateMonitor && state.hasCursorAnchor) {
+                        dispatchCursorAnchorInfo(activity, state);
+                    }
                 }
             });
         } catch (RuntimeException error) {
@@ -322,6 +485,134 @@ public final class CranposeTextInput {
         return text.toString().getBytes(StandardCharsets.UTF_8).length;
     }
 
+    /**
+     * The system's floating menu over the selection of the focused field: the
+     * actions the field offers, then the apps that work on selected text, such
+     * as a translator.
+     */
+    private static final class FloatingMenu extends ActionMode.Callback2 {
+        private final Activity activity;
+        private final SessionState state;
+        private final Rect selection;
+        private boolean canCut;
+        private boolean canCopy;
+        private boolean canPaste;
+        private boolean canSelectAll;
+        private String selectedText = "";
+        private List<ResolveInfo> textHelpers = Collections.emptyList();
+
+        FloatingMenu(Activity activity, SessionState state, Rect selection) {
+            this.activity = activity;
+            this.state = state;
+            this.selection = selection;
+        }
+
+        void takeTextHelpers() {
+            int length = state.editable.length();
+            int start = Math.min(Math.max(0, Selection.getSelectionStart(state.editable)), length);
+            int end = Math.min(Math.max(0, Selection.getSelectionEnd(state.editable)), length);
+            if (start == end) {
+                return;
+            }
+            selectedText = state.editable
+                    .subSequence(Math.min(start, end), Math.max(start, end))
+                    .toString();
+            textHelpers = activity.getPackageManager().queryIntentActivities(
+                    new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain"), 0);
+        }
+
+        @Override
+        public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+            add(menu, canCut, TEXT_ACTION_CUT, android.R.string.cut);
+            add(menu, canCopy, TEXT_ACTION_COPY, android.R.string.copy);
+            add(menu, canPaste, TEXT_ACTION_PASTE, android.R.string.paste);
+            add(menu, canSelectAll, TEXT_ACTION_SELECT_ALL, android.R.string.selectAll);
+            PackageManager packages = activity.getPackageManager();
+            for (int index = 0; index < textHelpers.size(); index++) {
+                int id = ACTION_PROCESS_TEXT_BASE + index;
+                menu.add(Menu.NONE, id, id, textHelpers.get(index).loadLabel(packages))
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+            }
+            return menu.size() > 0;
+        }
+
+        private static void add(Menu menu, boolean offered, int action, int label) {
+            if (offered) {
+                menu.add(Menu.NONE, action, action, label)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            }
+        }
+
+        @Override
+        public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+            return false;
+        }
+
+        @Override
+        public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+            int id = item.getItemId();
+            if (id < ACTION_PROCESS_TEXT_BASE) {
+                if (!state.disposed) {
+                    nativeImeTextAction(state.queueHandle, id);
+                }
+            } else {
+                openTextHelper(textHelpers.get(id - ACTION_PROCESS_TEXT_BASE));
+            }
+            mode.finish();
+            return true;
+        }
+
+        /** Hands the selected text to another app, whose answer takes the text's place. */
+        private void openTextHelper(ResolveInfo helper) {
+            Intent intent = new Intent(Intent.ACTION_PROCESS_TEXT)
+                    .setClassName(helper.activityInfo.packageName, helper.activityInfo.name)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT, selectedText)
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, !canCut);
+            try {
+                if (canCut && activity instanceof CranposeActivity) {
+                    CranposeActivity.registerActivityResultHandler(
+                            REQUEST_PROCESS_TEXT, this::takeHelpersAnswer);
+                    activity.startActivityForResult(intent, REQUEST_PROCESS_TEXT);
+                } else {
+                    activity.startActivity(intent);
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Failed to open an app for the selected text", error);
+            }
+        }
+
+        private void takeHelpersAnswer(Activity owner, int resultCode, Intent data) {
+            CranposeActivity.registerActivityResultHandler(REQUEST_PROCESS_TEXT, null);
+            CharSequence answer = resultCode == Activity.RESULT_OK && data != null
+                    ? data.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                    : null;
+            if (answer == null || state.disposed || state.view == null) {
+                return;
+            }
+            new Connection(state.view, state).commitText(answer, 1);
+            InputMethodManager imm = inputMethodManager(owner);
+            if (imm != null) {
+                imm.restartInput(state.view);
+            }
+        }
+
+        @Override
+        public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
+            int[] origin = new int[2];
+            view.getLocationInWindow(origin);
+            outRect.set(selection);
+            outRect.offset(-origin[0], -origin[1]);
+        }
+
+        @Override
+        public void onDestroyActionMode(ActionMode mode) {
+            if (state.actionMode == mode) {
+                state.actionMode = null;
+            }
+        }
+    }
+
     /** Session state shared between the editor view and its InputConnection. */
     private static final class SessionState {
         final long queueHandle;
@@ -341,6 +632,18 @@ public final class CranposeTextInput {
         View insetsView;
         ViewTreeObserver.OnGlobalLayoutListener keyboardListener;
         int lastKeyboardHeightPx = -1;
+        boolean hasCursorAnchor;
+        boolean cursorUpdateMonitor;
+        boolean cursorUpdatePendingImmediate;
+        float insertionX;
+        float insertionTop;
+        float insertionBaseline;
+        float insertionBottom;
+        int cursorCompStart = -1;
+        int cursorCompEnd = -1;
+        final CursorAnchorInfo.Builder cursorAnchorBuilder =
+                new CursorAnchorInfo.Builder();
+        ActionMode actionMode;
 
         SessionState(long queueHandle) {
             this.queueHandle = queueHandle;
@@ -350,6 +653,7 @@ public final class CranposeTextInput {
             if (!disposed) {
                 disposed = true;
                 view = null;
+                actionMode = null;
                 nativeImeReleaseQueue(queueHandle);
             }
         }
@@ -476,6 +780,8 @@ public final class CranposeTextInput {
             if (state.disposed) {
                 return null;
             }
+            state.cursorUpdateMonitor = false;
+            state.cursorUpdatePendingImmediate = false;
             outAttrs.inputType = state.inputType;
             // NO_EXTRACT_UI/NO_FULLSCREEN: the fullscreen extract editor would
             // hide the composed UI entirely.
@@ -507,6 +813,26 @@ public final class CranposeTextInput {
         }
 
         @Override
+        public boolean requestCursorUpdates(int cursorUpdateMode) {
+            if (state.disposed) {
+                return false;
+            }
+            boolean immediate = (cursorUpdateMode & InputConnection.CURSOR_UPDATE_IMMEDIATE) != 0;
+            boolean monitor = (cursorUpdateMode & InputConnection.CURSOR_UPDATE_MONITOR) != 0;
+            state.cursorUpdateMonitor = monitor;
+            if (immediate) {
+                if (state.hasCursorAnchor) {
+                    if (state.view != null) {
+                        dispatchCursorAnchorInfo(state.view.getContext(), state);
+                    }
+                } else {
+                    state.cursorUpdatePendingImmediate = true;
+                }
+            }
+            return true;
+        }
+
+        @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
             if (!state.disposed) {
                 nativeImeCommitText(state.queueHandle, text.toString(), newCursorPosition);
@@ -517,11 +843,7 @@ public final class CranposeTextInput {
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
             if (!state.disposed) {
-                // The native side positions the cursor inside the preedit in
-                // UTF-8 bytes. IMEs practically always pass 1 (cursor after
-                // the composed text); other offsets degrade to the ends.
-                int cursorBytes = newCursorPosition > 0 ? utf8Length(text) : 0;
-                nativeImeSetComposingText(state.queueHandle, text.toString(), cursorBytes);
+                nativeImeSetComposingText(state.queueHandle, text.toString(), newCursorPosition);
             }
             return super.setComposingText(text, newCursorPosition);
         }
@@ -589,6 +911,17 @@ public final class CranposeTextInput {
         }
 
         @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            if (beforeLength < 0 || afterLength < 0) {
+                return false;
+            }
+            if (!state.disposed) {
+                nativeImeDeleteSurroundingCodePoints(state.queueHandle, beforeLength, afterLength);
+            }
+            return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+        }
+
+        @Override
         public boolean sendKeyEvent(KeyEvent event) {
             if (state.disposed) {
                 return false;
@@ -644,7 +977,7 @@ public final class CranposeTextInput {
             long queueHandle, String text, int newCursorPosition);
 
     private static native void nativeImeSetComposingText(
-            long queueHandle, String text, int cursorBytes);
+            long queueHandle, String text, int newCursorPosition);
 
     private static native void nativeImeSetComposingRegion(
             long queueHandle, int startBytes, int endBytes);
@@ -657,10 +990,15 @@ public final class CranposeTextInput {
     private static native void nativeImeDeleteSurrounding(
             long queueHandle, int beforeBytes, int afterBytes);
 
+    private static native void nativeImeDeleteSurroundingCodePoints(
+            long queueHandle, int beforeCodePoints, int afterCodePoints);
+
     private static native void nativeImeSendKeyEvent(
             long queueHandle, int action, int keyCode, int metaState, int unicodeChar);
 
     private static native void nativeImePerformEditorAction(long queueHandle, int actionCode);
+
+    private static native void nativeImeTextAction(long queueHandle, int actionCode);
 
     private static native void nativeImeInsetsChanged(long queueHandle, int bottomPx);
 

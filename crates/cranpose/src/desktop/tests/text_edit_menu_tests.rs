@@ -311,47 +311,71 @@ fn build_text_field_shell(initial: &'static str) -> (AppShell<WgpuRenderer>, Tex
     (shell, slot.get().expect("text field composed"))
 }
 
+// Chooses the last entry of the drawn menu, the three dots.
+fn open_system_menu(shell: &mut AppShell<WgpuRenderer>) {
+    for key in [Key::DirectionUp, Key::Enter] {
+        let event = KeyEvent::new(key, "", Modifiers::NONE, KeyEventType::KeyDown);
+        assert!(shell.primary().on_key_event(&event), "the menu has the key");
+        let _: FrameUpdateResult = shell.update();
+    }
+}
+
 #[test]
-fn platform_text_menu_bridge_handles_secondary_click_keyboard_and_edit_dispatch() {
-    let (mut shell, state) = build_text_field_shell("hello world");
+fn a_right_click_into_a_field_without_the_focus_draws_the_menu_that_opens_the_systems() {
+    let (mut shell, _state) = build_text_field_shell("hello world");
     let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
 
-    // Right-clicking the text field invokes PlatformTextMenuHandler::present_text_menu.
     let _: bool = shell.set_cursor(40.0, 28.0);
     let _: bool = shell
         .primary()
         .mouse_button_pressed(PointerButton::Secondary);
-    let request = bridge
-        .take_pending()
-        .expect("right-click on BasicTextField triggers PlatformTextMenuHandler");
-    assert_eq!(
-        request.mutability,
-        TextMenuMutability::Editable,
-        "request targets editable field"
-    );
-    assert!(
-        request.pointer_position.is_some(),
-        "secondary-click request records pointer position"
-    );
     let _: bool = shell
         .primary()
         .mouse_button_released(PointerButton::Secondary);
+    // The field takes the focus in one frame, and its menu opens in the next.
+    for _ in 0..2 {
+        assert!(shell.needs_redraw(), "the click asks for the frame");
+        let _: FrameUpdateResult = shell.update();
+    }
+    assert!(
+        bridge.take_pending().is_none(),
+        "a right click opens the menu that Cranpose draws"
+    );
 
-    // Keyboard Shift+F10 also routes through PlatformTextMenuHandler with no pointer_position.
-    state.set_selection(TextRange::new(0, 5));
-    let shift_f10 = KeyEvent::new(Key::F10, "", Modifiers::SHIFT, KeyEventType::KeyDown);
-    assert!(
-        shell.primary().on_key_event(&shift_f10),
-        "focused text field consumes Shift+F10"
-    );
-    let key_request = bridge
+    open_system_menu(&mut shell);
+    let request = bridge
         .take_pending()
-        .expect("Shift+F10 triggers PlatformTextMenuHandler");
+        .expect("the three dots ask for the system's menu");
+    assert_eq!(request.pointer_position, Some(Point::new(40.0, 28.0)));
+}
+
+#[test]
+fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_edits() {
+    let (mut shell, state) = build_text_field_shell("hello world");
+    let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
+
+    let _: bool = shell.set_cursor(40.0, 28.0);
+    let _: bool = shell.primary().mouse_button_pressed(PointerButton::Primary);
+    let _: bool = shell
+        .primary()
+        .mouse_button_released(PointerButton::Primary);
+    state.set_selection(TextRange::new(0, 5));
+    let _: FrameUpdateResult = shell.update();
+    let menu_key = KeyEvent::new(Key::Menu, "", Modifiers::NONE, KeyEventType::KeyDown);
+    assert!(shell.primary().on_key_event(&menu_key), "the field has it");
+    let _: FrameUpdateResult = shell.update();
     assert!(
-        key_request.pointer_position.is_none(),
-        "keyboard context menu has no pointer position"
+        bridge.take_pending().is_none(),
+        "the menu key opens the menu that Cranpose draws"
     );
-    let model = TextEditMenuModel::from_request(key_request);
+
+    open_system_menu(&mut shell);
+    let request = bridge
+        .take_pending()
+        .expect("the three dots ask for the system's menu");
+    assert_eq!(request.mutability, TextMenuMutability::Editable);
+    assert!(request.pointer_position.is_some(), "{request:?}");
+    let model = TextEditMenuModel::from_request(request);
     assert!(
         model.is_enabled(TextMenuAction::Copy),
         "Copy enabled on selected range"

@@ -31,6 +31,8 @@ pub(crate) mod downloads;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod drag_and_drop;
 #[cfg(feature = "renderer-wgpu")]
+mod edit_menu;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod event_loop;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod file_picker;
@@ -43,6 +45,8 @@ mod hardware_keys;
 pub(crate) mod host;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod image_picker;
+#[cfg(feature = "renderer-wgpu")]
+mod ime_mirror;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod input_method;
 #[cfg(feature = "renderer-wgpu")]

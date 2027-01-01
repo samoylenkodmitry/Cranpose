@@ -773,7 +773,7 @@ where
     }
 
     fn on_key_event_inner(&mut self, event: &KeyEvent) -> bool {
-        if self.inspector_key(event) {
+        if self.inspector_key(event) || self.key_to_popup(event) {
             return true;
         }
         let root = self.key_event_root();
