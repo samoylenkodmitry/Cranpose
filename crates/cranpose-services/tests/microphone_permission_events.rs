@@ -86,7 +86,7 @@ fn the_prompt_can_pause_the_host_but_a_cancelled_control_never_starts_capture() 
         .render(location_key(file!(), line!(), column!()), || {
             let count = Rc::clone(&captures);
             control.set(Some(rememberMicrophoneAction((), move || {
-                count.set(count.get() + 1)
+                count.set(count.get() + 1);
             })));
         })
         .expect("microphone control");
