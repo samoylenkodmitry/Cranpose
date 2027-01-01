@@ -18,7 +18,10 @@ use std::{
 use cranpose_text::{Typeface, TypefaceError};
 use cranpose_ui::text::{FontFamily, FontStyle, FontWeight};
 
-use crate::font_source::{FontLoadError, read_font_file};
+use crate::{
+    font_file::{FontContents, font_file},
+    font_source::FontLoadError,
+};
 
 static INSTALLED: Mutex<Vec<Typeface>> = Mutex::new(Vec::new());
 /// How many faces `INSTALLED` holds, read without its lock every frame.
@@ -30,15 +33,14 @@ static INSTALLED_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Text laid out from the next frame on uses the faces for the characters the
 /// app's own fonts lack, and a style naming `family` selects them; text that
 /// names no family keeps the app's own faces, also for the letters the
-/// installed font has too. The file is read once and kept for the life of
+/// installed font has too. The file is opened once and kept for the life of
 /// the process; installing it again adds nothing.
 pub fn install_font_file(
     family: &FontFamily,
     path: &Path,
     weights: &[FontWeight],
 ) -> Result<(), FontLoadError> {
-    let bytes = read_font_file(path)?;
-    install(family, bytes, weights).map_err(|source| FontLoadError::Parse {
+    install(family, font_file(path)?, weights).map_err(|source| FontLoadError::Parse {
         path: path.to_path_buf(),
         source,
     })
@@ -51,17 +53,18 @@ pub fn install_font_bytes(
     bytes: &'static [u8],
     weights: &[FontWeight],
 ) -> Result<(), FontLoadError> {
-    install(family, bytes, weights).map_err(|source| FontLoadError::ParseBytes { source })
+    install(family, FontContents::InMemory(bytes), weights)
+        .map_err(|source| FontLoadError::ParseBytes { source })
 }
 
 fn install(
     family: &FontFamily,
-    bytes: &'static [u8],
+    font: FontContents,
     weights: &[FontWeight],
 ) -> Result<(), TypefaceError> {
     let faces = weights
         .iter()
-        .map(|&weight| Typeface::from_registered(family, weight, FontStyle::Normal, bytes, &[]))
+        .map(|&weight| Typeface::from_registered(family, weight, FontStyle::Normal, font, &[]))
         .collect::<Result<Vec<_>, _>>()?;
     let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
     for face in faces {
@@ -83,8 +86,7 @@ fn install(
 /// Unlike [`install_font_file`], the face does not claim a named family; it
 /// only supplies glyphs missing from the app's own typefaces.
 pub fn install_fallback_file(path: &Path) -> Result<(), FontLoadError> {
-    let bytes = read_font_file(path)?;
-    let face = Typeface::from_bytes(bytes).map_err(|source| FontLoadError::Parse {
+    let face = Typeface::from_bytes(font_file(path)?).map_err(|source| FontLoadError::Parse {
         path: path.to_path_buf(),
         source,
     })?;

@@ -4,9 +4,10 @@
 //! file rather than by a name inside the font, so something has to read those
 //! files and hand the bytes to the text engine. That is this module: it
 //! parses each face exactly once, at registration, into the typefaces text
-//! lays out and draws with. The process keeps one copy of each font file's
-//! contents, shared by every face instanced from it and by later reads that
-//! find the file unchanged.
+//! lays out and draws with. The process opens each font file once: every face
+//! instanced from it and every later load that finds the file unchanged share
+//! its contents. A file that the app may not write, such as the system's
+//! fonts, stays on the disk, and the system reads the parts that text needs.
 //!
 //! Nothing here runs per frame or per string. A registry is built at startup
 //! and consumed into typefaces, which are `Arc`-backed.
@@ -21,12 +22,12 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::SystemTime,
 };
 
 use cranpose_text::{FontBytes, FontFamilyKey, Typeface, TypefaceError};
 use cranpose_ui::text::{FontFamily, FontFile, FontStyle, FontWeight};
+
+use crate::font_file::font_file;
 
 /// Directory Android keeps its system font files in.
 pub const ANDROID_SYSTEM_FONT_DIR: &str = "/system/fonts";
@@ -158,7 +159,7 @@ impl FontRegistry {
         path: &Path,
         variations: &[([u8; 4], f32)],
     ) -> Result<(), FontLoadError> {
-        let bytes = read_font_file(path)?;
+        let bytes = font_file(path)?;
         let face = Typeface::from_registered(family, weight, style, bytes, variations).map_err(
             |source| FontLoadError::Parse {
                 path: path.to_path_buf(),
@@ -350,66 +351,6 @@ impl FontRegistry {
         }
         self.faces
     }
-}
-
-struct ReadFontFile {
-    path: PathBuf,
-    state: Option<FileState>,
-    bytes: &'static [u8],
-}
-
-// What tells a file that changed since it was read, without reading it.
-#[derive(Clone, Copy, PartialEq)]
-struct FileState {
-    len: u64,
-    modified: SystemTime,
-}
-
-impl FileState {
-    // `None` where the file system does not say when the file changed.
-    fn of(path: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok()?,
-        })
-    }
-}
-
-static READ_FONT_FILES: Mutex<Vec<ReadFontFile>> = Mutex::new(Vec::new());
-
-fn read_font_files() -> MutexGuard<'static, Vec<ReadFontFile>> {
-    READ_FONT_FILES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-pub(crate) fn read_font_file(path: &Path) -> Result<&'static [u8], FontLoadError> {
-    let state = FileState::of(path);
-    let unchanged =
-        |file: &&ReadFontFile| state.is_some() && file.state == state && file.path == path;
-    if let Some(file) = read_font_files().iter().find(unchanged) {
-        return Ok(file.bytes);
-    }
-    let read = std::fs::read(path).map_err(|source| FontLoadError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut files = read_font_files();
-    if let Some(file) = files
-        .iter_mut()
-        .find(|file| file.path == path && file.bytes == read.as_slice())
-    {
-        file.state = state;
-        return Ok(file.bytes);
-    }
-    let bytes: &'static [u8] = Box::leak(read.into_boxed_slice());
-    files.push(ReadFontFile {
-        path: path.to_path_buf(),
-        state,
-        bytes,
-    });
-    Ok(bytes)
 }
 
 /// The weight a platform's own matcher resolves `weight` to for a generic

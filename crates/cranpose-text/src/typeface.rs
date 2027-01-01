@@ -28,6 +28,10 @@ pub enum FontBytes {
     /// Bytes that live as long as the process, such as an embedded font or a
     /// font file read once: the typeface reads them in place.
     Static(&'static [u8]),
+    /// A font file the process keeps mapped into memory. The typeface reads
+    /// the parts that text needs and knows the font by its length and its
+    /// first 4 KiB, which hold the checksum of each table.
+    Mapped(&'static [u8]),
     /// Bytes the typeface takes over.
     Owned(Vec<u8>),
 }
@@ -36,7 +40,7 @@ impl FontBytes {
     /// The font file's bytes.
     pub fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Static(bytes) => bytes,
+            Self::Static(bytes) | Self::Mapped(bytes) => bytes,
             Self::Owned(bytes) => bytes,
         }
     }
@@ -567,7 +571,7 @@ pub struct LineMetrics {
 
 fn blob(bytes: FontBytes) -> Blob {
     match bytes {
-        FontBytes::Static(bytes) => Blob::from(bytes),
+        FontBytes::Static(bytes) | FontBytes::Mapped(bytes) => Blob::from(bytes),
         FontBytes::Owned(bytes) => Blob::from(bytes),
     }
 }
@@ -630,9 +634,17 @@ const HASH_STATE: FixedState = FixedState::with_seed(0);
 // of a system font is a typeface of the same megabytes, which hash once.
 static STATIC_FONT_HASHES: Mutex<Vec<(&'static [u8], u64)>> = Mutex::new(Vec::new());
 
+// How much of a mapped font its hash reads: a hash of all of it would read a
+// file of 20 MB from the disk for one character.
+const MAPPED_HASH_BYTES: usize = 4096;
+
 fn bytes_hash(bytes: &FontBytes) -> u64 {
     let font = match bytes {
         FontBytes::Owned(bytes) => return HASH_STATE.hash_one(bytes.as_slice()),
+        FontBytes::Mapped(font) => {
+            let head = &font[..font.len().min(MAPPED_HASH_BYTES)];
+            return HASH_STATE.hash_one((font.len(), head));
+        }
         FontBytes::Static(font) => *font,
     };
     let mut hashes = STATIC_FONT_HASHES

@@ -3,7 +3,7 @@
 //!
 //! Nothing here runs at startup or for characters covered by the app's own
 //! fonts. A character that no face has asks for the OS font files of its
-//! Unicode script, one after another, until a face has it. Each file is read
+//! Unicode script, one after another, until a face has it. Each file is opened
 //! at most once per process and installed through [`crate::installed_fonts`].
 
 use std::{
@@ -14,7 +14,7 @@ use std::{
 use cranpose_text::Typeface;
 
 use crate::{
-    font_source::read_font_file,
+    font_file::font_file,
     installed_fonts::{install_fallback_face, installed_face_covers},
 };
 
@@ -86,7 +86,7 @@ pub fn load_system_fallback_for(ch: char) {
         let Some(path) = paths.get(read.fetch_add(1, Ordering::Relaxed)) else {
             return;
         };
-        if let Ok(bytes) = read_font_file(Path::new(path))
+        if let Ok(bytes) = font_file(Path::new(path))
             && let Ok(face) = Typeface::from_bytes(bytes)
         {
             install_fallback_face(face);

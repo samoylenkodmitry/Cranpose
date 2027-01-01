@@ -33,6 +33,7 @@ ignores:
   - crates/cranpose-platform/esp-idf/src/panel.rs
   - crates/cranpose-platform/esp-idf/src/small_alloc.rs
   - crates/cranpose-platform/esp-idf/src/touch.rs
+  - crates/cranpose-render/common/src/mapped_file.rs
   - crates/cranpose-render/wgpu/src/anv_hal.rs
   - crates/cranpose-render/wgpu/src/host_gl.rs
   - crates/cranpose-render/wgpu/tests/host_gl_context.rs
