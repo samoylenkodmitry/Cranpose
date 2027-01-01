@@ -192,7 +192,10 @@ fn a_wide_panel_shows_what_lies_under_it_in_its_place() {
         return;
     };
     let red = |y: u32| frame.pixels[((y * frame.width + WIDE.0 / 2) * 4) as usize];
-    let bright = (60..400).find(|y| red(*y) > 130).expect("the bright part");
+    let between = red(80).midpoint(red(400));
+    let bright = (80..400)
+        .find(|y| red(*y) > between)
+        .expect("the bright part");
     assert!(
         (bright as f32 - SHORE).abs() <= 3.0,
         "the shore at {SHORE} shows at {bright} through the panel"
