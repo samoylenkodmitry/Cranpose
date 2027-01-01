@@ -216,6 +216,36 @@ fn player_pool_priority_eviction_never_drops_active_before_preload() {
 }
 
 #[test]
+fn a_restored_queue_survives_startup_and_budget_changes_until_released() {
+    let dir = tempfile::tempdir().expect("cache");
+    let cache = MediaCache::open(dir.path(), 6).expect("open");
+    cache.put_bytes("queued", b"1234").expect("queue");
+    cache.put_bytes("preview", b"56").expect("preview");
+    drop(cache);
+    let cache = MediaCache::open_retaining(dir.path(), 3, ["queued"]).expect("reopen");
+    assert_eq!(cache.stored_bytes("queued"), Some(4));
+    assert_eq!(cache.stored_bytes("preview"), None);
+    let writer = cache.clone();
+    writer.set_max_bytes(6);
+    cache.put_bytes("other", b"ab").expect("raised budget");
+    cache.set_max_bytes(2);
+    assert_eq!(writer.stats().max_bytes, 2);
+    assert_eq!(writer.stats().total_bytes, 4);
+    assert_eq!(writer.stored_bytes("queued"), Some(4));
+    writer.set_retained(["next"]);
+    cache.put_bytes("next", b"cd").expect("replace");
+    assert_eq!(cache.stored_bytes("queued"), None);
+    assert_eq!(cache.stored_bytes("next"), Some(2));
+    writer.set_max_bytes(6);
+    writer.put_bytes("preview", b"56").expect("preview");
+    cache.clear_unretained();
+    assert_eq!(writer.stats().total_bytes, 2);
+    assert_eq!(writer.stored_bytes("next"), Some(2));
+    cache.remove("next");
+    assert_eq!(writer.stats().total_bytes, 0);
+}
+
+#[test]
 fn media_sizes_leave_lookup_counts_and_eviction_order_intact() {
     let dir = tempfile::tempdir().expect("cache");
     let cache = MediaCache::open(dir.path(), 5).expect("open");
