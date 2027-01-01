@@ -946,15 +946,13 @@ fn set_pipeline(
 ) -> Result<(), ComputePassErrorInner> {
     pipeline.same_device(device)?;
 
-    state.pipeline = Some(pipeline.clone());
-
-    let pipeline = state
+    let pipeline = state.pipeline.insert(pipeline);
+    state
         .pass
         .base
         .tracker
         .compute_pipelines
-        .insert_single(pipeline)
-        .clone();
+        .track_recent(pipeline);
 
     unsafe {
         state

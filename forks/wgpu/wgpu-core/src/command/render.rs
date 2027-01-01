@@ -2898,15 +2898,13 @@ fn set_pipeline(
 ) -> Result<(), BoxedRenderPassError> {
     api_log!("RenderPass::set_pipeline {}", pipeline.error_ident());
 
-    state.pipeline = Some(pipeline.clone());
-
-    let pipeline = state
+    let pipeline = state.pipeline.insert(pipeline);
+    state
         .pass
         .base
         .tracker
         .render_pipelines
-        .insert_single(pipeline)
-        .clone();
+        .track_recent(pipeline);
 
     pipeline.same_device(device)?;
 

@@ -934,15 +934,13 @@ fn set_pipeline(
 ) -> Result<(), RayTracingPassErrorInner> {
     pipeline.same_device(device)?;
 
-    state.pipeline = Some(pipeline.clone());
-
-    let pipeline = state
+    let pipeline = state.pipeline.insert(pipeline);
+    state
         .pass
         .base
         .tracker
         .ray_tracing_pipelines
-        .insert_single(pipeline)
-        .clone();
+        .track_recent(pipeline);
 
     unsafe {
         state

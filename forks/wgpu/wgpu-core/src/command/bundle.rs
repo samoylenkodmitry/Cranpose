@@ -1018,7 +1018,7 @@ fn set_pipeline(
         .commands
         .push(ArcRenderCommand::SetPipeline(pipeline.clone()));
 
-    state.pipeline = Some(pipeline.clone());
+    let pipeline = state.pipeline.insert(pipeline);
 
     if state.binder.change_pipeline_layout(pipeline.layout()?) {
         state.immediate_state.immediates_dirty = true;
@@ -1026,7 +1026,7 @@ fn set_pipeline(
 
     state.vertex.update_limits(&pipeline.vertex_steps);
 
-    state.trackers.render_pipelines.insert_single(pipeline);
+    state.trackers.render_pipelines.track_recent(pipeline);
     Ok(())
 }
 
