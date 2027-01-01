@@ -629,3 +629,30 @@ fn a_tap_that_stops_the_settle_lets_go_onto_a_page() {
         "the pager rests on a page, not between two"
     );
 }
+
+// A quick finger moves and lets go between two frames. The pager still rests on
+// a page, though no frame showed the last move.
+#[test]
+fn a_release_in_the_frame_of_the_last_move_rests_on_a_page() {
+    for (from, over, to) in [
+        (250.0, 200.0, 140.0),
+        (250.0, 120.0, 60.0),
+        (60.0, 100.0, 190.0),
+    ] {
+        let mut pager =
+            Pager::starting_on(2, Axis::Horizontal, PagerSpec::default(), Reads::default());
+        pager.press_and_move(from, over, 40);
+        pager.now_ms += 8;
+        pager
+            .shell
+            .set_cursor_at_time(to, HEIGHT / 2.0, Some(pager.now_ms));
+        pager.release(to);
+        pager.frames(90);
+        let page = if to < from { 3 } else { 1 };
+        let start = pager.start(page);
+        assert!(
+            pager.rests_on(page),
+            "a swipe from {from} to {to} rests on page {page}, which starts at {start:?}"
+        );
+    }
+}
