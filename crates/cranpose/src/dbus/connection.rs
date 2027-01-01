@@ -55,6 +55,14 @@ struct Outgoing {
 pub(crate) struct Sender(Arc<Outgoing>);
 
 impl Sender {
+    pub(crate) fn call(&self, to: Destination<'_>, member: &str, body: Body) -> io::Result<u32> {
+        let mut call = Message::signal(to.path, to.interface, member, body);
+        call.kind = Kind::Call;
+        call.wants_reply = true;
+        call.destination = Some(to.name.to_owned());
+        self.send(&call)
+    }
+
     pub(crate) fn send(&self, message: &Message) -> io::Result<u32> {
         // No message has the serial 0.
         let serial = self.0.last_serial.fetch_add(1, Ordering::Relaxed).max(1);
@@ -179,11 +187,7 @@ impl Connection {
         member: &str,
         body: Body,
     ) -> Result<u32, BusError> {
-        let mut call = Message::signal(to.path, to.interface, member, body);
-        call.kind = Kind::Call;
-        call.wants_reply = true;
-        call.destination = Some(to.name.to_owned());
-        Ok(self.sender.send(&call)?)
+        Ok(self.sender.call(to, member, body)?)
     }
 
     fn reply(&mut self, serial: u32) -> Result<Message, BusError> {

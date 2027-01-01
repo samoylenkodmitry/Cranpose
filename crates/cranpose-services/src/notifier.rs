@@ -2,7 +2,7 @@
 //!
 //! The compiled-in default is a no-op; platform backends install a real
 //! notifier through [`set_platform_notifier`] (iOS `UNUserNotificationCenter`,
-//! Android `NotificationManager`, the web Notifications API). Desktop has a
+//! Android `NotificationManager`, Linux D-Bus and the web Notifications API). Desktop has a
 //! zero-dependency built-in behind the `notifier-native` feature (notify-send
 //! / osascript / PowerShell toast); CI without a notification service simply
 //! drops them.
@@ -157,7 +157,7 @@ fn registered_notifier() -> NotifierRef {
                 not(target_os = "ios")
             ))]
             {
-                Arc::new(desktop::DesktopNotifier)
+                desktop_notifier()
             }
             #[cfg(not(all(
                 feature = "notifier-native",
@@ -219,6 +219,19 @@ pub fn clear_platform_notifier() {
 /// the desktop notifier when the `notifier-native` feature is on, and otherwise does nothing.
 pub fn default_notifier() -> NotifierRef {
     Arc::clone(DEFAULT_NOTIFIER.get_or_init(|| Arc::new(PlatformNotifier)))
+}
+
+#[cfg(all(
+    feature = "notifier-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+/// Returns the desktop command backend independently of the installed platform notifier.
+/// Native shells can delegate unsupported operations without calling themselves.
+#[must_use]
+pub fn desktop_notifier() -> NotifierRef {
+    Arc::new(desktop::DesktopNotifier)
 }
 
 #[cfg(all(

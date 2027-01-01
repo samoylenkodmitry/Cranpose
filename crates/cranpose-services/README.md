@@ -208,7 +208,7 @@ The default feature set is empty. Select only the host integrations the applicat
 | `uri-native`, `uri-android`, `uri-web` | URI open requests for each host |
 | `preferences-web` | Browser local storage |
 | `system-theme`, `system-theme-web` | Native or browser theme detection |
-| `notifier-native` | Desktop notifications through host commands |
+| `notifier-native` | The Linux desktop shell sends [D-Bus notifications](https://specifications.freedesktop.org/notification-spec/latest/protocol.html) and receives button clicks. Servers with `inline-reply` can return text. Hosts without a session bus use the command fallback. |
 
 Android and iOS file pickers register through the `cranpose` platform backends. The `cranpose` facade selects service features for its platform; app authors can also choose features directly for custom hosts. `cranpose-audio` implements short sound playback, `cranpose-media` implements native long-form playback, and `cranpose-capabilities` writes app permission declarations.
 
