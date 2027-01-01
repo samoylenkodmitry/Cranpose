@@ -4,13 +4,13 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::{GlyphId, PlainRunGlyphs, Typeface};
-use cranpose_ui_graphics::Color;
+use cranpose_ui_graphics::{Color, whole};
 
 use super::{
     GlyphInstance, GlyphRunBounds,
     glyph_atlas::TextGlyphAtlas,
     glyph_instance::GlyphColor,
-    glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey, PlainRun},
+    glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey},
 };
 use crate::gpu_stats::FrameStats;
 
@@ -129,7 +129,7 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
             .with_place(style.number, typeface, glyph, |place| {
                 place.write(
                     style.color,
-                    [at.0, at.1],
+                    || [at.0, at.1],
                     self.origin,
                     self.quads,
                     &mut self.bounds,
@@ -149,12 +149,20 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return true;
         }
-        let mut run = PlainRun::new(style.color, self.origin, scale, y, self.quads);
+        let mut bounds = self.bounds;
         for (glyph, x) in glyphs {
             self.source
-                .with_place(style.number, typeface, glyph, |place| run.push(place, x));
+                .with_place(style.number, typeface, glyph, |place| {
+                    place.write(
+                        style.color,
+                        || [whole::round_to_i32(x * scale), y],
+                        self.origin,
+                        self.quads,
+                        &mut bounds,
+                    );
+                });
         }
-        run.finish(&mut self.bounds);
+        self.bounds = bounds;
         true
     }
 }

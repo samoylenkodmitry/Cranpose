@@ -3,7 +3,6 @@ use cranpose_render_common::{
     text_mask_gamma::TextLuminance,
 };
 use cranpose_text::GlyphId;
-use cranpose_ui_graphics::whole;
 
 use super::{
     GlyphInstance, GlyphRunBounds,
@@ -103,10 +102,11 @@ impl GlyphPlace {
         self.size[0] == 0
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn write(
         &self,
         color: GlyphColor,
-        at: [i32; 2],
+        at: impl FnOnce() -> [i32; 2],
         origin: [f32; 2],
         quads: &mut Vec<GlyphInstance>,
         bounds: &mut GlyphRunBounds,
@@ -114,6 +114,7 @@ impl GlyphPlace {
         if self.is_empty() {
             return;
         }
+        let at = at();
         bounds.add_box(
             [
                 at[0] + i32::from(self.ink_left),
@@ -124,12 +125,7 @@ impl GlyphPlace {
                 at[1] + i32::from(self.ink_bottom),
             ],
         );
-        quads.push(self.instance(at, origin, color));
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    fn instance(&self, at: [i32; 2], origin: [f32; 2], color: GlyphColor) -> GlyphInstance {
-        GlyphInstance {
+        quads.push(GlyphInstance {
             place: [
                 origin[0] + (at[0] + i32::from(self.left)) as f32,
                 origin[1] + (at[1] + i32::from(self.top)) as f32,
@@ -137,57 +133,7 @@ impl GlyphPlace {
             texels: self.texels,
             size: self.size,
             color,
-        }
-    }
-}
-
-pub(super) struct PlainRun<'a> {
-    color: GlyphColor,
-    origin: [f32; 2],
-    scale: f32,
-    y: i32,
-    quads: &'a mut Vec<GlyphInstance>,
-    ink: GlyphRunBounds,
-}
-
-impl<'a> PlainRun<'a> {
-    pub(super) fn new(
-        color: GlyphColor,
-        origin: [f32; 2],
-        scale: f32,
-        y: i32,
-        quads: &'a mut Vec<GlyphInstance>,
-    ) -> Self {
-        Self {
-            color,
-            origin,
-            scale,
-            y,
-            quads,
-            ink: GlyphRunBounds::EMPTY,
-        }
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn push(&mut self, place: &GlyphPlace, x_px: f32) {
-        if place.is_empty() {
-            return;
-        }
-        let x = whole::round_to_i32(x_px * self.scale);
-        self.ink.add_box(
-            [x + i32::from(place.ink_left), i32::from(place.ink_top)],
-            [x + i32::from(place.ink_right), i32::from(place.ink_bottom)],
-        );
-        self.quads
-            .push(place.instance([x, self.y], self.origin, self.color));
-    }
-
-    // The baseline is the same for the entire run.
-    pub(super) fn finish(self, bounds: &mut GlyphRunBounds) {
-        let GlyphRunBounds { min, max } = self.ink;
-        if min[0] <= max[0] {
-            bounds.add_box([min[0], self.y + min[1]], [max[0], self.y + max[1]]);
-        }
+        });
     }
 }
 
