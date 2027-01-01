@@ -135,7 +135,12 @@ impl StagedWrites {
         self.recall();
         self.window_peak = self.window_peak.max(self.frame_bytes);
         self.window_frames = self.window_frames.saturating_add(1);
-        if self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
+        // A small write also needs a whole chunk. Returning that chunk
+        // between two lines of scrolling text makes the next write map
+        // and clear a new one. An empty frame still releases the belt.
+        if (self.frame_bytes == 0 || self.retained_workload > STAGING_CHUNK_BYTES)
+            && self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload
+        {
             self.belt = None;
             self.retained_workload = self.frame_bytes;
             self.window_peak = 0;
