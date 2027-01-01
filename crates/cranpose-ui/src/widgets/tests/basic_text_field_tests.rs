@@ -491,7 +491,7 @@ fn window_offset_roundtrip_holds_under_scroll_offset() {
             }
             let tip =
                 caret_window_geometry(text, &style, &metrics, offset, LineAffinity::Downstream).tip;
-            let resolved = window_pos_to_offset(text, &style, &metrics, tip, 0.0);
+            let resolved = window_pos_to_offset(text, &style, &metrics, tip);
             assert_eq!(
                 resolved, offset,
                 "finger at the tip of offset {offset} must map back to it \
@@ -566,31 +566,21 @@ fn shared_wrap_boundary_anchors_by_handle_affinity() {
             start_tip.x
         );
 
-        let mut grab = HandleGrabOffset::begin(end_tip.y, end_tip.y);
+        let mut grab = HandleGrabOffset::begin(end_tip, end_tip);
         for finger_y in [
             end_tip.y,
             end_tip.y + 8.0,
             end_tip.y + 32.0,
             end_tip.y + 80.0,
         ] {
-            let bias = grab.track(finger_y);
-            let resolved = window_pos_to_offset(
-                text,
-                &style,
-                &metrics,
-                Point {
-                    x: end_tip.x,
-                    y: finger_y,
-                },
-                bias,
-            );
+            let tip = grab.track(Point::new(end_tip.x, finger_y));
+            let resolved = window_pos_to_offset(text, &style, &metrics, tip);
             let resolved_tip =
                 caret_window_geometry(text, &style, &metrics, resolved, LineAffinity::Upstream).tip;
-            let target_tip_y =
-                (finger_y + bias).clamp(line_height, ranges.len() as f32 * line_height);
+            let target_tip_y = tip.y.clamp(line_height, ranges.len() as f32 * line_height);
             assert!(
                 (resolved_tip.y - target_tip_y).abs() <= line_height * 0.5 + 0.5,
-                "finger y={finger_y}, bias={bias} resolved to offset {resolved} at y={}, expected the nearest visual-line bottom to {}",
+                "finger y={finger_y}, tip={tip:?} resolved to offset {resolved} at y={}, expected the nearest visual-line bottom to {}",
                 resolved_tip.y,
                 target_tip_y,
             );
