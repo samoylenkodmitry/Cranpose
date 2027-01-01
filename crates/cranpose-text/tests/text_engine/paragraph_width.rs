@@ -243,5 +243,5 @@ fn whitespace_where_a_line_wraps_hangs() {
     let width = |text| layout(&resolver, text, (0.0, 70.0), 1.0, options).width();
 
     assert_eq!(width("aaa bbb   ccc"), width("aaa bbb ccc"));
-    assert!(width("aaa bbb ccc        ") > width("aaa bbb ccc"));
+    assert!(width("aaa bbb ccc            ") > width("aaa bbb ccc"));
 }

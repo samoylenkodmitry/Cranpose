@@ -319,37 +319,13 @@ fn overflowing_unwrapped_rtl_single_line_matches_slow_path_and_hit_tests() {
                 max_lines: 1,
                 min_lines: 1,
             };
-            let family = FontFamily::Default;
-            let single_spans = [span(0..text.len(), &family, 400)];
-            let spaced = format!("{text} ");
-            let spaced_spans = [span(0..spaced.len(), &family, 400)];
-
-            let mut layouter = TextLayouter::default();
-            let fast = layouter.layout(
-                &LayoutInput {
-                    text,
-                    spans: &single_spans,
-                    placeholders: None,
-                    paragraph: &paragraph,
-                    lengths,
-                    min_width: 0.0,
-                    max_width: 64.0,
-                    options,
-                },
+            let (fast, slow) = single_and_split_layouts(
                 &resolver,
-            );
-            let slow = layouter.layout(
-                &LayoutInput {
-                    text: &spaced,
-                    spans: &spaced_spans,
-                    placeholders: None,
-                    paragraph: &paragraph,
-                    lengths,
-                    min_width: 0.0,
-                    max_width: 64.0,
-                    options,
-                },
-                &resolver,
+                text,
+                "مرحبا ".len(),
+                (16.0, &paragraph, lengths),
+                (0.0, 64.0),
+                options,
             );
 
             assert_eq!(fast.width().to_bits(), slow.width().to_bits());
@@ -715,40 +691,18 @@ fn mixed_paragraph_and_run_bidi_keep_slow_path_parity() {
 
     let arabic = FontFamilyResolver::new([typeface(ARABIC_VF)]);
     let ar_text = "مرحبا بالعالم";
-    let ar_spaced = format!("{ar_text} ");
     let ltr_paragraph = ParagraphStyle {
         text_direction: TextDirection::Ltr,
         text_align: TextAlign::Start,
         ..ParagraphStyle::default()
     };
-    let ar_one = [span(0..ar_text.len(), &family, 400)];
-    let ar_ref = [span(0..ar_spaced.len(), &family, 400)];
-    let mut layouter = TextLayouter::default();
-    let fast_ar = layouter.layout(
-        &LayoutInput {
-            text: ar_text,
-            spans: &ar_one,
-            placeholders: None,
-            paragraph: &ltr_paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 140.0,
-            options,
-        },
+    let (fast_ar, slow_ar) = single_and_split_layouts(
         &arabic,
-    );
-    let slow_ar = layouter.layout(
-        &LayoutInput {
-            text: &ar_spaced,
-            spans: &ar_ref,
-            placeholders: None,
-            paragraph: &ltr_paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 140.0,
-            options,
-        },
-        &arabic,
+        ar_text,
+        "مرحبا ".len(),
+        (16.0, &ltr_paragraph, lengths),
+        (0.0, 140.0),
+        options,
     );
     assert_eq!(fast_ar.width().to_bits(), slow_ar.width().to_bits());
     assert_eq!(fast_ar.height().to_bits(), slow_ar.height().to_bits());
