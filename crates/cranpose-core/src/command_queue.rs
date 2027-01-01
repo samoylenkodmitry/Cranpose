@@ -326,13 +326,15 @@ impl CommandQueue {
         &mut self,
         applier: &mut dyn Applier,
     ) -> Result<(), NodeError> {
+        // The caller clears the queue on both success and error. Only the
+        // callbacks transfer ownership while the queue runs.
         let mut payloads = CommandPayloads {
-            bubble_dirty: self.bubble_dirty.drain(..),
-            remove_nodes: self.remove_nodes.drain(..),
-            attach_children: self.attach_children.drain(..),
-            remove_children: self.remove_children.drain(..),
-            detach_children: self.detach_children.drain(..),
-            sync_children: self.sync_children.drain(..),
+            bubble_dirty: self.bubble_dirty.iter(),
+            remove_nodes: self.remove_nodes.iter(),
+            attach_children: self.attach_children.iter(),
+            remove_children: self.remove_children.iter(),
+            detach_children: self.detach_children.iter(),
+            sync_children: self.sync_children.iter(),
             sync_child_ids: &self.sync_child_ids,
             callbacks: self.callbacks.drain(..),
         };
@@ -347,12 +349,12 @@ impl CommandQueue {
 /// The payloads of a queue being applied, taken in the order its tags name
 /// them.
 struct CommandPayloads<'a> {
-    bubble_dirty: std::vec::Drain<'a, BubbleDirtyCommand>,
-    remove_nodes: std::vec::Drain<'a, NodeId>,
-    attach_children: std::vec::Drain<'a, AttachChildCommand>,
-    remove_children: std::vec::Drain<'a, RemoveChildCommand>,
-    detach_children: std::vec::Drain<'a, DetachChildCommand>,
-    sync_children: std::vec::Drain<'a, SyncChildrenCommand>,
+    bubble_dirty: std::slice::Iter<'a, BubbleDirtyCommand>,
+    remove_nodes: std::slice::Iter<'a, NodeId>,
+    attach_children: std::slice::Iter<'a, AttachChildCommand>,
+    remove_children: std::slice::Iter<'a, RemoveChildCommand>,
+    detach_children: std::slice::Iter<'a, DetachChildCommand>,
+    sync_children: std::slice::Iter<'a, SyncChildrenCommand>,
     sync_child_ids: &'a [NodeId],
     callbacks: std::vec::Drain<'a, CommandCallback>,
 }
@@ -383,12 +385,12 @@ impl CommandPayloads<'_> {
     ) -> Result<(), NodeError> {
         match tag {
             CommandTag::BubbleDirty => {
-                let BubbleDirtyCommand { node_id, bubble } =
+                let &BubbleDirtyCommand { node_id, bubble } =
                     next_command_payload(&mut self.bubble_dirty, tag)?;
                 Command::BubbleDirty { node_id, bubble }.apply_with_cleanup(applier, cleanup)?;
             }
             CommandTag::RemoveNode => {
-                let id = next_command_payload(&mut self.remove_nodes, tag)?;
+                let &id = next_command_payload(&mut self.remove_nodes, tag)?;
                 Command::RemoveNode { id }.apply_with_cleanup(applier, cleanup)?;
             }
             CommandTag::Callback => {
@@ -412,7 +414,7 @@ impl CommandPayloads<'_> {
     ) -> Result<(), NodeError> {
         match tag {
             CommandTag::AttachChild => {
-                let AttachChildCommand {
+                let &AttachChildCommand {
                     parent_id,
                     child_id,
                     place,
@@ -427,7 +429,7 @@ impl CommandPayloads<'_> {
                 .apply_with_cleanup(applier, cleanup)?;
             }
             CommandTag::RemoveChild => {
-                let RemoveChildCommand {
+                let &RemoveChildCommand {
                     parent_id,
                     child_id,
                 } = next_command_payload(&mut self.remove_children, tag)?;
@@ -451,7 +453,7 @@ impl CommandPayloads<'_> {
         applier: &mut dyn Applier,
         cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
-        let DetachChildCommand {
+        let &DetachChildCommand {
             parent_id,
             child_id,
             child_generation,
@@ -472,7 +474,7 @@ impl CommandPayloads<'_> {
         cleanup: &mut DisposalBatch,
     ) -> Result<(), NodeError> {
         let tag = CommandTag::SyncChildren;
-        let SyncChildrenCommand {
+        let &SyncChildrenCommand {
             parent_id,
             children,
         } = next_command_payload(&mut self.sync_children, tag)?;
