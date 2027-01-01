@@ -80,3 +80,23 @@ fn the_launcher_keeps_what_the_application_declared() {
     assert!(!kept.has(Service::Microphone));
     assert!(!AppLauncher::new().capabilities().has(Service::Camera));
 }
+
+#[test]
+fn native_packages_can_register_runtime_links_without_losing_camera_access() {
+    const PACKAGE: AppCapabilities = AppCapabilities::new(
+        Capabilities {
+            uses: &[Use::camera("Scan a code.")],
+            ..Capabilities::NONE
+        },
+        &[backend::CAMERA],
+    );
+    let launcher = AppLauncher::new()
+        .with_application_id("org.example.scanner")
+        .with_capabilities(&PACKAGE.linking(&["scan", "scan-v2"]));
+    assert_eq!(launcher.capabilities().links, &["scan", "scan-v2"]);
+    assert_eq!(
+        launcher.capabilities().reason_for(Service::Camera),
+        Some("Scan a code.")
+    );
+    assert!(PACKAGE.links.is_empty());
+}
