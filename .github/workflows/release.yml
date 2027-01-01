@@ -18,7 +18,7 @@ on:
       only:
         description: "The package to rebuild"
         type: choice
-        options: [all, windows, android]
+        options: [all, linux, windows, android]
         default: all
 
 permissions:
@@ -71,28 +71,65 @@ jobs:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
           generate_release_notes: true
 
-  build:
-    name: Build ${{ matrix.name }}
+  # A program starts on no glibc older than the symbols it was linked with.
+  # samarch-1 has 2.44, so a demo linked there starts on few systems. Linked on
+  # Ubuntu 24.04 it needs 2.39.
+  build-linux:
+    name: Build linux-x86_64
+    needs: create-release
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'linux' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
+
+      - name: Install the system packages
+        run: >
+          sudo apt-get update -q &&
+          sudo apt-get install -y -q --no-install-recommends
+          lld pkg-config spirv-tools libasound2-dev libegl-dev libfontconfig-dev libgl-dev libgtk-3-dev
+          libsoup-3.0-dev libssl-dev libudev-dev libwayland-dev libwebkit2gtk-4.1-dev libx11-dev libx11-xcb-dev
+          libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev
+
+      - name: Install the pinned toolchains
+        run: scripts/ci/install_toolchains.sh
+
+      # Size-minimized distribution build (nightly build-std + abort panics;
+      # see docs/binary_size.md). The demo's default features include HTTP,
+      # which its network pages need.
+      - name: Build desktop (dist-min)
+        env:
+          # glibc reads packed relocations from version 2.36 on.
+          RUSTFLAGS: -Clink-arg=-Wl,-z,pack-relative-relocs
+        run: >
+          cargo run -p xtask -- dist-min
+          --package desktop-app
+          --bin desktop-app
+          --target x86_64-unknown-linux-gnu
+
+      - name: Package Linux binary
+        run: |
+          tar czf cranpose-demo-linux-x86_64.tar.gz \
+            -C target/x86_64-unknown-linux-gnu/release-small desktop-app
+
+      # Release assets do not consume the Actions artifact quota. Upload each
+      # platform directly instead of retaining a second copy for 90 days.
+      - name: Attach to release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ needs.create-release.outputs.tag }}
+          files: cranpose-demo-linux-x86_64.tar.gz
+          fail_on_unmatched_files: true
+
+  build-macos:
+    name: Build macos-aarch64
     needs: create-release
     if: ${{ !inputs.only || inputs.only == 'all' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            runner: [self-hosted, Linux, cranpose-heavy]
-            target: x86_64-unknown-linux-gnu
-            artifact_name: cranpose-demo-linux-x86_64
-
-          - name: macos-aarch64
-            runner: [self-hosted, macOS, ARM64, cranpose-mac-long]
-            target: aarch64-apple-darwin
-            artifact_name: cranpose-demo-macos-aarch64
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,18 +150,8 @@ jobs:
           nightly="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain-nightly.toml)"
           scripts/ci/install_toolchains.sh
           rustc --version
-          scripts/ci/rustup_locked.sh target add '${{ matrix.target }}'
-          scripts/ci/rustup_locked.sh target add --toolchain "$nightly" '${{ matrix.target }}'
-
-      - name: Verify provisioned Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          # The persistent runner image owns its system packages; release jobs
-          # remain unprivileged and fail clearly if provisioning drifts.
-          command -v pkg-config
-          command -v lld
-          command -v spirv-opt
-          pkg-config --exists wayland-client xkbcommon x11 xrandr xcursor xi gl
+          scripts/ci/rustup_locked.sh target add 'aarch64-apple-darwin'
+          scripts/ci/rustup_locked.sh target add --toolchain "$nightly" 'aarch64-apple-darwin'
 
       # Size-minimized distribution build (nightly build-std + abort panics;
       # see docs/binary_size.md). xtask picks per-OS linker flags. The demo's
@@ -134,10 +161,9 @@ jobs:
           cargo run -p xtask -- dist-min
           --package desktop-app
           --bin desktop-app
-          --target ${{ matrix.target }}
+          --target aarch64-apple-darwin
 
       - name: Package macOS .app bundle
-        if: runner.os == 'macOS'
         # Assemble and ad-hoc sign the bundle through xtask so the `.app` carries
         # a valid code-signature seal (`_CodeSignature/CodeResources`). An
         # unsealed bundle is reported as "damaged" by Gatekeeper once downloaded
@@ -147,20 +173,14 @@ jobs:
           cargo run -p xtask -- bundle-macos \
             --no-build \
             --profile release-small \
-            --target ${{ matrix.target }} \
+            --target aarch64-apple-darwin \
             --app-name CranposeDemo \
             --bundle-id io.cranpose.demo \
             --out-dir target/macos-bundles
           codesign --verify --strict --verbose=2 \
             target/macos-bundles/CranposeDemo.app
-          tar czf ${{ matrix.artifact_name }}.tar.gz \
+          tar czf cranpose-demo-macos-aarch64.tar.gz \
             -C target/macos-bundles CranposeDemo.app
-
-      - name: Package Linux binary
-        if: runner.os == 'Linux'
-        run: |
-          tar czf ${{ matrix.artifact_name }}.tar.gz \
-            -C target/${{ matrix.target }}/release-small desktop-app
 
       # Release assets do not consume the Actions artifact quota. Upload each
       # platform directly instead of retaining a second copy for 90 days.
@@ -168,13 +188,13 @@ jobs:
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ needs.create-release.outputs.tag }}
-          files: ${{ matrix.artifact_name }}.tar.gz
+          files: cranpose-demo-macos-aarch64.tar.gz
           fail_on_unmatched_files: true
 
   build-windows:
     name: Build windows-x86_64
     needs: create-release
-    if: ${{ inputs.only != 'android' }}
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'windows' }}
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     defaults:
       run:
@@ -245,7 +265,7 @@ jobs:
   build-android:
     name: Build Android APK
     needs: create-release
-    if: ${{ inputs.only != 'windows' }}
+    if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'android' }}
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     defaults:
       run:
