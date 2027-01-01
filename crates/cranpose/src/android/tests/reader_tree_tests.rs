@@ -7,12 +7,12 @@ use cranpose_core::{MutableState, location_key, mutableStateOf, remember};
 use cranpose_foundation::text::TextFieldState;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{
-    BasicTextField, Column, ColumnSpec, FocusRequester, Key, KeyEvent, Modifier, Text, TextStyle,
-    composable,
+    BasicTextField, Column, ColumnSpec, FocusRequester, Key, KeyEvent, LiveRegionMode, Modifier,
+    Text, TextStyle, composable,
 };
 use web_time::Instant;
 
-use super::{HostNews, Reach, Reader, ReaderTree};
+use super::{Due, HostNews, Reach, Reader, ReaderTree};
 use crate::accessibility::{AccessibilitySnapshot, snapshot_if_changed};
 
 const FIELD_TEXT: &str = "blue";
@@ -47,7 +47,7 @@ fn PageContent() {
         }
         Text(
             format!("Count {}", page.count.get()),
-            Modifier::empty(),
+            Modifier::empty().live_region(LiveRegionMode::Polite),
             TextStyle::default(),
         );
         BasicTextField(
@@ -88,12 +88,23 @@ impl Host {
     }
 
     // What the app sends to its host now.
-    fn sync(&mut self, reader: Reader, news: HostNews) -> Option<Reach> {
+    fn due(&mut self, reader: Reader, news: HostNews) -> Due {
         self.tree
             .due(&mut self.shell, 1.0, self.now, reader, news)
             .expect("each control has one identity")
-            .update
-            .map(|(reach, _)| reach)
+    }
+
+    fn sync(&mut self, reader: Reader, news: HostNews) -> Option<Reach> {
+        self.due(reader, news).update.map(|(reach, _)| reach)
+    }
+
+    // The texts that the app has the host read out now.
+    fn read_out(&mut self, reader: Reader, news: HostNews) -> Vec<String> {
+        self.due(reader, news)
+            .announcements
+            .into_iter()
+            .map(|announcement| announcement.text)
+            .collect()
     }
 
     // The same after `seconds` in which the count changed.
@@ -190,12 +201,30 @@ fn a_screen_reader_gets_the_whole_screen_before_it_reads() {
 }
 
 #[test]
+fn a_change_is_read_out_and_the_first_whole_screen_is_not() {
+    let mut host = Host::new();
+    host.sync(Reader::Service, HostNews::default());
+    let nothing: [&str; 0] = [];
+    assert_eq!(host.read_out(Reader::Service, ASKED), nothing);
+    host.now += Duration::from_millis(200);
+    host.page.count.set(1);
+    host.shell.update();
+    assert_eq!(
+        host.read_out(Reader::Service, HostNews::default()),
+        ["Count 1"]
+    );
+}
+
+#[test]
 fn a_service_that_never_reads_hears_the_focused_field_at_once() {
     let mut host = Host::new();
     host.sync(Reader::Service, HostNews::default());
     let field = host.page.field;
     host.shell.app_context().enter(|| {
-        host.page.focus.request_focus();
+        host.page
+            .focus
+            .request_focus()
+            .expect("the field is on the page");
     });
     host.shell.update();
     assert_eq!(
@@ -258,20 +287,21 @@ fn a_host_that_asks_gets_the_tree_also_when_the_app_sent_it_before() {
 }
 
 #[test]
-fn a_read_before_the_first_layout_gets_the_tree_with_that_layout() {
+fn a_read_before_the_first_frame_gets_the_screen_and_the_frame_moves_it() {
     let mut host = Host::new();
     host.shell = AppShell::new(
         WgpuRenderer::new(&[]),
         location_key(file!(), line!(), column!()),
         PageContent,
     );
-    let asked = host.sync(Reader::Service, ASKED);
-    assert_ne!(asked, Some(Reach::Whole));
+    assert_eq!(host.sync(Reader::Service, ASKED), Some(Reach::Whole));
+    assert_eq!(host.labels().len(), 22);
+
     host.shell.set_buffer_size(320, 900);
     host.shell.set_viewport(320.0, 900.0);
-    host.shell.update();
-    assert_eq!(
-        host.sync(Reader::Service, HostNews::default()),
-        Some(Reach::Whole)
-    );
+    host.page = PAGE.take().expect("the page composed");
+    host.sync_after(0.2, Reader::Service);
+    let screen = host.screen();
+    assert_eq!(host.labels(), screen);
+    assert!(screen.iter().any(|label| label == "Count 1"));
 }

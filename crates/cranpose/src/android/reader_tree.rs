@@ -104,7 +104,7 @@ impl ReaderTree {
             return Ok(Due::default());
         }
         let before = self.reach;
-        // Before the first layout there is no tree to give.
+        // An app that composed nothing yet has no tree to give.
         let hands_over = (news.asked || self.wanted && before == Reach::Focused)
             && shell.semantics_tree().is_some();
         if hands_over {
