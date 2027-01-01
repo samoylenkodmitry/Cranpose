@@ -5,13 +5,10 @@
 use std::sync::Arc;
 
 use cranpose_services::{
-    NotificationInput, NotificationResponse, NotificationSound, Notifier, NotifyRequest,
-    notification_categories, publish_notification_response, set_platform_notifier,
+    NotificationInput, NotificationSound, Notifier, NotifyRequest, notification_categories,
+    set_platform_notifier,
 };
-use jni::{
-    EnvUnowned, jni_sig, jni_str,
-    objects::{JClass, JString, JValue},
-};
+use jni::{jni_sig, jni_str, objects::JValue};
 
 use super::jni::{AndroidContext, CachedClass, map_jni_error, with_android_activity_env};
 
@@ -156,38 +153,4 @@ fn options(request: &NotifyRequest) -> String {
         NotificationSound::Named(name) => options["sound"] = json!(name),
     }
     options.to_string()
-}
-
-#[expect(unsafe_code, reason = "Android invokes this JNI symbol by name")]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNotificationResponse_nativeRespond<
-    'local,
->(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    id: JString<'local>,
-    action: JString<'local>,
-    reply: JString<'local>,
-) {
-    use super::jni::decode_jni_string;
-    let Some(notification_id) = decode_jni_string(&mut env, id) else {
-        return;
-    };
-    let Some(action_id) = decode_jni_string(&mut env, action) else {
-        return;
-    };
-    let text = if reply.is_null() {
-        None
-    } else {
-        let Some(text) = decode_jni_string(&mut env, reply) else {
-            return;
-        };
-        Some(text)
-    };
-    publish_notification_response(NotificationResponse {
-        notification_id,
-        action_id,
-        text,
-    });
-    super::services::wake_native_loop();
 }
