@@ -265,6 +265,7 @@ impl MediaCache {
         let mut state = self.inner.state.lock();
         state.insert(key, Entry::new(stored));
         state.make_room(0);
+        drop(state);
         Ok(())
     }
 
@@ -352,13 +353,12 @@ impl MediaCache {
     /// Clears cached data except the URIs protected by [`Self::set_retained`].
     /// Readers of removed items can continue as new parts arrive.
     pub fn clear_unretained(&self) {
-        let mut state = self.inner.state.lock();
         let CacheState {
             entries,
             retained,
             total_bytes,
             ..
-        } = &mut *state;
+        } = &mut *self.inner.state.lock();
         *total_bytes = 0;
         entries.retain(|key, entry| {
             if retained.contains(key) {
