@@ -77,6 +77,7 @@ fn a_range_covers_its_part_of_each_line() {
     assert!((c.x + c.width - caret(5).x).abs() < 0.01);
 
     assert_eq!(rects(2, 3), [], "a line break covers no text");
+    assert_eq!(rects(3, 4), [empty], "the empty line alone");
     assert_eq!(geometry.range_rect(TextRange::new(2, 3)), caret(2));
     assert_eq!(geometry.range_rect(TextRange::new(4, 4)), caret(4));
     assert_eq!(
@@ -95,6 +96,10 @@ fn a_caret_where_a_line_wraps_ends_the_upper_line() {
         .find(|offset| geometry.caret_rect(*offset).y > top)
         .expect("the narrow field wraps the text");
     let wrap = below - 1;
+    assert!(
+        text[..wrap].ends_with(' ') && !text[wrap..].starts_with(' '),
+        "the line wraps before the word at {wrap}"
+    );
     assert!(geometry.caret_rect(wrap).x > geometry.caret_rect(below).x);
 
     assert_eq!(geometry.selection_rects(TextRange::new(0, wrap)).len(), 1);
