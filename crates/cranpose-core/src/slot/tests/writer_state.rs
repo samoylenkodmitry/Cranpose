@@ -247,13 +247,7 @@ fn node_count_adjustment_stops_at_corrupt_parent_anchor() {
         crate::slot::BRANCH_PATH_ROOT,
     );
 
-    assert_eq!(
-        update,
-        NodeSlotUpdate::Inserted {
-            id: NodeId(42),
-            generation: 1
-        }
-    );
+    assert_eq!(update, NodeSlotUpdate::Inserted);
     assert_eq!(harness.table.groups[1].subtree_node_count, 1);
     assert_eq!(harness.table.groups[0].subtree_node_count, 0);
 }

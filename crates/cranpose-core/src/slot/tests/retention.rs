@@ -1151,13 +1151,7 @@ fn retained_detached_child_nodes_stay_live_across_restore() {
             None,
             crate::slot::BRANCH_PATH_ROOT,
         );
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Reused {
-                id: child_id,
-                generation: child_generation,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Reused,);
         let child_result = session.finish_group_body();
         assert!(child_result.detached_children.is_empty());
         session.end_group();

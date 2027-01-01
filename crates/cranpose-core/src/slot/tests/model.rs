@@ -982,36 +982,24 @@ fn apply_model_operation(
                             assert_eq!(
                                 node_update,
                                 NodeSlotUpdate::Replaced {
-                                    old_id: previous_node.node_id,
                                     old_generation: previous_node.generation,
-                                    new_id: node.node_id,
-                                    new_generation: node.generation,
                                 },
                                 "a generation bump must report explicit replacement for key {key}",
                             );
                         }
                         Some(_) if replacing_node => assert_eq!(
                             node_update,
-                            NodeSlotUpdate::Inserted {
-                                id: node.node_id,
-                                generation: node.generation,
-                            },
+                            NodeSlotUpdate::Inserted,
                             "a new node id inserts; the stale record leaves at finish for key {key}",
                         ),
-                        Some(previous_node) => assert_eq!(
+                        Some(_) => assert_eq!(
                             node_update,
-                            NodeSlotUpdate::Reused {
-                                id: previous_node.node_id,
-                                generation: previous_node.generation,
-                            },
+                            NodeSlotUpdate::Reused,
                             "node reuse must report explicit lifecycle update for key {key}",
                         ),
                         None => assert_eq!(
                             node_update,
-                            NodeSlotUpdate::Inserted {
-                                id: node.node_id,
-                                generation: node.generation,
-                            },
+                            NodeSlotUpdate::Inserted,
                             "new model nodes must report explicit insertion for key {key}",
                         ),
                     };

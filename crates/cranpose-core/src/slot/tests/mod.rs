@@ -479,13 +479,7 @@ fn exercise_slot_write_session_surface(
 
     let recorded =
         slots.record_node_with_parent(NodeId(55), 1, None, crate::slot::BRANCH_PATH_ROOT);
-    assert_eq!(
-        recorded,
-        NodeSlotUpdate::Inserted {
-            id: NodeId(55),
-            generation: 1,
-        },
-    );
+    assert_eq!(recorded, NodeSlotUpdate::Inserted,);
     assert_eq!(node_ids_in_current_subtree(slots), vec![NodeId(55)]);
 
     let result = slots.finish_group_body();
