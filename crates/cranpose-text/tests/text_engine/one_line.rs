@@ -328,18 +328,8 @@ fn overflowing_unwrapped_rtl_single_line_matches_slow_path_and_hit_tests() {
                 options,
             );
 
-            assert_eq!(fast.width().to_bits(), slow.width().to_bits());
-            assert_eq!(
-                fast.clone().into_body().content_width().to_bits(),
-                slow.clone().into_body().content_width().to_bits()
-            );
-            assert_eq!(fast.did_overflow_width(), slow.did_overflow_width());
+            assert_full_parity(&fast, &slow, text, "overflowing rtl");
             assert!(fast.did_overflow_width());
-            assert_eq!(fast.did_overflow_height(), slow.did_overflow_height());
-            assert_eq!(fast.glyph_reach(), slow.glyph_reach());
-            assert_eq!(fast.baselines(), slow.baselines());
-            assert_eq!(fast.line_left(0), slow.line_left(0));
-            assert_eq!(fast.line_right(0), slow.line_right(0));
 
             // Hit-testing on RTL runs maps right edge -> offset 0 and left edge -> text.len().
             let y = fast.line_baseline(0);
@@ -665,7 +655,6 @@ fn mixed_paragraph_and_run_bidi_keep_slow_path_parity() {
     let mono = FontFamilyResolver::new([typeface(TEST_MONO)]);
     let text = "Hello World";
     let split = "Hello ".len();
-    let family = FontFamily::Default;
     let lengths = ParagraphLengths::default();
     let options = TextLayoutOptions {
         overflow: TextOverflow::Clip,
@@ -704,11 +693,7 @@ fn mixed_paragraph_and_run_bidi_keep_slow_path_parity() {
         (0.0, 140.0),
         options,
     );
-    assert_eq!(fast_ar.width().to_bits(), slow_ar.width().to_bits());
-    assert_eq!(fast_ar.height().to_bits(), slow_ar.height().to_bits());
-    assert_eq!(fast_ar.line_left(0), slow_ar.line_left(0));
-    assert_eq!(fast_ar.line_right(0), slow_ar.line_right(0));
-    assert_eq!(fast_ar.baselines(), slow_ar.baselines());
+    assert_full_parity(&fast_ar, &slow_ar, ar_text, "rtl run in an ltr paragraph");
 }
 
 #[test]
