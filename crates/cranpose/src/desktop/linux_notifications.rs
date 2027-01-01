@@ -70,16 +70,23 @@ impl Notifier for LinuxNotifications {
         }
     }
     fn cancel(&self, id: &str) {
-        if let Some(Some(send)) = self.events.get() {
-            let _ = send.send(Event::Cancel(id.to_owned()));
+        // The fallback showed what a session that failed could not.
+        if let Some(events) = self.events.get()
+            && !events
+                .as_ref()
+                .is_some_and(|send| send.send(Event::Cancel(id.to_owned())).is_ok())
+        {
+            self.fallback.cancel(id);
         }
     }
 }
 
 impl Drop for LinuxNotifications {
     fn drop(&mut self) {
-        if let Some(Some(send)) = self.events.get() {
-            let _ = send.send(Event::Stop);
+        if let Some(Some(send)) = self.events.get()
+            && send.send(Event::Stop).is_err()
+        {
+            log::debug!("the notification session had ended by itself");
         }
     }
 }

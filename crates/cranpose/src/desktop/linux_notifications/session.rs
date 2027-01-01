@@ -119,9 +119,10 @@ impl Session {
 
     fn close(&mut self, remote: u32) {
         self.visible.remove(&remote);
-        let _ = self
-            .out
-            .call(self.server(), "CloseNotification", Body::of(&(remote,)));
+        let body = Body::of(&(remote,));
+        if let Err(error) = self.out.call(self.server(), "CloseNotification", body) {
+            log::warn!("closing a notification failed: {error}");
+        }
     }
 
     fn posted(&mut self, message: &Message, fallback: &dyn Notifier) {
@@ -217,5 +218,7 @@ fn listen(mut connection: Connection, owner: &str, events: &mpsc::Sender<Event>)
             return;
         }
     }
-    let _ = events.send(Event::Disconnected);
+    if events.send(Event::Disconnected).is_err() {
+        log::debug!("the notification session had ended before its connection");
+    }
 }

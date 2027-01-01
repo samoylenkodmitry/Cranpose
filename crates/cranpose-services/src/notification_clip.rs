@@ -76,8 +76,10 @@ impl NotificationClip {
         }
         let written = options.open(&staged)?.write_all(&wave);
         let result = written.and_then(|()| fs::rename(&staged, path));
-        if result.is_err() {
-            let _ = fs::remove_file(staged);
+        if result.is_err()
+            && let Err(error) = fs::remove_file(staged)
+        {
+            log::warn!("removing a staged notification sound failed: {error}");
         }
         result
     }
