@@ -1,9 +1,6 @@
-use std::{
-    cell::RefCell,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
-    },
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use cranpose_foundation::text::{TextRange, previous_grapheme_boundary};
@@ -11,6 +8,8 @@ use cranpose_ui::{
     ImeAction, ImeCaretGeometry, ImeEditorState, KeyEvent, KeyboardOptions, Point, Rect,
     TextMenuAction, TextMenuRequest,
 };
+
+use crate::thread_state;
 
 pub(crate) enum ImeOp {
     Replace(usize, usize, String),
@@ -235,18 +234,14 @@ fn field_bounds_slot() -> &'static Mutex<Option<Rect>> {
     B.get_or_init(|| Mutex::new(None))
 }
 
-thread_local! {
-    // Written by the event loop and read by `UITextInput`, both on the main
-    // thread.
-    static CARET_GEOMETRY: RefCell<Option<ImeCaretGeometry>> = const { RefCell::new(None) };
-}
-
 pub(crate) fn set_caret_geometry(geometry: Option<ImeCaretGeometry>) {
-    drop(CARET_GEOMETRY.replace(geometry));
+    drop(thread_state::with(|state| {
+        state.ios.caret_geometry.replace(geometry)
+    }));
 }
 
 fn caret_geometry() -> Option<ImeCaretGeometry> {
-    CARET_GEOMETRY.with_borrow(Clone::clone)
+    thread_state::with(|state| state.ios.caret_geometry.borrow().clone())
 }
 
 pub(crate) fn set_field_bounds(bounds: Option<Rect>) {
