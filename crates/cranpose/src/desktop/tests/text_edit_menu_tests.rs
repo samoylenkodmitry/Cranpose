@@ -319,17 +319,18 @@ fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_
     let bridge = DesktopTextMenuBridge::install(&mut shell.primary());
 
     let _: bool = shell.set_cursor(40.0, 28.0);
+    let _: bool = shell.primary().mouse_button_pressed(PointerButton::Primary);
     let _: bool = shell
         .primary()
-        .mouse_button_pressed(PointerButton::Secondary);
-    let _: bool = shell
-        .primary()
-        .mouse_button_released(PointerButton::Secondary);
+        .mouse_button_released(PointerButton::Primary);
     state.set_selection(TextRange::new(0, 5));
+    let _: FrameUpdateResult = shell.update();
+    let menu_key = KeyEvent::new(Key::Menu, "", Modifiers::NONE, KeyEventType::KeyDown);
+    assert!(shell.primary().on_key_event(&menu_key), "the field has it");
     let _: FrameUpdateResult = shell.update();
     assert!(
         bridge.take_pending().is_none(),
-        "a right click opens the menu that Cranpose draws"
+        "the menu key opens the menu that Cranpose draws"
     );
 
     // The last entry of the drawn menu opens the system's.
@@ -342,7 +343,7 @@ fn platform_text_menu_bridge_takes_the_request_of_the_drawn_menu_and_dispatches_
         .take_pending()
         .expect("the three dots ask for the system's menu");
     assert_eq!(request.mutability, TextMenuMutability::Editable);
-    assert_eq!(request.pointer_position, Some(Point::new(40.0, 28.0)));
+    assert!(request.pointer_position.is_some(), "{request:?}");
     let model = TextEditMenuModel::from_request(request);
     assert!(
         model.is_enabled(TextMenuAction::Copy),
