@@ -157,6 +157,20 @@ where
         y: f32,
         event_time: PointerEventTime,
     ) -> bool {
+        if self.surface().buttons_pressed != PointerButtons::NONE && self.surface().cursor != (x, y)
+        {
+            self.shell.app.app_context.notify_input_activity();
+        }
+        self.move_cursor_at_event_time(x, y, event_time)
+    }
+
+    // Programmatic mouse movement can change hover without user input.
+    pub(crate) fn move_cursor_at_event_time(
+        &mut self,
+        x: f32,
+        y: f32,
+        event_time: PointerEventTime,
+    ) -> bool {
         let _event_handler = enter_event_handler_scope();
         let result = {
             let _app_context = self.shell.app.app_context.enter_scope();
@@ -286,6 +300,7 @@ where
         &mut self,
         change: impl FnOnce(&mut Self, PointerEventTime) -> bool,
     ) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         let event_time = self.shell.app.realtime_pointer_event_time(None);
         let _event_handler = enter_event_handler_scope();
         let result = {
@@ -436,6 +451,7 @@ where
     }
 
     fn pointer_released_inner(&mut self, event_time: PointerEventTime) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         if self.inspector_release() {
             return true;
         }
@@ -504,6 +520,7 @@ where
         if !is_finite_positive(zoom_factor) || zoom_factor == 1.0 {
             return false;
         }
+        self.shell.app.app_context.notify_input_activity();
 
         let hits = self
             .surface()
@@ -631,6 +648,7 @@ where
         if delta_x.abs() <= f32::EPSILON && delta_y.abs() <= f32::EPSILON {
             return false;
         }
+        self.shell.app.app_context.notify_input_activity();
 
         let hits = self
             .surface()
@@ -764,6 +782,7 @@ where
     /// Sends a key event to the focused control, the key handlers above it and the focus traversal.
     /// Returns `true` when the event was handled and the platform should not process it further.
     pub fn on_key_event(&mut self, event: &KeyEvent) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         let _event_handler = enter_event_handler_scope();
         let _app_context = self.shell.app.app_context.enter_scope();
         self.shell.take_back_focus_for_key(self.id());
@@ -890,76 +909,6 @@ where
         handled
     }
 
-    /// Handles paste event from platform clipboard.
-    /// Returns `true` if a focused text field in this surface consumed the paste.
-    pub fn on_paste(&mut self, text: &str) -> bool {
-        if self.inspector_owns_keyboard() {
-            return true;
-        }
-        let _event_handler = enter_event_handler_scope();
-        let _app_context = self.shell.app.app_context.enter_scope();
-        self.on_paste_inner(text)
-    }
-
-    fn on_paste_inner(&mut self, text: &str) -> bool {
-        if !self.receives_focused_input() {
-            return false;
-        }
-        let handled =
-            run_in_mutable_snapshot(|| cranpose_ui::text_field_focus::dispatch_paste(text))
-                .unwrap_or(false);
-
-        if handled {
-            self.mark_dirty();
-            self.shell.app.request_layout_pass();
-        }
-
-        handled
-    }
-
-    /// Handles copy request from platform.
-    /// Returns the selected text from this surface's focused field, or `None`.
-    pub fn on_copy(&mut self) -> Option<String> {
-        if self.inspector_owns_keyboard() {
-            return None;
-        }
-        let _app_context = self.shell.app.app_context.enter_scope();
-        self.on_copy_inner()
-    }
-
-    fn on_copy_inner(&mut self) -> Option<String> {
-        if !self.receives_focused_input() {
-            return None;
-        }
-        cranpose_ui::text_field_focus::dispatch_copy()
-    }
-
-    /// Handles cut request from platform.
-    /// Returns the cut text from this surface's focused field, or `None`.
-    pub fn on_cut(&mut self) -> Option<String> {
-        let _event_handler = enter_event_handler_scope();
-        if self.inspector_owns_keyboard() {
-            return None;
-        }
-        let _app_context = self.shell.app.app_context.enter_scope();
-        self.on_cut_inner()
-    }
-
-    fn on_cut_inner(&mut self) -> Option<String> {
-        if !self.receives_focused_input() {
-            return None;
-        }
-        let text =
-            run_in_mutable_snapshot(cranpose_ui::text_field_focus::dispatch_cut).unwrap_or(None);
-
-        if text.is_some() {
-            self.mark_dirty();
-            self.shell.app.request_layout_pass();
-        }
-
-        text
-    }
-
     /// Handles IME preedit (composition) events.
     /// Called when the input method is composing text (e.g., typing CJK characters).
     ///
@@ -968,6 +917,7 @@ where
     ///
     /// Returns `true` if a text field consumed the event.
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         if self.inspector_owns_keyboard() {
             return true;
         }
@@ -1027,6 +977,7 @@ where
     /// stands for the field's own action. Returns `true` if a text field
     /// handled it.
     pub fn on_ime_action(&mut self, action: cranpose_ui::ImeAction) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         if self.inspector_owns_keyboard() {
             return true;
         }
@@ -1162,6 +1113,7 @@ where
     /// Handles IME delete-surrounding events.
     /// Returns `true` if a text field consumed the event.
     pub fn on_ime_delete_surrounding(&mut self, before_bytes: usize, after_bytes: usize) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         if self.inspector_owns_keyboard() {
             return true;
         }

@@ -273,6 +273,7 @@ where
     /// Asks the innermost open dialog or popup to close, the way the platform
     /// back gesture does. Answers whether one was open to take the request.
     pub fn dismiss_top_modal(&mut self) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         let _event_handler = enter_event_handler_scope();
         let _app_context = self.shell.app.app_context.enter_scope();
         self.dismiss_top_modal_in_context()

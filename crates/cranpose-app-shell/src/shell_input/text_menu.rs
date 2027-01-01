@@ -15,6 +15,79 @@ where
     R: Renderer,
     R::Error: Debug,
 {
+    /// Handles paste event from platform clipboard.
+    /// Returns `true` if a focused text field in this surface consumed the paste.
+    pub fn on_paste(&mut self, text: &str) -> bool {
+        self.shell.app.app_context.notify_input_activity();
+        if self.inspector_owns_keyboard() {
+            return true;
+        }
+        let _event_handler = enter_event_handler_scope();
+        let _app_context = self.shell.app.app_context.enter_scope();
+        self.on_paste_inner(text)
+    }
+
+    pub(super) fn on_paste_inner(&mut self, text: &str) -> bool {
+        if !self.receives_focused_input() {
+            return false;
+        }
+        let handled =
+            run_in_mutable_snapshot(|| cranpose_ui::text_field_focus::dispatch_paste(text))
+                .unwrap_or(false);
+
+        if handled {
+            self.mark_dirty();
+            self.shell.app.request_layout_pass();
+        }
+
+        handled
+    }
+
+    /// Handles copy request from platform.
+    /// Returns the selected text from this surface's focused field, or `None`.
+    pub fn on_copy(&mut self) -> Option<String> {
+        self.shell.app.app_context.notify_input_activity();
+        if self.inspector_owns_keyboard() {
+            return None;
+        }
+        let _app_context = self.shell.app.app_context.enter_scope();
+        self.on_copy_inner()
+    }
+
+    pub(super) fn on_copy_inner(&mut self) -> Option<String> {
+        if !self.receives_focused_input() {
+            return None;
+        }
+        cranpose_ui::text_field_focus::dispatch_copy()
+    }
+
+    /// Handles cut request from platform.
+    /// Returns the cut text from this surface's focused field, or `None`.
+    pub fn on_cut(&mut self) -> Option<String> {
+        self.shell.app.app_context.notify_input_activity();
+        let _event_handler = enter_event_handler_scope();
+        if self.inspector_owns_keyboard() {
+            return None;
+        }
+        let _app_context = self.shell.app.app_context.enter_scope();
+        self.on_cut_inner()
+    }
+
+    pub(super) fn on_cut_inner(&mut self) -> Option<String> {
+        if !self.receives_focused_input() {
+            return None;
+        }
+        let text =
+            run_in_mutable_snapshot(cranpose_ui::text_field_focus::dispatch_cut).unwrap_or(None);
+
+        if text.is_some() {
+            self.mark_dirty();
+            self.shell.app.request_layout_pass();
+        }
+
+        text
+    }
+
     /// Installs a native platform text edit menu handler for this app context.
     pub fn set_platform_text_menu(&mut self, handler: impl PlatformTextMenuHandler + 'static) {
         let _app_context = self.shell.app.app_context.enter_scope();
@@ -31,6 +104,7 @@ where
     /// Dispatches an action chosen from a native platform text edit menu to the
     /// focused text field or active selection container in this surface.
     pub fn on_text_menu_action(&mut self, action: TextMenuAction) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         if self.inspector_owns_keyboard() {
             return false;
         }
