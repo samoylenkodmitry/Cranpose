@@ -251,28 +251,16 @@ impl RendererFrontend {
 
     pub(crate) fn build_frame_packet_with_scale(
         &mut self,
-        viewport: (u32, u32, f32),
+        (width, height, root_scale): (u32, u32, f32),
         renderer_epoch: u64,
         surface_epoch: u64,
         purpose: PacketFor,
     ) -> Option<FramePacket> {
         self.scene.root_layer()?;
         let app_context = self.app_context.as_ref().and_then(Weak::upgrade);
-        let mut build =
-            || self.build_frame_packet_inner(viewport, renderer_epoch, surface_epoch, purpose);
-        Some(match app_context {
-            Some(context) => context.enter(build),
-            None => build(),
-        })
-    }
-
-    fn build_frame_packet_inner(
-        &mut self,
-        (width, height, root_scale): (u32, u32, f32),
-        renderer_epoch: u64,
-        surface_epoch: u64,
-        purpose: PacketFor,
-    ) -> FramePacket {
+        let _scope = app_context
+            .as_ref()
+            .map(cranpose_ui::AppContext::enter_scope);
         let build_start = timed_stage_start();
         let window = purpose == PacketFor::Window;
         let debug_toggles = cranpose_core::debug_toggles::debug_toggle_generation();
@@ -354,7 +342,7 @@ impl RendererFrontend {
                 );
             }
         }
-        packet
+        Some(packet)
     }
 
     // The overlays' scene for a frame at `root_scale` for `purpose`; writes
