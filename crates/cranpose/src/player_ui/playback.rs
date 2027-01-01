@@ -1,5 +1,7 @@
 //! Playback of one item and its state for the user.
 
+use std::time::Duration;
+
 use cranpose_core::LaunchedEffect;
 use cranpose_liquid::{LiquidActivityIndicator, LiquidActivityIndicatorSize, liquid_typography};
 use cranpose_services::{
@@ -23,17 +25,32 @@ pub enum MediaPlayback {
 /// Plays `item` on `player` from its start. A different `item` takes its place.
 #[composable]
 pub fn PlayMedia(player: Player, item: MediaItem, playback: MediaPlayback) {
-    LaunchedEffect((player.id(), item.clone(), playback), async move |_| {
-        let (repeat, muted) = match playback {
-            MediaPlayback::Once => (RepeatMode::Off, false),
-            MediaPlayback::Loop => (RepeatMode::One, true),
-        };
-        player.set_repeat_mode(repeat);
-        player.set_muted(muted);
-        player.set_media_item(item);
-        player.prepare();
-        player.play();
-    });
+    PlayMediaAt(player, item, playback, Duration::ZERO);
+}
+
+/// Starts the item at a saved position. Changing the item, mode or starting
+/// position opens a new playback request. Use [`Player::seek_to`] to move
+/// within the current request.
+#[composable]
+pub fn PlayMediaAt(player: Player, item: MediaItem, playback: MediaPlayback, position: Duration) {
+    LaunchedEffect(
+        (player.id(), item.clone(), playback, position),
+        async move |_| {
+            let (repeat, muted) = match playback {
+                MediaPlayback::Once => (RepeatMode::Off, false),
+                MediaPlayback::Loop => (RepeatMode::One, true),
+            };
+            player.set_repeat_mode(repeat);
+            player.set_muted(muted);
+            // A prepared player opens a replacement directly in set_media_items.
+            let idle = player.playback_state() == PlayerState::Idle;
+            player.set_media_items(vec![item], 0, position);
+            if idle {
+                player.prepare();
+            }
+            player.play();
+        },
+    );
 }
 
 /// What a player shows about its item.

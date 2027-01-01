@@ -40,7 +40,7 @@ pub use lifecycle::{
     request_player_display_mode, set_platform_player_display_controller,
 };
 pub use playback::{
-    MediaPlayback, PlayMedia, PlaybackNotice, PlaybackStatus, rememberPlaybackStatus,
+    MediaPlayback, PlayMedia, PlayMediaAt, PlaybackNotice, PlaybackStatus, rememberPlaybackStatus,
 };
 pub use progress::{
     ProgressStateWithTickInterval, rememberProgressStateWithTickCount,

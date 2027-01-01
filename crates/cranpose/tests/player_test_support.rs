@@ -12,12 +12,18 @@ use cranpose::{
 };
 
 struct TestBackend {
+    starts: Arc<Mutex<Vec<Duration>>>,
     released: Arc<AtomicBool>,
     live: Arc<AtomicUsize>,
 }
 
 impl PlayerBackend for TestBackend {
-    fn open(&self, _item: &MediaItem, _start_position: Duration) {}
+    fn open(&self, _item: &MediaItem, start_position: Duration) {
+        self.starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(start_position);
+    }
     fn play(&self) {}
     fn pause(&self) {}
     fn stop(&self) {}
@@ -32,6 +38,7 @@ impl PlayerBackend for TestBackend {
 }
 
 pub(crate) struct TestFactory {
+    pub(crate) starts: Arc<Mutex<Vec<Duration>>>,
     sink: Mutex<Option<PlayerSink>>,
     #[allow(dead_code, reason = "read by player_ui_integration")]
     pub(crate) released: Arc<AtomicBool>,
@@ -44,6 +51,7 @@ pub(crate) struct TestFactory {
 impl TestFactory {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
+            starts: Arc::default(),
             sink: Mutex::new(None),
             released: Arc::new(AtomicBool::new(false)),
             live: Arc::new(AtomicUsize::new(0)),
@@ -79,6 +87,7 @@ impl PlayerBackendFactory for TestFactory {
         self.peak.fetch_max(now, Ordering::AcqRel);
         *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
         Ok(Arc::new(TestBackend {
+            starts: Arc::clone(&self.starts),
             released: Arc::clone(&self.released),
             live: Arc::clone(&self.live),
         }))
