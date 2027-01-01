@@ -71,15 +71,14 @@ impl FrameCallbackQueues {
             return self.ready.remove(index);
         }
         if let Ok(index) = self
-            .due_deadlines
-            .binary_search_by_key(&id, |entry| entry.id)
-        {
-            return self.due_deadlines.remove(index);
-        }
-        self.deadlines
+            .deadlines
             .binary_search_by_key(&id, |item| item.entry.id)
-            .ok()
-            .map(|index| self.deadlines.remove(index).entry)
+        {
+            return Some(self.deadlines.remove(index).entry);
+        }
+        // A drain inside a callback adds older deadlines behind the due ones.
+        let index = self.due_deadlines.iter().position(|entry| entry.id == id)?;
+        self.due_deadlines.remove(index)
     }
 
     // Scans waiting deadlines once and extracts due entries in place into

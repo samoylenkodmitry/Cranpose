@@ -910,3 +910,59 @@ fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_ca
     );
     assert!(!handle.has_transient_frame_callbacks());
 }
+
+#[test]
+fn a_cancelled_frame_callback_never_runs_and_all_others_do() {
+    let runtime = cranpose_core::Runtime::new(cranpose_core::scheduler_ref(
+        cranpose_core::DefaultScheduler,
+    ));
+    let handle = runtime.handle();
+    let ran = Rc::new(RefCell::new(Vec::<u64>::new()));
+    let note = |callback: u64| {
+        let ran = Rc::clone(&ran);
+        move |_: u64| ran.borrow_mut().push(callback)
+    };
+    let cancelled_in_drain = Rc::new(RefCell::new(Vec::<u64>::new()));
+    let _canceller: Option<u64> = handle.register_frame_callback_at(200, {
+        let (handle, cancelled) = (handle.clone(), Rc::clone(&cancelled_in_drain));
+        move |_| {
+            for id in cancelled.take() {
+                handle.cancel_frame_callback(id);
+            }
+        }
+    });
+    // The deadlines fall in the reverse of the order of their registration.
+    let waiting: Vec<u64> = (0..8_u64)
+        .map(|callback| {
+            handle
+                .register_frame_callback_at(900 - 100 * callback, note(callback))
+                .expect("runtime alive")
+        })
+        .collect();
+    let next_frame: Vec<u64> = (10..18_u64)
+        .map(|callback| {
+            handle
+                .register_frame_callback(note(callback))
+                .expect("runtime alive")
+        })
+        .collect();
+    for cancelled in [
+        waiting[0],
+        waiting[3],
+        next_frame[0],
+        next_frame[5],
+        next_frame[1],
+    ] {
+        handle.cancel_frame_callback(cancelled);
+    }
+    handle.drain_frame_callbacks(50);
+    assert_eq!(*ran.borrow(), [12, 13, 14, 16, 17]);
+
+    // One of these is due in the drain that cancels it, the other waits.
+    cancelled_in_drain.replace(vec![waiting[7], waiting[1]]);
+    for frame in [250, 450, 650, 850, 950] {
+        handle.drain_frame_callbacks(frame);
+    }
+    assert_eq!(*ran.borrow(), [12, 13, 14, 16, 17, 5, 6, 4, 2]);
+    assert!(!handle.has_transient_frame_callbacks());
+}
