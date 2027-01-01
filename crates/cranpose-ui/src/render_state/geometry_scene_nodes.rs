@@ -28,6 +28,28 @@ pub struct MovedSceneNode {
 }
 
 impl GeometrySceneNodes {
+    /// Returns the storage of a completed pass to its context. Changes
+    /// recorded since the pass was taken stay pending for the next pass.
+    pub fn recycle(self, context: &super::AppContext) {
+        if self.reshaped.capacity() != 0 {
+            context
+                .state
+                .geometry_scene_nodes
+                .borrow_mut()
+                .recycle(self.reshaped);
+        }
+        if self.moved.capacity() != 0 {
+            context
+                .state
+                .moved_scene_nodes
+                .borrow_mut()
+                .recycle(self.moved);
+        }
+        if self.unplaced.capacity() != 0 {
+            context.placement_pass().recycle_unplaced(self.unplaced);
+        }
+    }
+
     /// Whether the pass changed no node's geometry.
     pub fn is_empty(&self) -> bool {
         self.reshaped.is_empty() && self.moved.is_empty() && self.unplaced.is_empty()

@@ -149,10 +149,6 @@ where
         self.routing_scratch.trim();
         self.pending_dirty_nodes.trim_growth_slack();
         self.pending_lane_nodes.trim_growth_slack();
-        let geometry = &mut self.geometry_scene_nodes;
-        geometry.reshaped.trim_growth_slack();
-        geometry.moved.trim_growth_slack();
-        geometry.unplaced.trim_growth_slack();
         self.app.left_nodes.trim_growth_slack();
         for surface in &mut self.surfaces {
             for list in [

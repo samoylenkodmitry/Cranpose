@@ -192,11 +192,23 @@ where
         has_scoped_repasses: bool,
         suppressed_noted: Option<bool>,
     ) {
+        let mut geometry = cranpose_ui::GeometrySceneNodes::default();
         self.app
             .app_context
-            .take_geometry_scene_nodes_into(&mut self.geometry_scene_nodes);
+            .take_geometry_scene_nodes_into(&mut geometry);
+        self.route_layout_changes(global, has_scoped_repasses, suppressed_noted, &geometry);
+        geometry.recycle(&self.app.app_context);
+    }
+
+    fn route_layout_changes(
+        &mut self,
+        global: bool,
+        has_scoped_repasses: bool,
+        suppressed_noted: Option<bool>,
+        geometry: &cranpose_ui::GeometrySceneNodes,
+    ) {
         let noted = suppressed_noted.unwrap_or(false);
-        self.app.content_moved |= noted || !self.geometry_scene_nodes.is_empty();
+        self.app.content_moved |= noted || !geometry.is_empty();
         if global {
             for surface in &mut self.surfaces {
                 surface.invalidate_scene_root(surface.root_node(&self.app));
@@ -208,7 +220,7 @@ where
                 .iter()
                 .all(|surface| surface.scene_records == SceneRecords::Owed)
         {
-            if noted || !self.geometry_scene_nodes.is_empty() || has_scoped_repasses {
+            if noted || !geometry.is_empty() || has_scoped_repasses {
                 for surface in &mut self.surfaces {
                     if let Some(root) = surface.root_node(&self.app) {
                         surface.take_whole_scene_dirt(root);
@@ -229,7 +241,7 @@ where
             &mut self.app,
             &mut self.surfaces,
             asked,
-            &self.geometry_scene_nodes,
+            geometry,
             &mut self.routing_scratch,
         );
     }

@@ -101,7 +101,6 @@ where
     pub(crate) routing_scratch: shell_frame::SurfaceRoutingScratch,
     pub(crate) pending_dirty_nodes: Vec<NodeId>,
     pub(crate) pending_lane_nodes: Vec<NodeId>,
-    pub(crate) geometry_scene_nodes: cranpose_ui::GeometrySceneNodes,
     pub(crate) rest: shell_frame::RestTrim,
     // Only `set_inspector_projector` names the inspector's code.
     pub(crate) refresh_inspector: Option<inspector::RefreshInspector<R>>,
