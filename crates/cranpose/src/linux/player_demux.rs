@@ -531,7 +531,7 @@ impl Demuxer {
         let bsf_name = match codec {
             VideoCodec::H264 => c"h264_mp4toannexb",
             VideoCodec::Hevc => c"hevc_mp4toannexb",
-            VideoCodec::Vp9 | VideoCodec::Av1 => return,
+            VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1 => return,
         };
         // SAFETY: initializes FFmpeg bitstream filter for MP4/MKV -> Annex-B conversion.
         unsafe {

@@ -99,7 +99,7 @@ impl Backend {
             rotation,
             color,
         } = config;
-        if matches!(codec, VideoCodec::Av1 | VideoCodec::Vp9) {
+        if !codec.uses_annex_b() {
             return Err(DecoderError::NoDecoder(codec));
         }
         let DecoderOutput::Frames { depth } = output else {
