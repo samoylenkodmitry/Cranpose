@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-use cranpose_core::collections::map::HashMap;
+use cranpose_core::collections::map::{HashMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
 use disk as storage;
 #[cfg(target_arch = "wasm32")]
@@ -63,6 +63,8 @@ pub struct MediaCacheStats {
 }
 
 struct CacheState {
+    retained: HashSet<String>,
+    max_bytes: u64,
     entries: HashMap<String, Entry>,
     total_bytes: u64,
     hits: u64,
@@ -78,7 +80,6 @@ struct Entry {
 
 struct CacheInner {
     store: storage::Store,
-    max_bytes: u64,
     clock: AtomicU64,
     // Whoever has it can take the lock of an item. Nobody asks for it under the lock of an item.
     state: Mutex<CacheState>,
@@ -128,9 +129,23 @@ impl MediaCache {
         directory: impl Into<std::path::PathBuf>,
         max_bytes: u64,
     ) -> Result<Self, MediaCacheError> {
+        Self::open_retaining(directory, max_bytes, std::iter::empty::<&str>())
+    }
+
+    /// Opens a disk cache with URI protection in place before the first eviction.
+    ///
+    /// Pass the saved download queue here to keep partial files across restarts.
+    /// See [`Self::set_retained`] for handling queue changes after opening.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_retaining(
+        directory: impl Into<std::path::PathBuf>,
+        max_bytes: u64,
+        uris: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Self, MediaCacheError> {
         let (store, existing) = storage::Store::open(directory.into())?;
         let cache = Self::with_store(store, max_bytes, existing);
-        cache.make_room(0);
+        cache.set_retained(uris);
+        cache.inner.state.lock().make_room(0);
         Ok(cache)
     }
 
@@ -154,10 +169,11 @@ impl MediaCache {
         Self {
             inner: Arc::new(CacheInner {
                 store,
-                max_bytes,
                 clock: AtomicU64::new(last_access.unwrap_or(1).saturating_add(1)),
                 state: Mutex::new(CacheState {
                     entries,
+                    retained: HashSet::default(),
+                    max_bytes,
                     total_bytes,
                     hits: 0,
                     misses: 0,
@@ -166,6 +182,30 @@ impl MediaCache {
                 saver: OnceLock::new(),
             }),
         }
+    }
+
+    /// Replaces the URIs exempt from automatic eviction across all clones.
+    ///
+    /// Protection covers future writes as well as stored parts. Removing a URI
+    /// makes it eligible on the next eviction. Explicit [`Self::clear`] and
+    /// [`Self::remove`] still remove its data.
+    pub fn set_retained(&self, uris: impl IntoIterator<Item = impl AsRef<str>>) {
+        let keys = uris
+            .into_iter()
+            .map(|uri| cache_key(uri.as_ref()))
+            .collect();
+        self.inner.state.lock().retained = keys;
+    }
+
+    /// Changes the byte budget across all clones and immediately applies it.
+    ///
+    /// Evicts the least recently used eligible items first. Active readers
+    /// and retained URIs may keep [`MediaCacheStats::total_bytes`] above the
+    /// budget. This can remove files on disk, so call it off the UI thread.
+    pub fn set_max_bytes(&self, max_bytes: u64) {
+        let mut state = self.inner.state.lock();
+        state.max_bytes = max_bytes;
+        state.make_room(0);
     }
 
     /// Cache directory path on native targets.
@@ -215,17 +255,16 @@ impl MediaCache {
     /// `max_bytes`.
     pub fn put_bytes(&self, uri: &str, bytes: &[u8]) -> Result<(), MediaCacheError> {
         let size = bytes.len() as u64;
-        if size > self.inner.max_bytes {
-            return Err(MediaCacheError::EntryTooLarge {
-                size,
-                max_bytes: self.inner.max_bytes,
-            });
+        let max_bytes = self.inner.state.lock().max_bytes;
+        if size > max_bytes {
+            return Err(MediaCacheError::EntryTooLarge { size, max_bytes });
         }
         let key = cache_key(uri);
         let access = self.next_access();
         let stored = self.inner.store.write_whole(&key, bytes, access)?;
-        self.inner.state.lock().insert(key, Entry::new(stored));
-        self.make_room(0);
+        let mut state = self.inner.state.lock();
+        state.insert(key, Entry::new(stored));
+        state.make_room(0);
         Ok(())
     }
 
@@ -310,6 +349,27 @@ impl MediaCache {
         state.entries.retain(|_, entry| entry.discard());
     }
 
+    /// Clears cached data except the URIs protected by [`Self::set_retained`].
+    /// Readers of removed items can continue as new parts arrive.
+    pub fn clear_unretained(&self) {
+        let mut state = self.inner.state.lock();
+        let CacheState {
+            entries,
+            retained,
+            total_bytes,
+            ..
+        } = &mut *state;
+        *total_bytes = 0;
+        entries.retain(|key, entry| {
+            if retained.contains(key) {
+                *total_bytes += entry.stored.byte_len;
+                true
+            } else {
+                entry.discard()
+            }
+        });
+    }
+
     /// Current entry count, stored byte total, hit/miss, and eviction counters.
     pub fn stats(&self) -> MediaCacheStats {
         let state = self.inner.state.lock();
@@ -320,7 +380,7 @@ impl MediaCache {
                 .filter(|entry| entry.stored.byte_len > 0)
                 .count(),
             total_bytes: state.total_bytes,
-            max_bytes: self.inner.max_bytes,
+            max_bytes: state.max_bytes,
             hits: state.hits,
             misses: state.misses,
             evictions: state.evictions,
@@ -329,10 +389,10 @@ impl MediaCache {
 
     // Takes the place for `len` more bytes of `media`.
     pub(super) fn admit(&self, media: &Shared, len: u64, limit: Limit) -> Result<(), Unsaved> {
-        if !self.make_room(len) && limit == Limit::Holds {
+        let mut state = self.inner.state.lock();
+        if !state.make_room(len) && limit == Limit::Holds {
             return Err(Unsaved::Full);
         }
-        let mut state = self.inner.state.lock();
         if let Some(entry) = state.entry_of(media) {
             entry.stored.byte_len += len;
             state.total_bytes += len;
@@ -396,30 +456,31 @@ impl MediaCache {
     fn next_access(&self) -> u64 {
         self.inner.clock.fetch_add(1, Ordering::AcqRel)
     }
-
-    // Evicts the items that nobody used for the longest time until `len` more bytes fit. Returns
-    // whether they do.
-    fn make_room(&self, len: u64) -> bool {
-        let mut state = self.inner.state.lock();
-        while state.total_bytes.saturating_add(len) > self.inner.max_bytes {
-            let oldest = state
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.stored.byte_len > 0 && !entry.is_live())
-                .min_by_key(|(_, entry)| entry.stored.last_access)
-                .map(|(key, _)| key.clone());
-            let Some(entry) = oldest.and_then(|key| state.entries.remove(&key)) else {
-                break;
-            };
-            entry.stored.remove();
-            state.total_bytes = state.total_bytes.saturating_sub(entry.stored.byte_len);
-            state.evictions = state.evictions.saturating_add(1);
-        }
-        state.total_bytes.saturating_add(len) <= self.inner.max_bytes
-    }
 }
 
 impl CacheState {
+    // Evicts the items that nobody used for the longest time until `len` more bytes fit. Returns
+    // whether they do.
+    fn make_room(&mut self, len: u64) -> bool {
+        while self.total_bytes.saturating_add(len) > self.max_bytes {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    entry.stored.byte_len > 0 && !entry.is_live() && !self.retained.contains(*key)
+                })
+                .min_by_key(|(_, entry)| entry.stored.last_access)
+                .map(|(key, _)| key.clone());
+            let Some(entry) = oldest.and_then(|key| self.entries.remove(&key)) else {
+                break;
+            };
+            entry.stored.remove();
+            self.total_bytes = self.total_bytes.saturating_sub(entry.stored.byte_len);
+            self.evictions = self.evictions.saturating_add(1);
+        }
+        self.total_bytes.saturating_add(len) <= self.max_bytes
+    }
+
     fn insert(&mut self, key: String, entry: Entry) {
         self.total_bytes = self.total_bytes.saturating_add(entry.stored.byte_len);
         if let Some(previous) = self.entries.insert(key, entry) {
