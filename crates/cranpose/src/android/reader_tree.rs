@@ -98,25 +98,11 @@ impl ReaderTree {
         R: Renderer,
         R::Error: Debug,
     {
-        // A host that asks may be a new one, which holds nothing.
-        if news.lost || news.asked {
-            self.wire.forget();
-            self.watch.forget();
-        }
-        if self.policy.update_enabled(reader != Reader::None) {
-            self.watch.forget();
-            self.reach = Reach::Focused;
-            self.wanted = false;
-        }
-        if news.read || news.asked {
-            self.policy.note_read(now);
-        }
+        self.take_in(now, reader, news);
+        shell.set_semantics_enabled(self.wanted);
         if reader == Reader::None {
-            shell.set_semantics_enabled(false);
             return Ok(Due::default());
         }
-        self.wanted |= news.read || news.asked || reader == Reader::TouchExplorer;
-        shell.set_semantics_enabled(self.wanted);
         let before = self.reach;
         // Before the first layout there is no tree to give.
         let hands_over = (news.asked || self.wanted && before == Reach::Focused)
@@ -160,6 +146,27 @@ impl ReaderTree {
             update: Some((self.reach, update)),
             announcements,
         })
+    }
+
+    fn take_in(&mut self, now: Instant, reader: Reader, news: HostNews) {
+        // A host that asks may be a new one, which holds nothing.
+        if news.lost || news.asked {
+            self.wire.forget();
+            self.watch.forget();
+        }
+        if self.policy.update_enabled(reader != Reader::None) {
+            self.watch.forget();
+            self.reach = Reach::Focused;
+        }
+        let uses = news.read || news.asked;
+        if uses {
+            self.policy.note_read(now);
+        }
+        self.wanted = match reader {
+            Reader::None => false,
+            Reader::Service => self.wanted || uses,
+            Reader::TouchExplorer => true,
+        };
     }
 
     fn elements<R>(
