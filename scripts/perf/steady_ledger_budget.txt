@@ -1111,3 +1111,15 @@ field-pan        live                        -0.02       0.00
 field-pan        copied                          0          0
 field-pan        realloc_bytes                    0          0
 field-pan        instructions             34899.00       0.00
+field-selected   malloc                     15.12       0.00
+field-selected   realloc                     0.02       0.00
+field-selected   live                       -0.02       0.00
+field-selected   copied                         0          0
+field-selected   realloc_bytes                  0          0
+field-selected   instructions            74775.00       0.00
+field-long-line  malloc                     28.58       0.00
+field-long-line  realloc                     1.02       0.00
+field-long-line  live                        0.55       0.00
+field-long-line  copied                         0          0
+field-long-line  realloc_bytes                 42          0
+field-long-line  instructions           124947.00       0.00
