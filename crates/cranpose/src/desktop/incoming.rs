@@ -46,6 +46,10 @@ fn is_link(argument: &str) -> bool {
     let Some((scheme, _)) = argument.split_once(':') else {
         return false;
     };
+    valid_scheme(scheme)
+}
+
+pub(super) fn valid_scheme(scheme: &str) -> bool {
     scheme.len() >= 2
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme

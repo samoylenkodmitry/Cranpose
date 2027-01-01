@@ -76,6 +76,8 @@ mod threaded_capture;
 mod window_level;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
+#[cfg(target_os = "windows")]
+mod windows_links;
 #[cfg(all(feature = "desktop-menus", target_os = "windows"))]
 pub(crate) mod windows_menu;
 #[cfg(target_os = "windows")]
