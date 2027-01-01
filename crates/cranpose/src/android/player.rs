@@ -224,12 +224,12 @@ impl PacketDemuxer for AndroidDemuxer {
             .map_or(relative_pos, |cached| relative_pos.saturating_add(cached))
     }
 
-    fn request_primary_focus() -> bool {
-        media_session::request_focus()
+    fn request_audio_focus() -> bool {
+        media_session::request_focus(media_session::FocusOwner::Player)
     }
 
-    fn abandon_primary_focus() {
-        media_session::abandon_focus();
+    fn abandon_audio_focus() {
+        media_session::abandon_focus(media_session::FocusOwner::Player);
     }
 
     fn notify_os_metadata(metadata: &MediaMetadata) {

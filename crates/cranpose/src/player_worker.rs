@@ -170,11 +170,11 @@ pub(crate) trait NativePlaybackEngine: Send + 'static {
         relative_pos
     }
 
-    fn request_primary_focus(&mut self) -> bool {
+    fn request_audio_focus(&mut self) -> bool {
         true
     }
 
-    fn abandon_primary_focus(&mut self) {}
+    fn abandon_audio_focus(&mut self) {}
 
     fn notify_os_metadata(&mut self, _metadata: &cranpose_services::MediaMetadata) {}
 
@@ -525,9 +525,12 @@ impl<E: NativePlaybackEngine> NativePlayerWorker<E> {
             return;
         };
         if want_play && !s.ended {
-            if is_primary && !s.focus_held {
-                if !self.engine.request_primary_focus() {
+            if self.audio_role.uses_audio_focus() && !s.focus_held {
+                if !self.engine.request_audio_focus() {
                     self.want_play = false;
+                    self.sink.report_error(PlayerError::AudioOutput(
+                        "Another app is using audio playback".to_owned(),
+                    ));
                     return;
                 }
                 s.focus_held = true;
@@ -719,8 +722,8 @@ impl<E: NativePlaybackEngine> NativePlayerWorker<E> {
             s.audio_output.set_playing(false);
             s.audio_output.close_device();
             s.video_frames_out.clear();
-            if s.focus_held && self.audio_role == AudioRole::Primary {
-                self.engine.abandon_primary_focus();
+            if s.focus_held {
+                self.engine.abandon_audio_focus();
             }
             if mode == CloseSessionMode::ClearOsSession && self.audio_role == AudioRole::Primary {
                 self.engine.notify_os_session(

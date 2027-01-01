@@ -226,10 +226,21 @@ pub enum AudioRole {
     /// Primary foreground playback: participates in audio focus, ducking, and OS media controls.
     #[default]
     Primary,
+    /// Private playback responds to focus changes without exposing an item or
+    /// accepting commands through the system media session.
+    Private,
     /// Secondary or feed preview player: does not hijack OS lock-screen media controls.
     Secondary,
     /// Permanently muted ambient or preloading player: requests no audio focus.
     Muted,
+}
+
+impl AudioRole {
+    /// Whether a backend must acquire audio focus for this player.
+    #[must_use]
+    pub const fn uses_audio_focus(self) -> bool {
+        matches!(self, Self::Primary | Self::Private)
+    }
 }
 
 /// Error reported by a [`Player`](super::Player) when opening, decoding, or rendering fails.

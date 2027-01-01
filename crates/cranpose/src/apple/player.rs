@@ -177,6 +177,8 @@ struct ApplePlayerWorker {
     sink: PlayerSink,
     load_control: LoadControl,
     audio_role: AudioRole,
+    #[cfg(all(feature = "ios", target_os = "ios"))]
+    focus: crate::apple::audio_session::PlaybackLease,
     session: Option<ActiveSession>,
     want_play: bool,
     volume: f32,
@@ -196,6 +198,8 @@ impl ApplePlayerWorker {
             sink,
             load_control,
             audio_role,
+            #[cfg(all(feature = "ios", target_os = "ios"))]
+            focus: Default::default(),
             session: None,
             want_play: false,
             volume: if audio_role == AudioRole::Muted {
@@ -382,9 +386,7 @@ impl ApplePlayerWorker {
             self.sink.set_decoded_frames(None);
         }
         #[cfg(all(feature = "ios", target_os = "ios"))]
-        if self.audio_role == AudioRole::Primary {
-            let _ = crate::apple::audio_session::hold_for_media(false);
-        }
+        self.focus.update(false);
     }
 
     fn seek_session(&mut self, position: Duration) {
@@ -434,9 +436,8 @@ impl ApplePlayerWorker {
             return;
         };
         #[cfg(all(feature = "ios", target_os = "ios"))]
-        if self.audio_role == AudioRole::Primary {
-            let _ = crate::apple::audio_session::hold_for_media(self.want_play);
-        }
+        self.focus
+            .update(self.audio_role.uses_audio_focus() && self.want_play);
         unsafe {
             if self.want_play {
                 if (self.parameters.speed - 1.0).abs() < f32::EPSILON {

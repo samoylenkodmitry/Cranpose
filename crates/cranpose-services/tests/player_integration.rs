@@ -818,7 +818,7 @@ fn repeat_mode_cycles_in_standard_order() {
 use crate::media_support::one_media_player_at_a_time;
 
 #[test]
-fn audio_focus_ducks_pauses_and_resumes_primary_player_only() {
+fn audio_focus_ducks_pauses_and_resumes_primary_but_leaves_secondary_alone() {
     let _guard = one_media_player_at_a_time();
     publish_audio_focus(AudioFocus::Gained);
     let (primary_factory, primary_calls) = FakeFactory::new();
@@ -873,6 +873,44 @@ fn audio_focus_ducks_pauses_and_resumes_primary_player_only() {
 
     primary.release();
     secondary.release();
+}
+
+#[test]
+fn private_playback_obeys_focus_without_exposing_the_clip_to_the_media_session() {
+    let _guard = one_media_player_at_a_time();
+    publish_audio_focus(AudioFocus::Gained);
+    let before = current_media_item();
+    let (factory, calls) = FakeFactory::new();
+    let note = Player::builder()
+        .with_audio_role(AudioRole::Private)
+        .with_backend_factory(Arc::clone(&factory) as Arc<dyn PlayerBackendFactory>)
+        .build()
+        .expect("private player");
+    note.set_media_item(MediaItem::new("memory:note"));
+    note.prepare();
+    note.play();
+    factory.sink().set_playback_state(PlayerState::Ready);
+    assert!(note.is_playing());
+    assert_eq!(current_media_item(), before);
+    publish_media_command(MediaCommand::Pause);
+    assert!(note.is_playing());
+    publish_audio_focus(AudioFocus::Ducked);
+    assert_eq!(lock(&calls).last(), Some(&BackendCall::Volume(DUCKED_GAIN)));
+    publish_audio_focus(AudioFocus::LostTransient);
+    assert!(!note.is_playing());
+    publish_audio_focus(AudioFocus::Gained);
+    assert!(note.is_playing());
+    publish_audio_focus(AudioFocus::LostTransient);
+    note.pause();
+    publish_audio_focus(AudioFocus::Gained);
+    publish_media_command(MediaCommand::Play);
+    assert!(!note.is_playing());
+    note.play();
+    publish_audio_focus(AudioFocus::Lost);
+    publish_audio_focus(AudioFocus::Gained);
+    assert!(!note.is_playing());
+    assert_ne!(current_media_item(), note.current_media_item());
+    note.release();
 }
 
 #[test]

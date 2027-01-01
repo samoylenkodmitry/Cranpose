@@ -79,8 +79,7 @@ enum StepDirection {
 
 impl Snapshot {
     pub(super) fn new(audio_role: AudioRole) -> Self {
-        let focus_gain = if audio_role == AudioRole::Primary && audio_focus() == AudioFocus::Ducked
-        {
+        let focus_gain = if audio_role.uses_audio_focus() && audio_focus() == AudioFocus::Ducked {
             DUCKED_GAIN
         } else {
             1.0
@@ -327,7 +326,7 @@ impl PlayerCore {
     }
 
     pub(super) fn on_audio_focus(&self, focus: AudioFocus) {
-        if self.released.load(Ordering::Acquire) || self.audio_role != AudioRole::Primary {
+        if self.released.load(Ordering::Acquire) || !self.audio_role.uses_audio_focus() {
             return;
         }
         let mut events = Vec::new();

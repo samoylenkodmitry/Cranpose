@@ -555,6 +555,20 @@ public class CranposeActivity extends NativeActivity {
         return cranposeMedia().requestFocus();
     }
 
+    /** Each decoder owns focus until its corresponding close. */
+    public boolean cranposePlayerRequestFocus() {
+        return cranposeMedia().requestPlayerFocus();
+    }
+
+    /** An older decoder may release after a new one starts. */
+    public void cranposePlayerAbandonFocus() {
+        runOnUiThread(() -> {
+            if (cranposeMedia != null) {
+                cranposeMedia.abandonPlayerFocus();
+            }
+        });
+    }
+
     /** Gives audio focus back once nothing is playing. */
     public void cranposeMediaAbandonFocus() {
         runOnUiThread(() -> {
