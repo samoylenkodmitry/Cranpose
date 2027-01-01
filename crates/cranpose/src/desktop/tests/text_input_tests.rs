@@ -134,7 +134,7 @@ fn ime_cursor_area_converts_utf8_byte_offsets_and_prefers_composition() {
         vec![100.0, 112.0, 122.0],
         54.0,
         18.0,
-        ProjectiveTransform::IDENTITY,
+        ProjectiveTransform::identity(),
     );
     assert_eq!(
         geometry.caret_xs().len(),
@@ -201,7 +201,7 @@ fn ime_cursor_area_tracks_multiline_caret_geometry_and_falls_back_to_field_bound
         vec![0, 0, 0, 1, 1, 1],
         20.0,
         18.0,
-        ProjectiveTransform::IDENTITY,
+        ProjectiveTransform::identity(),
     );
     assert_eq!(geometry.lines().len(), 2, "two visual lines recorded");
     assert_eq!(geometry.caret_lines()[4], 1, "char 4 sits on line 1");
@@ -268,7 +268,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
         20.0,
         18.0,
-        ProjectiveTransform::IDENTITY,
+        ProjectiveTransform::identity(),
     );
     let initial = compute_ime_state(&ImeFieldSnapshot {
         editor: &editor,

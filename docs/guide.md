@@ -3625,6 +3625,13 @@ fn NameForm() {
 
 `BasicTextFieldWithOptions` sets line limits, cursor color and keyboard visibility on focus.
 `BasicTextFieldDecorated` adds your label and border.
+A right click on a field or on a `SelectionContainer` opens the system's edit
+menu on macOS and Windows. Cranpose draws its own menu on the other platforms.
+On macOS an app without a `MenuBar` also gets an Edit menu in the menu bar,
+which appears after the first frame. On Linux a middle click pastes the text
+that was selected last.
+An input method opens its list of candidates at the caret. A password field
+tells it to keep and suggest nothing.
 Test the form with the platform keyboard, IME, selection and clipboard.
 
 ### Text composables
