@@ -14,9 +14,11 @@ use crate::{
 /// web page, the candidates of a desktop's input method.
 ///
 /// Offsets are byte offsets in the field's text, as in
-/// [`ImeEditorState`](crate::ImeEditorState); one past the end of the text
-/// stands for its end. The geometry reads the lines that layout placed, so
-/// neither it nor a copy of it costs more for a longer text.
+/// [`ImeEditorState`](crate::ImeEditorState). One past the end of the text
+/// stands for its end, and one inside a character for a side of it, so a host
+/// may ask by a text that the next frame lays out. The geometry reads the
+/// lines that layout placed, so neither it nor a copy of it costs more for a
+/// longer text.
 #[derive(Clone)]
 pub struct ImeCaretGeometry {
     pub(crate) lines: FieldLines,

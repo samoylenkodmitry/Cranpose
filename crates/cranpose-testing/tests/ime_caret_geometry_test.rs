@@ -144,6 +144,44 @@ fn offsets_count_the_text_and_not_what_the_field_shows() {
     }
 }
 
+// iOS asks for places in the text of the last key before a frame lays that
+// text out, so the offsets may be of a longer text with other characters.
+#[test]
+fn offsets_of_another_text_stand_for_the_nearest_place_before_them() {
+    let same = |geometry: &ImeCaretGeometry, other: (usize, usize), own: (usize, usize)| {
+        let (other, own) = (
+            TextRange::new(other.0, other.1),
+            TextRange::new(own.0, own.1),
+        );
+        assert_eq!(geometry.caret_rect(other.end), geometry.caret_rect(own.end));
+        assert_eq!(geometry.range_rect(other), geometry.range_rect(own));
+        assert_eq!(
+            geometry.selection_rects(other),
+            geometry.selection_rects(own)
+        );
+    };
+    let plain = laid_out(&mut tall_field("é你\n😀"));
+    same(&plain, (1, 4), (0, 2));
+    same(&plain, (3, 8), (2, 6));
+    same(&plain, (2, 14), (2, 10));
+    same(&plain, (12, 14), (10, 10));
+
+    let secret = OutputTransformation::mask('\u{2022}');
+    let mut field = FocusedField::new(
+        "é你",
+        BasicTextFieldOptions {
+            line_limits: TextFieldLineLimits::SingleLine,
+            output_transformation: Some(secret),
+            ..BasicTextFieldOptions::default()
+        },
+    );
+    let masked = laid_out(&mut field);
+    same(&masked, (0, 6), (0, 5));
+    same(&masked, (6, 9), (5, 5));
+    let inside = masked.caret_rect(3);
+    assert!(inside == masked.caret_rect(2) || inside == masked.caret_rect(5));
+}
+
 #[test]
 fn the_geometry_follows_an_edit_and_the_pan_of_a_long_text() {
     let note: &'static str = (0..300)

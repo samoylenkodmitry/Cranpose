@@ -23,12 +23,15 @@ impl FieldPresentation {
         self.shown.text()
     }
 
-    /// Where an offset of the text is shown.
+    // Where an offset of the text is shown. An offset of another text, such as
+    // the one a host has after a key and before the next frame, gives the
+    // nearest place at a character.
     pub(crate) fn to_shown(&self, offset: usize) -> usize {
-        self.mapping
+        let shown = self
+            .mapping
             .as_ref()
-            .map_or(offset, |mapping| mapping.to_shown(offset))
-            .min(self.shown.text().len())
+            .map_or(offset, |mapping| mapping.to_shown(offset));
+        self.text().floor_char_boundary(shown)
     }
 
     /// The offset of the text a shown offset stands for.
