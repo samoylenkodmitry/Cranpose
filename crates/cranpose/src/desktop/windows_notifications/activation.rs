@@ -126,7 +126,7 @@ impl IClassFactory_Impl for Factory_Impl {
         }
         let callback: INotificationActivationCallback = Callback {
             id: self.id.clone(),
-            visible: self.visible.clone(),
+            visible: Weak::clone(&self.visible),
         }
         .into();
         // SAFETY: The caller supplies an IID and an interface pointer slot.

@@ -31,28 +31,44 @@ use crate::media::MediaByteSource;
 pub struct ProgressiveMedia(Arc<Readers>);
 
 // Cache jobs own the bytes until pending saves finish. Only players and downloads
-// own this group, so a queued write cannot extend a network request.
+// own this group, so a queued write cannot extend a network request. A job that
+// tells the producer of a change takes the callback without the group.
 struct Readers {
     media: Arc<Shared>,
-    changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    changed: Arc<Changed>,
 }
 
-impl Readers {
+impl Drop for Readers {
+    fn drop(&mut self) {
+        if let Some(callback) = self.changed.replace(None) {
+            callback();
+        }
+    }
+}
+
+type Callback = Arc<dyn Fn() + Send + Sync>;
+
+// How the producer of a group hears of a change.
+#[derive(Default)]
+struct Changed(Mutex<Option<Callback>>);
+
+impl Changed {
+    fn replace(&self, callback: Option<Callback>) -> Option<Callback> {
+        std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            callback,
+        )
+    }
+
     fn notify(&self) {
         let callback = self
-            .changed
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(callback) = callback {
             callback();
         }
-    }
-}
-
-impl Drop for Readers {
-    fn drop(&mut self) {
-        self.notify();
     }
 }
 
@@ -76,6 +92,7 @@ struct State {
     losses: u64,
     whole: bool,
     readers: Weak<Readers>,
+    changed: Arc<Changed>,
     demanded: bool,
     failure: Option<String>,
 }
@@ -124,6 +141,7 @@ impl ProgressiveMedia {
                 losses: 0,
                 whole,
                 readers: Weak::new(),
+                changed: Arc::default(),
                 demanded: false,
                 failure: None,
             }),
@@ -138,9 +156,10 @@ impl ProgressiveMedia {
         }
         let readers = Arc::new(Readers {
             media: Arc::clone(&shared),
-            changed: Mutex::default(),
+            changed: Arc::default(),
         });
         state.readers = Arc::downgrade(&readers);
+        state.changed = Arc::clone(&readers.changed);
         state.cursors = Cursors::default();
         state.demanded = false;
         state.failure = None;
@@ -409,10 +428,8 @@ impl Shared {
     }
 
     fn notify_demand(&self) {
-        let readers = self.lock().readers.upgrade();
-        if let Some(readers) = readers {
-            readers.notify();
-        }
+        let changed = Arc::clone(&self.lock().changed);
+        changed.notify();
     }
 
     fn fail(&self, reason: String) {

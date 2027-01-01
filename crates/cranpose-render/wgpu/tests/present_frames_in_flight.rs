@@ -438,9 +438,10 @@ fn a_still_page_fills_every_cell_held_back_by_the_limit() {
             // On a busy host the wait may be over by now.
             spans += 1;
             support::pause(wait);
-        } else if renderer.needs_frame_warmup() {
-        } else if renderer.awaits_pipelines() {
-            support::wait_for_background_compiler_idle();
+        } else if support::unfinished(&renderer) {
+            if !renderer.needs_frame_warmup() {
+                support::wait_for_background_compiler_idle();
+            }
         } else {
             let shown = stats.layer_cache_hits + stats.layer_cache_misses;
             assert_eq!(shown, 16, "every cell shows its kept output");
