@@ -208,10 +208,10 @@ const EDITS: [(&str, &str, &str, &str, &str); 37] = [
     ),
     (
         ".github/workflows/release.yml",
-        "  build:",
+        "  build-linux:",
         "needs: create-release",
         "needs: []",
-        "build must need create-release",
+        "build-linux must need create-release",
     ),
     (
         ".github/workflows/nightly.yml",
