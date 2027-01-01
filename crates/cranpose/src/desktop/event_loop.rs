@@ -4772,7 +4772,7 @@ fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result
     let privacy_wake = event_proxy.clone();
     super::screen_privacy::install(move || privacy_wake.wake_up());
 
-    super::platform_services::register(&settings.capabilities);
+    super::platform_services::register(&settings);
 
     cranpose_services::enable_default_github_app_updater();
 
