@@ -84,11 +84,9 @@ pub(super) fn handle_surface_keyboard_input(
     context: &SurfaceTextContext<'_>,
 ) -> bool {
     let before = surface.text_selection_stamp();
-    let mut changed = dispatch_keyboard_input(surface, current_modifiers, event);
+    let changed = dispatch_keyboard_input(surface, current_modifiers, event);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if drain_pending_text_menu(surface, context.window, context.text_menu) {
-        changed = true;
-    }
+    let changed = drain_pending_text_menu(surface, context.window, context.text_menu) || changed;
     if surface.text_selection_stamp() != before {
         surface.sync_selection_to_primary();
     }
@@ -103,11 +101,9 @@ pub(super) fn handle_surface_other_mouse_button(
     button_state: (&ButtonSource, ElementState),
     context: &SurfaceTextContext<'_>,
 ) -> bool {
-    let mut handled = dispatch_other_mouse_button(surface, button_state, context.cursor_position);
+    let handled = dispatch_other_mouse_button(surface, button_state, context.cursor_position);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if drain_pending_text_menu(surface, context.window, context.text_menu) {
-        handled = true;
-    }
+    let handled = drain_pending_text_menu(surface, context.window, context.text_menu) || handled;
     if let Some(tracker) = context.ime {
         tracker.mark_dirty();
     }
