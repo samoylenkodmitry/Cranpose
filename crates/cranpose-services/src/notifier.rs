@@ -81,6 +81,10 @@ impl NotifyRequest {
 /// Posts local notifications. Installed by the platform backend; the default is
 /// a no-op.
 pub trait Notifier: Send + Sync {
+    /// Directory for installed alert clips. Hosts without custom audio return `None`.
+    fn sound_directory(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Installs the complete set of native categories on hosts that need advance registration.
     fn set_categories(&self, _groups: &[crate::NotificationCategory]) {}
 
@@ -168,6 +172,9 @@ fn registered_notifier() -> NotifierRef {
 }
 
 impl Notifier for PlatformNotifier {
+    fn sound_directory(&self) -> Option<std::path::PathBuf> {
+        registered_notifier().sound_directory()
+    }
     fn set_categories(&self, groups: &[crate::NotificationCategory]) {
         registered_notifier().set_categories(groups);
     }
@@ -259,6 +266,13 @@ mod desktop {
                 NotificationSound::Silent => {
                     command.arg("--hint=boolean:suppress-sound:true");
                 }
+                NotificationSound::Installed(clip) => {
+                    if let Some(path) = clip.path() {
+                        let mut hint = std::ffi::OsString::from("--hint=string:sound-file:");
+                        hint.push(path);
+                        command.arg(hint);
+                    }
+                }
                 NotificationSound::Named(name) if !name.is_empty() => {
                     command.arg(format!("--hint=string:sound-name:{name}"));
                 }
@@ -271,7 +285,8 @@ mod desktop {
         {
             let mut command = crate::windowless_command("osascript");
             let sound = match &request.sound {
-                NotificationSound::Named(name) if !name.is_empty() => Some(name),
+                NotificationSound::Named(name) if !name.is_empty() => Some(name.as_str()),
+                NotificationSound::Installed(clip) => clip.file_name().strip_suffix(".wav"),
                 _ => None,
             };
             command
@@ -327,6 +342,18 @@ $t.DocumentElement.AppendChild($a) > $null; \
     }
 
     impl Notifier for DesktopNotifier {
+        #[cfg(target_os = "linux")]
+        fn sound_directory(&self) -> Option<std::path::PathBuf> {
+            let base = directories::BaseDirs::new()?;
+            Some(base.data_dir().join("cranpose/notification-sounds"))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn sound_directory(&self) -> Option<std::path::PathBuf> {
+            let base = directories::BaseDirs::new()?;
+            Some(base.home_dir().join("Library/Sounds"))
+        }
+
         fn request_permission(&self) {}
 
         fn allowed(&self) -> bool {

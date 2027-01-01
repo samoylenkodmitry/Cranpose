@@ -69,6 +69,7 @@ pub mod navigation;
 pub mod network_request;
 pub mod network_status;
 pub mod notification_actions;
+mod notification_clip;
 pub mod notifier;
 pub mod opened_links;
 pub mod passkeys;
@@ -418,6 +419,7 @@ pub use notification_actions::{
     observe_notification_responses, publish_notification_response, rememberNotificationResponses,
     set_notification_categories,
 };
+pub use notification_clip::NotificationClip;
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
     default_notifier, local_notifier, publish_notification_permission,

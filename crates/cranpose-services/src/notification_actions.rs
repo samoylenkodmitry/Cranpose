@@ -17,6 +17,8 @@ pub enum NotificationSound {
     Silent,
     /// A bundled sound name, including the file extension if the platform needs it.
     Named(String),
+    /// A short sound installed in this application's notification storage.
+    Installed(crate::NotificationClip),
 }
 
 /// How the system collects a response.

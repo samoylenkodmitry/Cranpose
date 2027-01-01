@@ -35,13 +35,48 @@ public class CranposeShareProvider extends ContentProvider {
                 .build();
     }
 
+    // Keep durable sounds separate from files staged for a single share. The
+    // system can reopen the same content URI when this application restarts.
+    private static final String SOUND_PATH = "notification-sounds";
+
+    static Uri soundUri(Context context, String name) {
+        if (!soundName(name)) {
+            return null;
+        }
+        File directory = new File(context.getFilesDir(), SOUND_PATH);
+        if (!new File(directory, name).isFile()) {
+            return null;
+        }
+        return new Uri.Builder().scheme("content")
+                .authority(context.getPackageName() + ".cranpose.share")
+                .appendPath(SOUND_PATH).appendPath(name).build();
+    }
+
+    private static boolean soundName(String name) {
+        return name != null && name.matches("cranpose_[a-f0-9]{64}\\.wav");
+    }
+
+    private static boolean isSound(Uri uri) {
+        return uri.getPathSegments().size() == 2
+                && SOUND_PATH.equals(uri.getPathSegments().get(0))
+                && soundName(uri.getLastPathSegment());
+    }
+
     private File resolve(Uri uri) throws FileNotFoundException {
         Context context = getContext();
         String name = uri.getLastPathSegment();
         if (context == null || name == null || name.contains("/") || name.contains("..")) {
             throw new FileNotFoundException(String.valueOf(uri));
         }
-        File file = new File(new File(context.getCacheDir(), SHARE_DIR), name);
+        File directory;
+        if (isSound(uri)) {
+            directory = new File(context.getFilesDir(), SOUND_PATH);
+        } else if (uri.getPathSegments().size() == 1) {
+            directory = new File(context.getCacheDir(), SHARE_DIR);
+        } else {
+            throw new FileNotFoundException(String.valueOf(uri));
+        }
+        File file = new File(directory, name);
         if (!file.isFile()) {
             throw new FileNotFoundException(String.valueOf(uri));
         }
@@ -88,7 +123,7 @@ public class CranposeShareProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "application/octet-stream";
+        return isSound(uri) ? "audio/wav" : "application/octet-stream";
     }
 
     @Override
