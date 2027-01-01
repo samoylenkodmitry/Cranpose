@@ -344,20 +344,16 @@ $t.DocumentElement.AppendChild($a) > $null; \
     impl Notifier for DesktopNotifier {
         #[cfg(target_os = "linux")]
         fn sound_directory(&self) -> Option<std::path::PathBuf> {
-            use std::path::PathBuf;
-            let data = std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-                })?;
-            Some(data.join("cranpose/notification-sounds"))
+            let base = directories::BaseDirs::new()?;
+            Some(base.data_dir().join("cranpose/notification-sounds"))
         }
 
         #[cfg(target_os = "macos")]
         fn sound_directory(&self) -> Option<std::path::PathBuf> {
-            Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Sounds"))
+            let base = directories::BaseDirs::new()?;
+            Some(base.home_dir().join("Library/Sounds"))
         }
+
         fn request_permission(&self) {}
 
         fn allowed(&self) -> bool {
