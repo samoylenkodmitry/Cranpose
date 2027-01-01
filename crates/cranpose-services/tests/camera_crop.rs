@@ -19,7 +19,7 @@ fn a_bounded_camera_frame_has_the_same_colors_as_the_full_viewfinder() {
     let full = frame.upright_rgba8();
     let small = frame.square_rgba8(2).expect("thumbnail");
     assert_eq!(small.rgba.len(), 16);
-    for (pixel, index) in small.rgba.chunks_exact(4).zip([5, 7, 13, 15]) {
+    for (pixel, index) in small.rgba.as_chunks::<4>().0.iter().zip([5, 7, 13, 15]) {
         assert_eq!(pixel, &full.rgba[index * 4..index * 4 + 4]);
     }
     let rgba = CameraFrame::new(4, 4, FrameFormat::Rgba8, 0, 1, full.rgba).expect("RGBA frame");
