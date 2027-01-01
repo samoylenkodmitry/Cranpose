@@ -93,16 +93,24 @@ public final class CranposeAccessibilityNavigationTest {
         UiAutomation automation = instrumentation.getUiAutomation();
         try (ActivityScenario<CranposeActivity> scenario = launchScreen()) {
             awaitPage(automation, "Library page", "Settings page");
-            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            Rect window = new Rect();
+            scenario.onActivity(activity -> {
+                View view = activity.getWindow().getDecorView();
+                window.set(0, 0, view.getWidth(), view.getHeight());
+            });
+            // The animation that opens a window scales the bounds that a service reads.
+            long deadline = SystemClock.uptimeMillis() + 5000;
+            AccessibilityNodeInfo root;
             Rect bounds = new Rect();
-            root.getBoundsInScreen(bounds);
+            do {
+                SystemClock.sleep(100);
+                root = automation.getRootInActiveWindow();
+                root.getBoundsInScreen(bounds);
+            } while (bounds.width() != window.width() && SystemClock.uptimeMillis() < deadline);
             assertTrue("The root must be enabled", root.isEnabled());
             assertTrue("The root must be visible", root.isVisibleToUser());
-            scenario.onActivity(activity -> {
-                View window = activity.getWindow().getDecorView();
-                assertEquals("The root must be as wide as the window", window.getWidth(), bounds.width());
-                assertEquals("The root must be as high as the window", window.getHeight(), bounds.height());
-            });
+            assertEquals("The root must be as wide as the window", window.width(), bounds.width());
+            assertEquals("The root must be as high as the window", window.height(), bounds.height());
         }
     }
 
