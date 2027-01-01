@@ -1,36 +1,42 @@
 use std::{io, thread};
 
-use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
+use mio::{Events, Interest, Poll, Token, Waker, event::Source};
 
-use super::super::UdpReadListener;
+use super::super::{SocketError, SocketReadyListener};
 
-const RECEIVE: Token = Token(0);
+const READY: Token = Token(0);
 const STOP: Token = Token(1);
 
 pub(super) struct Subscription(Waker);
 
-impl Subscription {
-    pub(super) fn install(socket: &mut UdpSocket, listener: UdpReadListener) -> io::Result<Self> {
-        let poll = Poll::new()?;
-        let stop = Waker::new(poll.registry(), STOP)?;
-        poll.registry()
-            .register(socket, RECEIVE, Interest::READABLE)?;
-        thread::Builder::new()
-            .name("cranpose-udp".into())
-            .spawn(move || receive(poll, &listener))?;
-        Ok(Self(stop))
+pub(super) fn subscribe(
+    slot: &mut Option<Subscription>,
+    socket: &mut impl Source,
+    interest: Interest,
+    listener: SocketReadyListener,
+) -> Result<(), SocketError> {
+    if slot.is_some() {
+        return Err(SocketError::Io("Socket listener already registered".into()));
     }
+    let poll = Poll::new()?;
+    let stop = Waker::new(poll.registry(), STOP)?;
+    poll.registry().register(socket, READY, interest)?;
+    thread::Builder::new()
+        .name("cranpose-socket".into())
+        .spawn(move || receive(poll, &listener))?;
+    *slot = Some(Subscription(stop));
+    Ok(())
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Err(error) = self.0.wake() {
-            log::debug!("UDP event source already closed: {error}");
+            log::debug!("Socket event source already closed: {error}");
         }
     }
 }
 
-fn receive(mut poll: Poll, listener: &UdpReadListener) {
+fn receive(mut poll: Poll, listener: &SocketReadyListener) {
     let mut events = Events::with_capacity(2);
     loop {
         if let Err(error) = poll.poll(&mut events, None) {
@@ -43,7 +49,7 @@ fn receive(mut poll: Poll, listener: &UdpReadListener) {
         if events.iter().any(|event| event.token() == STOP) {
             return;
         }
-        if events.iter().any(|event| event.token() == RECEIVE) {
+        if events.iter().any(|event| event.token() == READY) {
             listener.notify(Ok(()));
         }
     }
