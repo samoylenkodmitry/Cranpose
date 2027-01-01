@@ -70,11 +70,11 @@ fn loupe_collapse_tween() -> AnimationType {
     AnimationType::Tween(AnimationSpec::tween(LOUPE_COLLAPSE_MS, Easing::EaseInOut))
 }
 
-/// What the loupe magnifies: the finger x and the grabbed line's vertical
-/// mid, in window coordinates.
+/// What the loupe magnifies: the x of the dragged place and the grabbed line's
+/// vertical mid, in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoupeTarget {
-    /// Horizontal position of the finger, in window coordinates.
+    /// Horizontal position of the dragged place, in window coordinates.
     pub focus_x: f32,
     /// Vertical middle of the grabbed text line, in window coordinates.
     pub line_mid_y: f32,
@@ -84,15 +84,16 @@ pub struct LoupeTarget {
 /// (stem, edge, or the dot hanging below the line) floats the magnifier
 /// over the dragged line. The magnified line is derived from the grabbed
 /// line, not the raw finger, so riding the dot below still focuses the
-/// line the drag manipulates.
+/// line the drag manipulates. `dragged` is the tip of the handle, or the finger
+/// where no handle is held.
 pub fn loupe_target_for_drag(
-    finger: Point,
+    dragged: Point,
     line_bottom: f32,
     line_height: f32,
 ) -> Option<LoupeTarget> {
     let line_height = line_height.max(1.0);
     Some(LoupeTarget {
-        focus_x: finger.x,
+        focus_x: dragged.x,
         line_mid_y: line_bottom - 0.5 * line_height,
     })
 }

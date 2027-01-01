@@ -3,22 +3,22 @@ use crate::text::AnnotatedString;
 
 #[test]
 fn handle_grab_bias_reads_the_live_tip_not_a_snapshot() {
-    let tip_y: Rc<Cell<f32>> = Rc::new(Cell::new(100.0));
+    let live_tip = Rc::new(Cell::new(Point::new(40.0, 100.0)));
     let drag_bias: Rc<Cell<Option<HandleGrabOffset>>> = Rc::new(Cell::new(None));
     let grab = {
-        let tip_y = Rc::clone(&tip_y);
+        let live_tip = Rc::clone(&live_tip);
         let drag_bias = Rc::clone(&drag_bias);
-        move |finger_y: f32| {
-            track_handle_grab(&drag_bias, HandleKind::SelectionEnd, tip_y.get(), finger_y)
+        move |finger: Point| {
+            track_handle_grab(&drag_bias, HandleKind::SelectionEnd, live_tip.get(), finger)
         }
     };
 
-    tip_y.set(148.0);
-    let bias = grab(160.0);
+    let moved = Point::new(90.0, 148.0);
+    live_tip.set(moved);
     assert_eq!(
-        bias,
-        148.0 - 160.0,
-        "the grab bias must anchor on the handle's CURRENT line"
+        grab(Point::new(80.0, 160.0)),
+        moved,
+        "the grab must hold the handle where it stands now"
     );
 }
 use std::sync::Arc;
@@ -491,7 +491,7 @@ fn window_offset_roundtrip_holds_under_scroll_offset() {
             }
             let tip =
                 caret_window_geometry(text, &style, &metrics, offset, LineAffinity::Downstream).tip;
-            let resolved = window_pos_to_offset(text, &style, &metrics, tip, 0.0);
+            let resolved = window_pos_to_offset(text, &style, &metrics, tip);
             assert_eq!(
                 resolved, offset,
                 "finger at the tip of offset {offset} must map back to it \
@@ -566,31 +566,21 @@ fn shared_wrap_boundary_anchors_by_handle_affinity() {
             start_tip.x
         );
 
-        let mut grab = HandleGrabOffset::begin(end_tip.y, end_tip.y);
+        let mut grab = HandleGrabOffset::begin(end_tip, end_tip);
         for finger_y in [
             end_tip.y,
             end_tip.y + 8.0,
             end_tip.y + 32.0,
             end_tip.y + 80.0,
         ] {
-            let bias = grab.track(finger_y);
-            let resolved = window_pos_to_offset(
-                text,
-                &style,
-                &metrics,
-                Point {
-                    x: end_tip.x,
-                    y: finger_y,
-                },
-                bias,
-            );
+            let tip = grab.track(Point::new(end_tip.x, finger_y));
+            let resolved = window_pos_to_offset(text, &style, &metrics, tip);
             let resolved_tip =
                 caret_window_geometry(text, &style, &metrics, resolved, LineAffinity::Upstream).tip;
-            let target_tip_y =
-                (finger_y + bias).clamp(line_height, ranges.len() as f32 * line_height);
+            let target_tip_y = tip.y.clamp(line_height, ranges.len() as f32 * line_height);
             assert!(
                 (resolved_tip.y - target_tip_y).abs() <= line_height * 0.5 + 0.5,
-                "finger y={finger_y}, bias={bias} resolved to offset {resolved} at y={}, expected the nearest visual-line bottom to {}",
+                "finger y={finger_y}, tip={tip:?} resolved to offset {resolved} at y={}, expected the nearest visual-line bottom to {}",
                 resolved_tip.y,
                 target_tip_y,
             );
