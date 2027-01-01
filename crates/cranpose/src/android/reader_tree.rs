@@ -12,7 +12,7 @@ use cranpose_render_common::Renderer;
 use cranpose_ui::Announcement;
 use web_time::Instant;
 
-use super::accessibility_wire::{AccessibilityUpdate, AccessibilityWire};
+use super::accessibility_wire::{AccessibilityUpdate, AccessibilityWire, WindowPixels};
 use crate::{
     accessibility::{
         self, AccessibilityElement, AccessibilityIdentityError, AccessibilitySnapshot,
@@ -89,7 +89,7 @@ impl ReaderTree {
     pub(crate) fn due<R>(
         &mut self,
         shell: &mut AppShell<R>,
-        density: f32,
+        window: WindowPixels,
         now: Instant,
         reader: Reader,
         news: HostNews,
@@ -130,7 +130,7 @@ impl ReaderTree {
             Reach::Whole => self.announcements(&elements),
             Reach::Focused => Vec::new(),
         };
-        let update = self.wire.publish(&mut self.published, elements, density)?;
+        let update = self.wire.publish(&mut self.published, elements, window)?;
         if self.reach == Reach::Whole && !hands_over && update.is_empty() {
             return Ok(Due {
                 update: None,

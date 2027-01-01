@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use cranpose_app_shell::AppShell;
+use cranpose_platform_android::AndroidPlatform;
 use cranpose_render_wgpu::WgpuRenderer;
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
@@ -14,7 +15,7 @@ use jni::{
 };
 
 use super::{
-    accessibility_wire::AccessibilityUpdate,
+    accessibility_wire::{AccessibilityUpdate, WindowPixels},
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
     reader_requests::ReaderRequests,
@@ -159,14 +160,14 @@ fn reader() -> Reader {
 pub(crate) fn answer_waiting_reader(
     app: &android_activity::AndroidApp,
     shell: Option<&mut AppShell<WgpuRenderer>>,
-    density: f32,
+    platform: &AndroidPlatform,
     tree: &mut ReaderTree,
 ) {
     if !TREE_REQUEST.is_pending() {
         return;
     }
     match shell {
-        Some(shell) => sync(app, shell, density, tree),
+        Some(shell) => sync(app, shell, platform, tree),
         None => TREE_REQUEST.answer(),
     }
 }
@@ -175,7 +176,7 @@ pub(crate) fn answer_waiting_reader(
 pub(crate) fn sync(
     app: &android_activity::AndroidApp,
     shell: &mut AppShell<WgpuRenderer>,
-    density: f32,
+    platform: &AndroidPlatform,
     tree: &mut ReaderTree,
 ) {
     let news = HostNews {
@@ -183,7 +184,7 @@ pub(crate) fn sync(
         asked: TREE_REQUEST.is_pending(),
         lost: HOST_TREE_LOST.swap(false, Ordering::Relaxed),
     };
-    if let Err(error) = sync_news(app, shell, density, tree, news) {
+    if let Err(error) = sync_news(app, shell, platform, tree, news) {
         log::warn!("{error}");
     }
     if news.asked {
@@ -194,7 +195,7 @@ pub(crate) fn sync(
 fn sync_news(
     app: &android_activity::AndroidApp,
     shell: &mut AppShell<WgpuRenderer>,
-    density: f32,
+    platform: &AndroidPlatform,
     tree: &mut ReaderTree,
     news: HostNews,
 ) -> Result<(), String> {
@@ -205,8 +206,14 @@ fn sync_news(
         shell.request_root_render();
     }
     accessibility::apply_accessibility_options(shell, system_options());
+    let (left, top) = platform.input_surface_offset_px();
+    let window = WindowPixels {
+        density: platform.scale_factor(),
+        left: left as f32,
+        top: top as f32,
+    };
     let due = tree
-        .due(shell, density, std::time::Instant::now(), reader(), news)
+        .due(shell, window, std::time::Instant::now(), reader(), news)
         .map_err(|error| error.to_string())?;
     let mut announcements = accessibility::drain_app_announcements();
     announcements.extend(due.announcements);

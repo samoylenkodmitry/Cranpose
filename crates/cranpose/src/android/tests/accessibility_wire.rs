@@ -83,6 +83,15 @@ fn as_text(payload: &[u8]) -> String {
         .join("\n")
 }
 
+/// A window of this density whose surface has no border.
+fn window(density: f32) -> WindowPixels {
+    WindowPixels {
+        density,
+        left: 0.0,
+        top: 0.0,
+    }
+}
+
 fn encode_elements(elements: &[AccessibilityElement], density: f32) -> String {
     as_text(&encode_payload(&[], elements, density))
 }
@@ -95,9 +104,9 @@ fn encode_payload(
 ) -> Vec<u8> {
     let mut wire = AccessibilityWire::default();
     let mut snapshot = AccessibilitySnapshot::default();
-    wire.publish(&mut snapshot, before.to_vec(), density)
+    wire.publish(&mut snapshot, before.to_vec(), window(density))
         .expect("unique identities");
-    wire.publish(&mut snapshot, elements.to_vec(), density)
+    wire.publish(&mut snapshot, elements.to_vec(), window(density))
         .expect("unique identities")
         .records
 }
@@ -122,7 +131,7 @@ fn said_before(element: &AccessibilityElement) -> AccessibilityElement {
 fn published(elements: &[AccessibilityElement]) -> (AccessibilityWire, AccessibilitySnapshot) {
     let mut wire = AccessibilityWire::default();
     let mut snapshot = AccessibilitySnapshot::default();
-    wire.publish(&mut snapshot, elements.to_vec(), 2.0)
+    wire.publish(&mut snapshot, elements.to_vec(), window(2.0))
         .expect("unique identities");
     (wire, snapshot)
 }
@@ -143,7 +152,7 @@ fn republished(next: Vec<AccessibilityElement>) -> (AccessibilityUpdate, Vec<i32
     ]);
     let ids = snapshot.ids.clone();
     let update = wire
-        .publish(&mut snapshot, next, 2.0)
+        .publish(&mut snapshot, next, window(2.0))
         .expect("unique identities");
     (update, ids)
 }
@@ -167,7 +176,7 @@ fn the_first_update_sends_every_control_in_order() {
     ];
     let mut snapshot = AccessibilitySnapshot::default();
     let update = AccessibilityWire::default()
-        .publish(&mut snapshot, elements.to_vec(), 2.0)
+        .publish(&mut snapshot, elements.to_vec(), window(2.0))
         .expect("unique identities");
     assert_eq!(update.order, snapshot.ids);
     assert_eq!(record_ids(&update), snapshot.ids);
@@ -183,7 +192,7 @@ fn an_unchanged_snapshot_leaves_the_host_alone() {
     ];
     let (mut wire, mut snapshot) = published(&elements);
     let update = wire
-        .publish(&mut snapshot, elements.to_vec(), 2.0)
+        .publish(&mut snapshot, elements.to_vec(), window(2.0))
         .expect("unique identities");
     assert!(update.is_empty(), "{update:?}");
 }
@@ -228,7 +237,11 @@ fn a_control_that_only_moved_is_sent_as_its_new_bounds() {
 fn a_move_smaller_than_a_pixel_leaves_the_host_alone() {
     let (mut wire, mut snapshot) = published(&[labelled(NodeId(1), "One", 0.0)]);
     let update = wire
-        .publish(&mut snapshot, vec![labelled(NodeId(1), "One", 0.1)], 2.0)
+        .publish(
+            &mut snapshot,
+            vec![labelled(NodeId(1), "One", 0.1)],
+            window(2.0),
+        )
         .expect("unique identities");
     assert!(update.is_empty(), "{update:?}");
 }
@@ -267,7 +280,7 @@ fn a_new_control_is_sent_and_the_order_names_it() {
                 labelled(NodeId(3), "New", 0.0),
                 labelled(NodeId(1), "One", 30.0),
             ],
-            2.0,
+            window(2.0),
         )
         .expect("unique identities");
     assert_eq!(update.order, snapshot.ids);
@@ -283,7 +296,11 @@ fn a_removed_control_leaves_the_order() {
     ]);
     let kept = snapshot.ids[0];
     let update = wire
-        .publish(&mut snapshot, vec![labelled(NodeId(1), "One", 0.0)], 2.0)
+        .publish(
+            &mut snapshot,
+            vec![labelled(NodeId(1), "One", 0.0)],
+            window(2.0),
+        )
         .expect("unique identities");
     assert_eq!(update.order, vec![kept]);
     assert!(update.records.is_empty());
@@ -302,7 +319,7 @@ fn a_row_whose_list_was_replaced_is_resent() {
     };
     let (mut wire, mut snapshot) = published(&[list(0), row.clone()]);
     let update = wire
-        .publish(&mut snapshot, vec![list(1), row], 2.0)
+        .publish(&mut snapshot, vec![list(1), row], window(2.0))
         .expect("unique identities");
     assert_eq!(
         record_ids(&update),
@@ -319,9 +336,40 @@ fn a_new_density_resends_every_control() {
     ];
     let (mut wire, mut snapshot) = published(&elements);
     let update = wire
-        .publish(&mut snapshot, elements.to_vec(), 3.0)
+        .publish(&mut snapshot, elements.to_vec(), window(3.0))
         .expect("unique identities");
     assert_eq!(record_ids(&update), snapshot.ids);
+}
+
+#[test]
+fn a_control_is_placed_from_the_frame_of_a_window_with_a_border() {
+    let elements = [labelled(NodeId(1), "One", 30.0)];
+    let (mut wire, mut snapshot) = published(&elements);
+    let bounds = |update: &AccessibilityUpdate| {
+        fields(&update.records)[0][2..6]
+            .iter()
+            .map(|side| side.parse::<i32>().expect("a whole pixel"))
+            .collect::<Vec<_>>()
+    };
+    let plain = wire
+        .publish(&mut snapshot, elements.to_vec(), window(3.0))
+        .expect("unique identities");
+    let bordered = WindowPixels {
+        left: 39.0,
+        top: 20.0,
+        ..window(3.0)
+    };
+    let moved = wire
+        .publish(&mut snapshot, elements.to_vec(), bordered)
+        .expect("unique identities");
+    let [left, top, right, bottom] = bounds(&plain)[..] else {
+        panic!("four sides");
+    };
+    assert_eq!(
+        bounds(&moved),
+        [left - 39, top - 20, right - 39, bottom - 20],
+        "the border of the surface lies outside the frame"
+    );
 }
 
 #[test]
@@ -333,7 +381,7 @@ fn a_forgotten_host_is_sent_every_control() {
     let (mut wire, mut snapshot) = published(&elements);
     wire.forget();
     let update = wire
-        .publish(&mut snapshot, elements.to_vec(), 2.0)
+        .publish(&mut snapshot, elements.to_vec(), window(2.0))
         .expect("unique identities");
     assert_eq!(record_ids(&update), snapshot.ids);
     assert_eq!(update.order, snapshot.ids);

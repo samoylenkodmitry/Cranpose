@@ -1052,7 +1052,7 @@ pub fn run(
         super::accessibility::answer_waiting_reader(
             &app,
             app_shell.as_mut(),
-            android_platform.scale_factor(),
+            &android_platform,
             &mut reader_tree,
         );
         if let Some(shell) = &mut app_shell {
@@ -1063,7 +1063,7 @@ pub fn run(
             }
         }
 
-        super::services::apply_pending_platform_signals(&app, &mut app_shell);
+        super::services::apply_pending_platform_signals(&app, &mut app_shell, &android_platform);
 
         early.compose(
             &mut app_shell,
@@ -1145,6 +1145,7 @@ pub fn run(
                     &android_platform_env().native_views,
                     shell,
                     &app,
+                    &android_platform,
                 );
                 frame_timings.after_update_ns = frame_telemetry.now();
                 dispatch_registered_android_surface_size_request(
@@ -1190,12 +1191,7 @@ pub fn run(
             } else {
                 frame_telemetry.note_idle_iteration();
             }
-            super::accessibility::sync(
-                &app,
-                shell,
-                android_platform.scale_factor(),
-                &mut reader_tree,
-            );
+            super::accessibility::sync(&app, shell, &android_platform, &mut reader_tree);
         } else {
             frame_telemetry.note_idle_iteration();
         }

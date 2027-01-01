@@ -7,6 +7,7 @@ use std::{
 };
 
 use android_activity::{AndroidApp, AndroidAppWaker};
+use cranpose_platform_android::AndroidPlatform;
 use cranpose_ui::Rect;
 use jni::{
     Env, jni_sig, jni_str,
@@ -157,6 +158,7 @@ pub(crate) fn sync<R: cranpose_render_common::Renderer>(
     host: &NativeViewHost,
     shell: &mut cranpose_app_shell::AppShell<R>,
     app: &AndroidApp,
+    platform: &AndroidPlatform,
 ) where
     R::Error: std::fmt::Debug,
 {
@@ -166,6 +168,7 @@ pub(crate) fn sync<R: cranpose_render_common::Renderer>(
     views.sync(
         host,
         shell.layout_tree(),
+        platform.pointer_position(0.0, 0.0),
         |id, url, init_script, bounds, events| {
             let route = NEXT_ROUTE.fetch_add(1, Ordering::Relaxed);
             ROUTES
