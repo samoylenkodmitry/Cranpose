@@ -406,24 +406,6 @@ impl TextResources {
         }
     }
 
-    // The retained quads of the run `key` of `text_draw`, written now when it
-    // was drawn before and holds enough of them. `None` for a run that draws
-    // from the shared quads.
-    fn retain_text_glyph_run(
-        &mut self,
-        key: TextGlyphRunCacheKey,
-        text: (&TextDraw, Rect, f32),
-        upload: &mut FrameUploads<'_>,
-    ) -> Option<Rc<CachedGpuTextGlyphRun>> {
-        if let Some(run) = self.retained_text_glyph_run(key) {
-            return Some(run);
-        }
-        if !self.drawn_glyph_runs.contains(key.0) {
-            return None;
-        }
-        self.write_retained_text_glyph_run(key, text, upload)
-    }
-
     #[cold]
     #[inline(never)]
     fn write_retained_text_glyph_run(
@@ -694,9 +676,34 @@ impl TextResources {
         else {
             return false;
         };
-        if let Some(run) =
-            self.retain_text_glyph_run(key, (text_draw, raster_rect, text_scale), upload)
-        {
+        let mut retained = self.retained_text_glyph_run(key);
+        let mut slot = None;
+        if retained.is_none() {
+            let paragraph = text_draw.layout.line_count() >= 2
+                && viewport.transform.is_identity()
+                && text_draw.string().span_styles().is_empty();
+            let previous = paragraph
+                .then(|| self.paragraph_cache.previous(text_draw.node_id))
+                .flatten();
+            let repeated = match previous {
+                Some((index, last_key)) => {
+                    slot = Some(index);
+                    last_key == key
+                }
+                None => self.drawn_glyph_runs.contains(key.0),
+            };
+            if repeated {
+                retained = self.write_retained_text_glyph_run(
+                    key,
+                    (text_draw, raster_rect, text_scale),
+                    upload,
+                );
+            }
+            if !paragraph && retained.is_none() {
+                return false;
+            }
+        }
+        if let Some(run) = retained {
             let Some(scissor) = scissor.resolve(text_draw, reach, viewport, root_scale) else {
                 return true;
             };
@@ -709,25 +716,24 @@ impl TextResources {
             );
             return true;
         }
-        text_draw.layout.line_count() >= 2
-            && viewport.transform.is_identity()
-            && emit_changing_paragraph(
-                self,
+        emit_changing_paragraph(
+            self,
+            ParagraphDrawInput {
                 key,
-                ParagraphDrawInput {
-                    text_draw,
-                    raster_rect,
-                    reach,
-                    text_scale,
-                    scissor,
-                    viewport: *viewport,
-                    kind,
-                    root_scale,
-                },
-                glyph_instances,
-                glyph_cmds,
-                upload,
-            )
+                slot,
+                text_draw,
+                raster_rect,
+                reach,
+                text_scale,
+                scissor,
+                viewport: *viewport,
+                kind,
+                root_scale,
+            },
+            glyph_instances,
+            glyph_cmds,
+            upload,
+        )
     }
 
     #[inline(never)]

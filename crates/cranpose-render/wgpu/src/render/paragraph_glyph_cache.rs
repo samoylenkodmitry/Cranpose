@@ -39,8 +39,7 @@ const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 struct RetainedParagraph {
     node_id: NodeId,
     paint_hash: u64,
-    atlas_generation: u64,
-    last_frame: u64,
+    last_key: TextGlyphRunCacheKey,
     matched_once: bool,
     run: Rc<CachedGpuTextGlyphRun>,
     quad_ends: Vec<u32>,
@@ -64,6 +63,8 @@ pub(super) struct GlyphStage<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ParagraphDrawInput<'a> {
+    pub(super) key: TextGlyphRunCacheKey,
+    pub(super) slot: Option<usize>,
     pub(super) text_draw: &'a TextDraw,
     pub(super) raster_rect: Rect,
     pub(super) reach: Rect,
@@ -143,7 +144,6 @@ pub(super) struct ParagraphGlyphCache {
 #[inline(never)]
 pub(super) fn emit_changing_paragraph(
     text: &mut TextResources,
-    key: TextGlyphRunCacheKey,
     input: ParagraphDrawInput<'_>,
     glyph_instances: &mut GlyphInstances,
     glyph_cmds: &mut GlyphCmdSink<'_>,
@@ -162,13 +162,10 @@ pub(super) fn emit_changing_paragraph(
             .paragraph_cache
             .try_emit(input, &mut stage, glyph_instances, glyph_cmds, upload)
         {
-            ParagraphEmitOutcome::Emitted => {
-                text.drawn_glyph_runs.put(key.0);
-                return true;
-            }
+            ParagraphEmitOutcome::Emitted => return true,
             ParagraphEmitOutcome::Fallback => return false,
             ParagraphEmitOutcome::AtlasFull => {
-                if !text.empty_full_atlas(key, &mut emptied_largest, upload) {
+                if !text.empty_full_atlas(input.key, &mut emptied_largest, upload) {
                     return false;
                 }
             }
@@ -215,8 +212,9 @@ impl ParagraphGlyphCache {
         }
         for slot in &mut self.entries {
             if let Some(entry) = slot.as_ref()
-                && (entry.atlas_generation != atlas_generation
-                    || frame.saturating_sub(entry.last_frame) > TEXT_GLYPH_GPU_RUN_IDLE_FRAMES
+                && (entry.run.atlas_generation != atlas_generation
+                    || frame.saturating_sub(entry.run.last_frame.get())
+                        > TEXT_GLYPH_GPU_RUN_IDLE_FRAMES
                     || evacuating.contains(&entry.run.span.chunk()))
             {
                 *slot = None;
@@ -225,7 +223,19 @@ impl ParagraphGlyphCache {
         }
     }
 
-    pub(super) fn try_emit(
+    // A return to an earlier edit can still reuse the unchanged lines. Only
+    // consecutive draws of the same version justify a second, complete run.
+    pub(super) fn previous(&self, node_id: NodeId) -> Option<(usize, TextGlyphRunCacheKey)> {
+        if self.active == 0 {
+            return None;
+        }
+        self.entries.iter().enumerate().find_map(|(slot, entry)| {
+            let entry = entry.as_ref()?;
+            (entry.node_id == node_id).then_some((slot, entry.last_key))
+        })
+    }
+
+    fn try_emit(
         &mut self,
         input: ParagraphDrawInput<'_>,
         stage: &mut GlyphStage<'_>,
@@ -235,8 +245,7 @@ impl ParagraphGlyphCache {
     ) -> ParagraphEmitOutcome {
         let text_draw = input.text_draw;
         let node_id = text_draw.node_id;
-        if !text_draw.string().span_styles().is_empty()
-            || node_id.0 >= MAX_INDEXED_NODE_ID
+        if node_id.0 >= MAX_INDEXED_NODE_ID
             || seen_contains(stage.seen, cooldown_tag(node_id, stage.frame >> 5))
         {
             return ParagraphEmitOutcome::Fallback;
@@ -248,13 +257,8 @@ impl ParagraphGlyphCache {
         else {
             return ParagraphEmitOutcome::Emitted;
         };
-        let idx = (self.active > 0)
-            .then(|| {
-                self.entries
-                    .iter()
-                    .position(|slot| slot.as_ref().is_some_and(|e| e.node_id == node_id))
-            })
-            .flatten();
+        // Resetting the atlas before a retry clears all the slots.
+        let idx = input.slot.filter(|_| self.active > 0);
         let paint_hash =
             paragraph_paint_hash(text_draw, input.text_scale, stage.atlas.generation());
         if idx.is_none()
@@ -273,12 +277,13 @@ impl ParagraphGlyphCache {
         if let Some(i) = idx
             && let Some(entry) = self.entries[i].as_mut()
         {
-            entry.last_frame = stage.frame;
+            entry.run.last_frame.set(stage.frame);
             if entry.paint_hash == paint_hash {
                 let (matched, suffix) =
                     match_lines(entry, &mut self.matches, text_draw, input.text_scale);
                 if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
                     entry.matched_once = true;
+                    entry.last_key = input.key;
                     return emit_matched_plan(
                         (entry, &self.matches, suffix),
                         text,
@@ -297,12 +302,19 @@ impl ParagraphGlyphCache {
                 return ParagraphEmitOutcome::Fallback;
             }
         }
-        self.replace_entry((idx, paint_hash), text, draw, stage, glyph_cmds, upload)
+        self.replace_entry(
+            (idx, paint_hash, input.key),
+            text,
+            draw,
+            stage,
+            glyph_cmds,
+            upload,
+        )
     }
 
     fn replace_entry(
         &mut self,
-        (idx, paint_hash): (Option<usize>, u64),
+        (idx, paint_hash, key): (Option<usize>, u64, TextGlyphRunCacheKey),
         text: (&TextDraw, Rect, f32),
         draw: (GlyphQuads, TargetRect, ViewportUniformParams),
         stage: &mut GlyphStage<'_>,
@@ -350,8 +362,7 @@ impl ParagraphGlyphCache {
         let entry = RetainedParagraph {
             node_id: text_draw.node_id,
             paint_hash,
-            atlas_generation,
-            last_frame: stage.frame,
+            last_key: key,
             matched_once: false,
             run,
             quad_ends,
@@ -444,7 +455,6 @@ fn emit_matched_plan(
     let mut local_sink = GlyphCmdSink::new(glyph_cmds.cmds);
     let vis = vis_y_bounds(scissor, viewport.offset[1], raster_rect.y);
     let can_cull = can_cull_lines(text_draw);
-    entry.run.last_frame.set(stage.frame);
     let count = suffix.map_or(matches.len(), |s| s.new_start);
     let mut i = 0;
     while i < count {
@@ -603,8 +613,9 @@ fn pick_eviction_slot(
         let Some(entry) = slot.as_ref() else {
             return Some(i);
         };
-        if entry.last_frame < oldest_frame {
-            oldest_frame = entry.last_frame;
+        let last_frame = entry.run.last_frame.get();
+        if last_frame < oldest_frame {
+            oldest_frame = last_frame;
             oldest = i;
         }
     }

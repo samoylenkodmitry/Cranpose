@@ -162,6 +162,33 @@ fn long_texts_of_odd_lengths_show_the_same_in_each_frame() {
     }
 }
 
+#[test]
+fn undoing_an_edit_restores_the_paragraph_pixels() {
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let paragraph = |word: &str| {
+        let text = format!(
+            "First line of a long paragraph\nThe middle line reads {word}\nThe last line stays in place"
+        );
+        let rect = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+        page(vec![text_node(7, &text, rect, 9.0)])
+    };
+    let original = paragraph("zero");
+    let first = frames_of(&mut renderer, &original, 1)
+        .pop()
+        .expect("first frame");
+    for word in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ] {
+        let changed = frames_of(&mut renderer, &paragraph(word), 1);
+        assert!(changed[0] != first, "the edit to {word} must show");
+    }
+    let frames = frames_of(&mut renderer, &original, 3);
+    drop(renderer);
+    for restored in frames {
+        assert!(restored == first, "undo must restore every pixel");
+    }
+}
+
 // A text that moves by whole pixels under a clip that stands still: whole at
 // first, then past each edge of the clip and of the page, then whole again. Its
 // box changes its height on the way. A box too low for its letters cuts them.
