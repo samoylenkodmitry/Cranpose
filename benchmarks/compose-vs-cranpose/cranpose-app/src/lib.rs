@@ -248,6 +248,7 @@ impl Launch {
             },
             paragraph: screens::paragraph::ParagraphLoad {
                 words: count("words", 1800),
+                jump: count("jump", 37),
                 size_sp: args.float("size").unwrap_or(10.0),
             },
             flings: screens::flings::FlingLoad {

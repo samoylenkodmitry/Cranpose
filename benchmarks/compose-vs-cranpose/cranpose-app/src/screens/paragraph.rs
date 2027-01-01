@@ -5,7 +5,6 @@ use cranpose::prelude::*;
 use super::text_style;
 
 const INK: Color = Color::from_rgb_u8(0x11, 0x18, 0x27);
-const JUMP: usize = 37;
 const DIGITS: &[u8; 10] = b"0123456789";
 
 /// A single long paragraph whose words hold five digits, one changing each frame.
@@ -13,6 +12,8 @@ const DIGITS: &[u8; 10] = b"0123456789";
 pub struct ParagraphLoad {
     /// Number of five-digit words in the paragraph.
     pub words: usize,
+    /// Distance in words between edits, with wraparound.
+    pub jump: usize,
     /// Font size in scaled pixels.
     pub size_sp: f32,
 }
@@ -42,7 +43,7 @@ impl ParagraphBuffer {
         }
     }
 
-    fn text_for_frame(&mut self, frame: u32) -> String {
+    fn text_for_frame(&mut self, frame: u32, jump: usize) -> String {
         let prev = self.last_word;
         let prev_digits = five_digits(prev);
         let prev_word = std::str::from_utf8(&prev_digits).expect("ASCII digits are valid UTF-8");
@@ -50,7 +51,7 @@ impl ParagraphBuffer {
         self.text
             .replace_range(prev_start..prev_start + 5, prev_word);
 
-        let next = (frame as usize).wrapping_mul(JUMP) % self.words;
+        let next = (frame as usize).wrapping_mul(jump) % self.words;
         let next_digits = five_digits(frame as usize);
         let next_word = std::str::from_utf8(&next_digits).expect("ASCII digits are valid UTF-8");
         let next_start = next * 6;
@@ -91,7 +92,7 @@ pub fn ParagraphScreen(load: ParagraphLoad) {
         BoxSpec::default(),
         move || {
             let current = frame.get();
-            let text = buffer.with(|cell| cell.borrow_mut().text_for_frame(current));
+            let text = buffer.with(|cell| cell.borrow_mut().text_for_frame(current, load.jump));
             Text(
                 text,
                 Modifier::empty().fill_max_width(),
