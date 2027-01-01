@@ -185,9 +185,10 @@ fn compose(canvas: &mut [u8], stride: usize, frame: &Frame<'_>) -> Result<Vec<u8
         let begin = (top + y) * stride + left;
         let range = begin..begin + row;
         let output = &mut shown[range.clone()];
-        for (pixel, rgba) in output.chunks_exact_mut(4).zip(patch.chunks_exact(4)) {
+        let (pixels, _) = output.as_chunks_mut::<4>();
+        for (pixel, rgba) in pixels.iter_mut().zip(patch.as_chunks::<4>().0) {
             if rgba[3] != 0 {
-                pixel.copy_from_slice(rgba);
+                *pixel = *rgba;
             }
         }
         match frame.dispose {
