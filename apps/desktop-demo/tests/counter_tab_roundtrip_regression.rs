@@ -6,8 +6,7 @@ use cranpose_core::{location_key, MutableState};
 use cranpose_macros::composable;
 use cranpose_render_common::{graph_scene::Scene, scene_store::LayerRef, Renderer};
 use cranpose_ui::{
-    Button, ButtonSpec, LayoutTree, Modifier, SemanticsAction, SemanticsNode, SemanticsRole, Size,
-    Text, TextStyle,
+    Button, ButtonSpec, LayoutTree, Modifier, SemanticsNode, SemanticsRole, Size, Text, TextStyle,
 };
 use desktop_app::app::{
     combined_app, combined_app_with_initial_tab, DemoTab, TEST_ACTIVE_TAB_STATE,
@@ -154,9 +153,7 @@ fn layout_tree_texts(tree: &LayoutTree) -> Vec<String> {
 }
 
 fn is_clickable(node: &SemanticsNode) -> bool {
-    node.actions
-        .iter()
-        .any(|action| matches!(action, SemanticsAction::Click { .. }))
+    node.clickable
 }
 
 fn subtree_contains_text(node: &SemanticsNode, text: &str) -> bool {

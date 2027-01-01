@@ -35,7 +35,7 @@ impl WorkspaceHarness {
     fn click(&mut self, label: &str) {
         let semantics = self.semantics();
         let control = find(semantics.root(), &|node| {
-            !node.actions.is_empty() && contains_text(node, label)
+            node.clickable && contains_text(node, label)
         })
         .unwrap_or_else(|| panic!("{label} has an activation action"))
         .node_id;
@@ -82,7 +82,7 @@ impl WorkspaceHarness {
         let tree = self.semantics();
         let field =
             find(tree.root(), &|node| node.details().editable_text).expect("editable search");
-        assert_eq!(field.text.as_deref(), Some(expected));
+        assert_eq!(field.details().text.as_deref(), Some(expected));
     }
 }
 

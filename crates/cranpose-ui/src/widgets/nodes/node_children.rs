@@ -5,9 +5,49 @@ use std::{fmt, iter::FusedIterator};
 use cranpose_core::NodeId;
 use smallvec::SmallVec;
 
+#[cold]
+#[inline(never)]
+fn child_id_overflow() -> ! {
+    panic!("child node id exceeds 32-bit packed range")
+}
+
 #[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the branch bounds id.0 to 32-bit u32 range"
+)]
 fn pack_child(id: NodeId) -> u32 {
-    u32::try_from(id.0).expect("child node id exceeds 32-bit packed range")
+    if id.0 <= u32::MAX as usize {
+        id.0 as u32
+    } else {
+        child_id_overflow()
+    }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the combined OR check bounds both ids to 32-bit u32 range"
+)]
+fn pack_two_children(a: NodeId, b: NodeId) -> [u32; 2] {
+    if (a.0 | b.0) <= u32::MAX as usize {
+        [a.0 as u32, b.0 as u32]
+    } else {
+        child_id_overflow()
+    }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the combined OR check bounds all three ids to 32-bit u32 range"
+)]
+fn pack_three_children(a: NodeId, b: NodeId, c: NodeId) -> [u32; 3] {
+    if (a.0 | b.0 | c.0) <= u32::MAX as usize {
+        [a.0 as u32, b.0 as u32, c.0 as u32]
+    } else {
+        child_id_overflow()
+    }
 }
 
 #[inline]
@@ -217,13 +257,6 @@ impl NodeChildren {
         out.extend(raw.iter().copied().map(unpack_child));
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_slice(children: &[NodeId]) -> Self {
-        let mut out = Self::Empty;
-        out.extend_from_slice(children);
-        out
-    }
-
     pub(crate) fn push(&mut self, child: NodeId) {
         let raw = pack_child(child);
         match self {
@@ -317,25 +350,53 @@ impl NodeChildren {
         }
     }
 
-    pub(crate) fn extend_from_slice(&mut self, children: &[NodeId]) {
-        if children.is_empty() {
+    #[inline]
+    pub(crate) fn set_fresh_from_slice(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = match children {
+                [] => return,
+                &[a] => Self::One(pack_child(a)),
+                &[a, b] => Self::Two(pack_two_children(a, b)),
+                &[a, b, c] => Self::Three(pack_three_children(a, b, c)),
+                _ => {
+                    self.set_fresh_from_slice_slow(children);
+                    return;
+                }
+            };
+            std::mem::forget(std::mem::replace(self, next));
             return;
         }
+        self.set_fresh_from_slice_slow(children);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_fresh_from_slice_slow(&mut self, children: &[NodeId]) {
+        if matches!(self, Self::Empty) {
+            let next = Self::Many(Box::new(children.iter().copied().map(pack_child).collect()));
+            std::mem::forget(std::mem::replace(self, next));
+            return;
+        }
+        self.replace_from_slice(children);
+    }
+
+    pub(crate) fn replace_from_slice(&mut self, children: &[NodeId]) {
         if let Self::Many(ids) = self {
+            ids.clear();
             ids.reserve(children.len());
             ids.extend(children.iter().copied().map(pack_child));
             return;
         }
-        let total = self.len() + children.len();
-        if total > 3 {
-            let mut vec = Vec::with_capacity(total);
-            vec.extend_from_slice(self.as_raw());
-            vec.extend(children.iter().copied().map(pack_child));
-            *self = Self::Many(Box::new(vec));
-            return;
-        }
-        for &child in children {
-            self.push(child);
+        let next = match children {
+            [] => Self::Empty,
+            &[a] => Self::One(pack_child(a)),
+            &[a, b] => Self::Two([pack_child(a), pack_child(b)]),
+            &[a, b, c] => Self::Three([pack_child(a), pack_child(b), pack_child(c)]),
+            many => Self::Many(Box::new(many.iter().copied().map(pack_child).collect())),
+        };
+        match std::mem::replace(self, next) {
+            Self::Empty | Self::One(_) | Self::Two(_) | Self::Three(_) => {}
+            Self::Many(ids) => drop(ids),
         }
     }
 

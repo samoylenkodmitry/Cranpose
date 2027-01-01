@@ -136,7 +136,8 @@ impl ops::Index<Handle<crate::Type>> for Layouter {
 /// When processing WGSL source, only the `TooLarge` error should be
 /// produced by the `Layouter`, as the front-end should not produce IR
 /// that would result in the other errors.
-#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, PartialEq, thiserror::Error)]
 pub enum LayoutErrorInner {
     #[error("Array element type {0:?} doesn't exist")]
     InvalidArrayElementType(Handle<crate::Type>),
@@ -148,7 +149,8 @@ pub enum LayoutErrorInner {
     TooLarge,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, PartialEq, thiserror::Error)]
 #[error("Error laying out type {ty:?}: {inner}")]
 pub struct LayoutError {
     pub ty: Handle<crate::Type>,

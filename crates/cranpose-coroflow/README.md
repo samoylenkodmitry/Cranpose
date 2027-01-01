@@ -52,6 +52,15 @@ back stack brings the values back, and a popped entry's values are removed at
 the next save boundary. An entry of an in-memory back stack keeps them only in
 memory.
 
+## Virtual time in UI tests
+
+`ProvideTestScheduler(&scheduler, content)` gives new coroutine scopes in
+`content` the main dispatcher of a `coroflow::TestScheduler`. A test can call
+`scheduler.run_current()` to process pending work at the current time.
+`scheduler.advance_until_idle()` runs finite flows through their pending timers.
+`scheduler.advance_time_by(duration)` advances a bounded interval for repeating
+work. The UI still needs a frame after a coroutine changes visible state.
+
 ## Android API map
 
 | Android API | Cranpose API |

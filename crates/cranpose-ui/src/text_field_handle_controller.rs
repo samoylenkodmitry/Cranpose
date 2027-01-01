@@ -14,6 +14,7 @@ use crate::{
     text_field_modifier_node::TextFieldRefs,
     text_field_pointer::FieldTouch,
     text_field_presentation::{FieldPresentation, PresentationCache},
+    widgets::text_selection_menu::MenuPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,7 +25,8 @@ pub struct TextFieldHandleMetrics {
     pub local_to_window: ProjectiveTransform,
     pub padding_left: f32,
     pub padding_top: f32,
-    pub scroll_offset: f32,
+    /// How far the text is scrolled: a single line to the left, several lines up.
+    pub scroll_offset: Point,
     pub line_height: f32,
     pub glyph_box: (f32, f32),
     pub wrap_width: Option<f32>,
@@ -49,6 +51,20 @@ struct TextFieldHandleControllerInner {
     presentation: RefCell<Option<Rc<PresentationCache>>>,
     window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
     focused: RefCell<Option<Rc<RefCell<bool>>>>,
+    menu_open: RefCell<Option<Rc<Cell<bool>>>>,
+}
+
+pub(crate) fn window_coordinates_show_point(window: WindowCoordinates, at: Point) -> bool {
+    const SLACK: f32 = 1.0;
+    window.visible_bounds().is_some_and(|visible| {
+        Rect {
+            x: visible.x - SLACK,
+            y: visible.y - SLACK,
+            width: visible.width + 2.0 * SLACK,
+            height: visible.height + 2.0 * SLACK,
+        }
+        .contains(at.x, at.y)
+    })
 }
 
 impl TextFieldHandleController {
@@ -62,6 +78,7 @@ impl TextFieldHandleController {
                 presentation: RefCell::new(None),
                 window: RefCell::new(None),
                 focused: RefCell::new(None),
+                menu_open: RefCell::new(None),
             }),
         }
     }
@@ -127,6 +144,13 @@ impl TextFieldHandleController {
         adopt(&self.inner.window, &refs.window);
         self.inner.touch.set(Some(refs.touch));
         adopt(&self.inner.focused, &refs.is_focused);
+        adopt(&self.inner.menu_open, &refs.menu_open);
+    }
+
+    pub(crate) fn set_menu_open(&self, open: bool) {
+        if let Some(menu_open) = self.inner.menu_open.borrow().as_ref() {
+            menu_open.set(open);
+        }
     }
 
     // Whether the field holds the focus now. The metrics say so only from
@@ -137,19 +161,19 @@ impl TextFieldHandleController {
     }
 
     // What an entry of the field's menu does: `action`, which acts on the
-    // field that holds the focus, and closes the menu that `open` shows. The
+    // field that holds the focus, and closes the menu that `place` shows. The
     // menu shows until the frame after its field lost the focus: a press on it
     // before that frame would reach another field.
     pub(crate) fn menu_action(
         &self,
-        open: MutableState<bool>,
-        action: fn(),
+        place: MutableState<Option<MenuPlace>>,
+        action: impl Fn() + 'static,
     ) -> impl Fn() + 'static {
         let controller = self.clone();
         move || {
             if controller.field_holds_focus() {
                 action();
-                open.set(false);
+                place.set(None);
             }
         }
     }
@@ -166,20 +190,11 @@ impl TextFieldHandleController {
     // field the scene has not placed yet shows everywhere. The slack keeps
     // the bottom of the last line, which sits on the field's edge, inside.
     pub(crate) fn shows_window_point(&self, at: Point) -> bool {
-        const SLACK: f32 = 1.0;
         let window = self.inner.window.borrow();
         let Some(window) = window.as_ref() else {
             return true;
         };
-        window.get().visible_bounds().is_some_and(|visible| {
-            Rect {
-                x: visible.x - SLACK,
-                y: visible.y - SLACK,
-                width: visible.width + 2.0 * SLACK,
-                height: visible.height + 2.0 * SLACK,
-            }
-            .contains(at.x, at.y)
-        })
+        window_coordinates_show_point(window.get(), at)
     }
 
     /// The field's text as shown, from the field's own cache once its node

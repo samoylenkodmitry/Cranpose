@@ -1,5 +1,5 @@
 use cranpose_render_common::graph::quad_bounds;
-use cranpose_ui_graphics::{Point, Rect, whole};
+use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive, whole};
 
 use crate::{offscreen::COMPOSITION_BYTES_PER_PIXEL, scene::SnapAnchor};
 
@@ -46,7 +46,7 @@ pub(crate) fn translation_stable_anchored_device_pixel_bounds(
     root_scale: f32,
     max_texture_dim: u32,
 ) -> Option<DevicePixelBounds> {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return None;
     }
 
@@ -84,81 +84,14 @@ pub(crate) fn scaled_quad(mut quad: [[f32; 2]; 4], scale: f32) -> [[f32; 2]; 4] 
 }
 
 pub(crate) fn canonicalize_device_coordinate(value: f32) -> f32 {
-    // Power-of-two scaling is exact in `f32`. Every target rounds halves away
-    // from zero bit for bit identically to `f64::round`.
+    // Power-of-two scaling is exact in `f32`, so a `value` whose sixteenths
+    // are whole already comes back as it is.
     let steps = DEVICE_SNAP_SUBPIXEL_STEPS;
     let scaled = value * steps;
-    if !scaled.is_finite() {
-        return value;
-    }
-    whole::round(scaled) / steps
-}
-
-#[inline(always)]
-fn round_half_away(value: f64) -> f64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        truncated_round(value)
-    }
-    #[cfg(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.1")
-    ))]
-    {
-        int_split_round(value)
-    }
-    #[cfg(not(any(
-        target_arch = "wasm32",
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            not(target_feature = "sse4.1")
-        )
-    )))]
-    {
-        value.round()
-    }
-}
-
-#[cfg(any(
-    all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "sse4.1")
-    ),
-    test
-))]
-#[inline(always)]
-fn int_split_round(value: f64) -> f64 {
-    const WHOLE_FROM: f64 = 4_503_599_627_370_496.0;
-    if value.abs() < WHOLE_FROM {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "magnitude is below 2^52, which fits in i64 without truncation"
-        )]
-        let whole = (value as i64) as f64;
-        let fraction = value - whole;
-        if fraction >= 0.5 {
-            whole + 1.0
-        } else if fraction <= -0.5 {
-            whole - 1.0
-        } else {
-            whole.copysign(value)
-        }
+    if scaled.abs() < whole::WHOLE_FROM {
+        whole::round(scaled) / steps
     } else {
         value
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-#[inline(always)]
-fn truncated_round(value: f64) -> f64 {
-    let whole = value.trunc();
-    let rest = value - whole;
-    if rest >= 0.5 {
-        whole + 1.0
-    } else if rest <= -0.5 {
-        whole - 1.0
-    } else {
-        whole
     }
 }
 
@@ -203,7 +136,7 @@ pub(crate) fn canonicalized_anchored_scaled_quad(
     anchor: SnapAnchor,
     root_scale: f32,
 ) -> [[f32; 2]; 4] {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return canonicalized_scaled_quad(quad, root_scale);
     }
     let origin = snapped_anchor_device_origin(anchor, root_scale);
@@ -214,73 +147,118 @@ pub(crate) fn canonicalized_anchored_scaled_quad(
     quad
 }
 
-fn snapped_anchor_device_axis(origin: f32, root_scale: f64, device_pixel_step: f64) -> f64 {
-    let snap_units = f64::from(origin) * root_scale / device_pixel_step;
-    let steps = f64::from(DEVICE_SNAP_SUBPIXEL_STEPS);
-    let canonical_snap_units = round_half_away(snap_units * steps) / steps;
-    round_half_away(canonical_snap_units) * device_pixel_step
+// How far below the next whole pixel a place snaps up to it: half a pixel,
+// and the half step within which the 1/16 pixel grid takes it to that half.
+const SNAP_UP_WITHIN: f64 = 0.5 + 0.5 / DEVICE_SNAP_SUBPIXEL_STEPS as f64;
+
+// The device place that the logical `origin` snaps to: the 1/16 pixel grid
+// first and a whole pixel then, halves away from zero both times, which is
+// one rounding down past `SNAP_UP_WITHIN`.
+#[inline]
+fn snapped_place(origin: Point, root_scale: f64) -> [f64; 2] {
+    let place = [origin.x, origin.y].map(|axis| f64::from(axis) * root_scale);
+    // One test for both axes leaves the arithmetic of the two to SIMD.
+    if holds_fractions(place[0]) && holds_fractions(place[1]) {
+        place.map(snapped_axis)
+    } else {
+        snapped_far_place(place)
+    }
+}
+
+#[inline]
+fn holds_fractions(axis: f64) -> bool {
+    axis.abs() < whole::WHOLE_FROM_F64
+}
+
+#[inline]
+fn snapped_axis(axis: f64) -> f64 {
+    whole::floor_size(axis.abs() + SNAP_UP_WITHIN).copysign(axis)
+}
+
+#[cold]
+#[inline(never)]
+fn snapped_far_place(place: [f64; 2]) -> [f64; 2] {
+    place.map(|axis| {
+        if holds_fractions(axis) {
+            snapped_axis(axis)
+        } else {
+            axis
+        }
+    })
 }
 
 pub(crate) fn snapped_anchor_device_origin(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
+    if !is_finite_positive(root_scale) {
         return Point::default();
     }
-    let root_scale_f64 = f64::from(root_scale);
-    let device_pixel_step_f64 = f64::from(anchor_device_pixel_step(anchor));
-    let snapped = |origin: f32| {
-        snapped_anchor_device_axis(origin, root_scale_f64, device_pixel_step_f64) as f32
-    };
-    Point::new(snapped(anchor.origin.x), snapped(anchor.origin.y))
+    let [x, y] = snapped_place(anchor.origin, f64::from(root_scale)).map(|axis| axis as f32);
+    Point::new(x, y)
 }
 
-fn anchor_device_pixel_step(anchor: SnapAnchor) -> f32 {
-    if anchor.device_pixel_step.is_finite() && anchor.device_pixel_step > 0.0 {
-        anchor.device_pixel_step
-    } else {
-        1.0
-    }
+// Precomputed segment scale for repeated snap-delta calculations.
+// For exact power-of-two IEEE-754 scales (`1.0`, `2.0`, `4.0`, `0.5`, ...),
+// `inv = 1.0 / scale` is exact so `place * inv` matches `place / scale`
+// bit-for-bit without a floating-point division per op. Keeping the struct
+// 16 bytes lets SysV/AAPCS pass it in two float registers without stack spills.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapScale {
+    scale: f64,
+    inv: f64,
 }
 
-pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
-        return Point::default();
-    }
-    let device_pixel_step = anchor_device_pixel_step(anchor);
-    #[cfg(not(target_arch = "wasm32"))]
-    if device_pixel_step.to_bits() == 1.0_f32.to_bits()
-        && (root_scale.to_bits() == 1.0_f32.to_bits() || root_scale.to_bits() == 2.0_f32.to_bits())
-    {
-        let x = anchor.origin.x;
-        let y = anchor.origin.y;
-        if x.abs() < 262_144.0 && y.abs() < 262_144.0 {
-            let inv_scale = 1.0 / root_scale;
-            let snap_axis = |origin: f32| {
-                let scaled = origin * root_scale;
-                let canonical =
-                    whole::round(scaled * DEVICE_SNAP_SUBPIXEL_STEPS) / DEVICE_SNAP_SUBPIXEL_STEPS;
-                let snapped = f64::from(whole::round(canonical)) * f64::from(inv_scale);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "anchor snap delta is at most half a pixel and fits in f32"
-                )]
-                let delta = (snapped - f64::from(origin)) as f32;
-                delta
+impl SnapScale {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn of(root_scale: f32) -> Self {
+        if !is_finite_positive(root_scale) {
+            return Self {
+                scale: 0.0,
+                inv: 0.0,
             };
-            return Point::new(snap_axis(x), snap_axis(y));
         }
+        let scale = f64::from(root_scale);
+        let bits = root_scale.to_bits();
+        let exponent = (bits >> 23) & 0xff;
+        let inv = if (bits & 0x007f_ffff) == 0 && exponent != 0 && exponent < 0xff {
+            1.0 / scale
+        } else {
+            0.0
+        };
+        Self { scale, inv }
     }
-    let root_scale_f64 = f64::from(root_scale);
-    let device_pixel_step_f64 = f64::from(device_pixel_step);
-    let snapped_axis_delta = |origin: f32| {
-        let snapped_logical =
-            snapped_anchor_device_axis(origin, root_scale_f64, device_pixel_step_f64)
-                / root_scale_f64;
-        (snapped_logical - f64::from(origin)) as f32
-    };
-    Point::new(
-        snapped_axis_delta(anchor.origin.x),
-        snapped_axis_delta(anchor.origin.y),
-    )
+
+    #[inline]
+    pub(crate) fn is_valid(self) -> bool {
+        self.scale != 0.0
+    }
+
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "scale came from a finite positive f32 via f64::from, or 0.0 when invalid"
+    )]
+    pub(crate) fn raw(self) -> f32 {
+        self.scale as f32
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn delta(self, origin: Point) -> Point {
+        if self.scale == 0.0 {
+            return Point::default();
+        }
+        let [x, y] = snapped_place(origin, self.scale);
+        let (lx, ly) = if self.inv != 0.0 {
+            (x * self.inv, y * self.inv)
+        } else {
+            (x / self.scale, y / self.scale)
+        };
+        let axis = |snapped: f64, coord: f32| (snapped - f64::from(coord)) as f32;
+        Point::new(axis(lx, origin.x), axis(ly, origin.y))
+    }
+}
+
+#[inline]
+pub(crate) fn snap_delta_for_anchor(anchor: SnapAnchor, root_scale: f32) -> Point {
+    SnapScale::of(root_scale).delta(anchor.origin)
 }
 
 fn quad_is_axis_aligned_rect(quad: [[f32; 2]; 4]) -> bool {
@@ -318,74 +296,31 @@ pub(crate) fn axis_aligned_quad_rect(dest_quad: [[f32; 2]; 4]) -> Option<Rect> {
     })
 }
 
-/// Where a segment's device space lands in the device space of the target
-/// it draws into: an invertible affine map, with the inverse the shape stage
-/// maps fragments back through. Only a layer drawn in place under its rigid
-/// transform moves its segments; every other segment keeps the identity,
-/// and every consumer takes its untransformed arithmetic for that.
+// Where a segment's device space lands in the device space of the target it
+// draws into. Only a layer drawn in place under its rigid transform moves its
+// segments. A pass asks for each draw whether its segment stays where it is, so
+// that answer is the variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SegmentTransform {
+pub(crate) enum SegmentTransform {
+    Identity,
+    Moved(AffineMap),
+}
+
+// An invertible affine map, with the inverse the shape stage maps fragments
+// back through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AffineMap {
     linear: [f32; 4],
     translation: [f32; 2],
     inverse: [f32; 4],
 }
 
-impl SegmentTransform {
-    pub(crate) const IDENTITY: Self = Self {
+impl AffineMap {
+    const IDENTITY: Self = Self {
         linear: [1.0, 0.0, 0.0, 1.0],
         translation: [0.0, 0.0],
         inverse: [1.0, 0.0, 0.0, 1.0],
     };
-
-    /// The map `p -> linear * p + translation`, `linear` row-major; `None`
-    /// when `linear` is singular.
-    pub(crate) fn affine(linear: [f32; 4], translation: [f32; 2]) -> Option<Self> {
-        let [a, b, c, d] = linear;
-        let determinant = a * d - b * c;
-        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
-            return None;
-        }
-        let reciprocal = 1.0 / determinant;
-        Some(Self {
-            linear,
-            translation,
-            inverse: [
-                d * reciprocal,
-                -b * reciprocal,
-                -c * reciprocal,
-                a * reciprocal,
-            ],
-        })
-    }
-
-    pub(crate) fn is_identity(self) -> bool {
-        self == Self::IDENTITY
-    }
-
-    // Whether the map turns or skews the edges of an upright rect.
-    pub(crate) fn slants(self) -> bool {
-        self.linear[1] != 0.0 || self.linear[2] != 0.0
-    }
-
-    pub(crate) fn bits(self) -> [u32; 6] {
-        [
-            self.linear[0].to_bits(),
-            self.linear[1].to_bits(),
-            self.linear[2].to_bits(),
-            self.linear[3].to_bits(),
-            self.translation[0].to_bits(),
-            self.translation[1].to_bits(),
-        ]
-    }
-
-    /// `self` applied first, then `outer`.
-    pub(crate) fn then(self, outer: Self) -> Self {
-        Self {
-            linear: multiply_linear(outer.linear, self.linear),
-            translation: outer.map(self.translation),
-            inverse: multiply_linear(self.inverse, outer.inverse),
-        }
-    }
 
     fn map(self, [x, y]: [f32; 2]) -> [f32; 2] {
         let [a, b, c, d] = self.linear;
@@ -400,21 +335,90 @@ impl SegmentTransform {
         let (x, y) = (x - self.translation[0], y - self.translation[1]);
         [a * x + b * y, c * x + d * y]
     }
+}
 
-    /// The target-space bounds of a rect of the segment's device space.
+impl From<AffineMap> for SegmentTransform {
+    fn from(map: AffineMap) -> Self {
+        if map == AffineMap::IDENTITY {
+            Self::Identity
+        } else {
+            Self::Moved(map)
+        }
+    }
+}
+
+impl SegmentTransform {
+    // The map `p -> linear * p + translation`, `linear` row-major; `None`
+    // when `linear` is singular.
+    pub(crate) fn affine(linear: [f32; 4], translation: [f32; 2]) -> Option<Self> {
+        let [a, b, c, d] = linear;
+        let determinant = a * d - b * c;
+        if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
+            return None;
+        }
+        let reciprocal = 1.0 / determinant;
+        Some(Self::from(AffineMap {
+            linear,
+            translation,
+            inverse: [
+                d * reciprocal,
+                -b * reciprocal,
+                -c * reciprocal,
+                a * reciprocal,
+            ],
+        }))
+    }
+
+    pub(crate) fn is_identity(self) -> bool {
+        matches!(self, Self::Identity)
+    }
+
+    // Whether the map turns or skews the edges of an upright rect.
+    pub(crate) fn slants(self) -> bool {
+        matches!(self, Self::Moved(map) if map.linear[1] != 0.0 || map.linear[2] != 0.0)
+    }
+
+    pub(crate) fn bits(self) -> [u32; 6] {
+        let ([a, b, c, d], [x, y], _) = self.uniform_parts();
+        [a, b, c, d, x, y].map(f32::to_bits)
+    }
+
+    // `self` applied first, then `outer`.
+    pub(crate) fn then(self, outer: Self) -> Self {
+        match (self, outer) {
+            (Self::Identity, other) | (other, Self::Identity) => other,
+            (Self::Moved(inner), Self::Moved(outer)) => Self::from(AffineMap {
+                linear: multiply_linear(outer.linear, inner.linear),
+                translation: outer.map(inner.translation),
+                inverse: multiply_linear(inner.inverse, outer.inverse),
+            }),
+        }
+    }
+
+    // The target-space bounds of a rect of the segment's device space.
     pub(crate) fn target_bounds(self, rect: Rect) -> Rect {
-        corner_bounds(rect, |corner| self.map(corner))
+        match self {
+            Self::Identity => rect,
+            Self::Moved(map) => corner_bounds(rect, |corner| map.map(corner)),
+        }
     }
 
-    /// The segment-space bounds of a rect of the target's device space.
+    // The segment-space bounds of a rect of the target's device space.
     pub(crate) fn segment_bounds(self, rect: Rect) -> Rect {
-        corner_bounds(rect, |corner| self.unmap(corner))
+        match self {
+            Self::Identity => rect,
+            Self::Moved(map) => corner_bounds(rect, |corner| map.unmap(corner)),
+        }
     }
 
-    /// The linear part (row-major) and translation of the map, and the
-    /// linear part of its inverse, as the viewport uniform carries them.
+    // The linear part (row-major) and translation of the map, and the
+    // linear part of its inverse, as the viewport uniform carries them.
     pub(crate) fn uniform_parts(self) -> ([f32; 4], [f32; 2], [f32; 4]) {
-        (self.linear, self.translation, self.inverse)
+        let map = match self {
+            Self::Identity => AffineMap::IDENTITY,
+            Self::Moved(map) => map,
+        };
+        (map.linear, map.translation, map.inverse)
     }
 }
 

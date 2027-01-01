@@ -37,14 +37,17 @@ use objc2_health_kit::{
     HKWorkoutConfiguration, HKWorkoutSession, HKWorkoutSessionLocationType,
 };
 
-use crate::apple::mobile::on_main_after;
+use crate::{apple::mobile::on_main_after, capabilities::Backend};
 
 /// How often the reading is taken from the workout. The watch measures about
 /// every five seconds during one; a second keeps the reading at most a second
 /// behind the watch.
 const POLL: Duration = Duration::from_secs(1);
 
-pub(crate) fn register() {
+#[doc(hidden)]
+pub const HEART_RATE: Backend = Backend::new(|_| register());
+
+fn register() {
     static FOLLOWS_THE_APP: OnceLock<LifecycleObserver> = OnceLock::new();
     set_platform_heart_rate(Arc::new(WatchHeartRate));
     FOLLOWS_THE_APP

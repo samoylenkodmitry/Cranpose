@@ -32,6 +32,27 @@ pub struct InputMethod {
     /// The keyboard's height in logical pixels on a screen of the given
     /// logical size.
     pub height: fn(Size) -> f32,
+    // The Android service of the keyboard. It comes with the board, so an
+    // application without one does not carry it.
+    #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
+    pub(crate) serve: fn(
+        &'static crate::android::jni::AndroidContext,
+        crate::AppSettings,
+        crate::android::process::ServiceStart,
+    ),
+}
+
+impl InputMethod {
+    /// A keyboard that draws `content` at `height` logical pixels for a screen
+    /// of the given logical size.
+    pub fn new(content: fn(), height: fn(Size) -> f32) -> Self {
+        Self {
+            content,
+            height,
+            #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
+            serve: crate::android::input_method::serve,
+        }
+    }
 }
 
 /// The text field that has the keyboard, as the platform describes it.

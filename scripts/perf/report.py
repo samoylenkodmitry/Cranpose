@@ -17,7 +17,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DATA_BRANCH = 'perf-data'
 LABEL = 'perf-regression'
-UNITS = {'fps': 'fps', 'cpu_ms_per_frame': 'ms CPU/frame', 'desired_to_present_p50_ms': 'ms to screen'}
+UNITS = {'fps': 'fps', 'cpu_mcycles_per_frame': 'million CPU cycles/frame', 'cpu_ms_per_frame': 'ms CPU/frame',
+         'desired_to_present_p50_ms': 'ms to screen'}
 STARTS = {'first': 'first start after install', 'second': 'second start'}
 
 

@@ -391,6 +391,11 @@ jobs:
       # publish or pre-seed here first. ANDROID_HOME comes from the runner's
       # own environment; setting it here would override a working one with an
       # empty string.
+      # The job runs on any heavy runner, and not each of them has the NDK.
+      - name: Install the Android NDK
+        if: ${{ !cancelled() && steps.point.conclusion == 'success' }}
+        run: bash scripts/ci/install_android_ndk.sh 30.0.16248370
+
       - name: Build the isolated demo's Android release
         if: ${{ !cancelled() && steps.point.conclusion == 'success' }}
         run: |

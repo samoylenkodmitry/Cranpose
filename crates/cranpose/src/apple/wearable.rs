@@ -22,6 +22,8 @@ use objc2::{AnyThread, define_class, msg_send, rc::Retained, runtime::ProtocolOb
 use objc2_foundation::{NSData, NSError, NSObject, NSObjectProtocol};
 use objc2_watch_connectivity::{WCSession, WCSessionActivationState, WCSessionDelegate};
 
+use crate::capabilities::Backend;
+
 /// The one device at the other end of the session.
 const PEER: &str = "paired";
 
@@ -39,7 +41,10 @@ static LINK: OnceLock<Arc<FramedWearableLink<WatchConnectivity>>> = OnceLock::ne
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 static STATE_CHANGED: Condvar = Condvar::new();
 
-pub(crate) fn register() {
+#[doc(hidden)]
+pub const WEARABLE: Backend = Backend::new(|_| register());
+
+fn register() {
     static REGISTERED: Once = Once::new();
     REGISTERED.call_once(|| {
         // SAFETY: a class method without arguments.

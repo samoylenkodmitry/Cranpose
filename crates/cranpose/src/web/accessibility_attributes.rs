@@ -85,7 +85,7 @@ impl MirrorAttributes {
         if element.clickable {
             self.set("data-cranpose-clickable", "");
         }
-        if let Some(key) = element.canvas_key {
+        if let Some(key) = element.canvas_key() {
             self.set_number("data-cranpose-canvas", key);
         }
         if let Some(language) = &details.language {
@@ -168,7 +168,7 @@ impl MirrorAttributes {
         if details.error.is_some() {
             self.set("aria-invalid", "true");
         }
-        if let Some(item) = element.collection_item {
+        if let Some(item) = element.details().collection_item {
             self.set_number("aria-posinset", item.position);
             self.set_number("aria-setsize", item.count);
         }
@@ -299,7 +299,7 @@ pub(crate) fn mirror_text(element: &AccessibilityElement) -> Option<&str> {
     match element.role {
         AccessibilityRole::StaticText | AccessibilityRole::Header => Some(&element.label),
         AccessibilityRole::TextField | AccessibilityRole::SearchField if !edits_text(element) => {
-            element.value.as_deref()
+            element.details().value.as_deref()
         }
         _ => None,
     }

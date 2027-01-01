@@ -1,4 +1,5 @@
-use wasm_bindgen::{JsCast, closure::Closure};
+use cranpose_core::collections::map::HashMap;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 use crate::{
     notifier::{Notifier, NotifyRequest},
@@ -7,21 +8,38 @@ use crate::{
 
 pub(crate) struct WebNotifier;
 
-pub(crate) type ActiveNotification = (web_sys::Notification, Closure<dyn FnMut()>);
+// Each shown notification under the id of its request, with the closure that its click calls.
+type ActiveNotifications = HashMap<String, (web_sys::Notification, Closure<dyn FnMut()>)>;
 
-impl WebNotifier {
-    fn granted() -> bool {
-        web_sys::Notification::permission() == web_sys::NotificationPermission::Granted
-    }
+fn with_active<R>(f: impl FnOnce(&mut ActiveNotifications) -> R) -> R {
+    crate::thread_state::with(|state| state.page.active_notifications.with_mut(f))
 }
 
 impl Notifier for WebNotifier {
+    // A page in Safari on an iPhone and one in a web view have no
+    // notifications, and there each use of the class throws.
+    fn supported(&self) -> bool {
+        js_sys::Reflect::has(&js_sys::global(), &JsValue::from_str("Notification")).unwrap_or(false)
+    }
+
     fn request_permission(&self) {
-        let _ = web_sys::Notification::request_permission();
+        if self.supported()
+            && let Ok(answer) = web_sys::Notification::request_permission()
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(answer).await;
+                crate::publish_notification_permission();
+            });
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        self.supported()
+            && web_sys::Notification::permission() == web_sys::NotificationPermission::Granted
     }
 
     fn notify(&self, request: NotifyRequest) {
-        if !Self::granted() {
+        if !self.allowed() {
             log::debug!("web notification dropped (permission not granted)");
             return;
         }
@@ -46,22 +64,15 @@ impl Notifier for WebNotifier {
         }) as Box<dyn FnMut()>);
         notification.set_onclick(Some(on_click.as_ref().unchecked_ref()));
 
-        let previous = crate::thread_state::with(|state| {
-            state
-                .page
-                .active_notifications
-                .borrow_mut()
-                .insert(request.id.clone(), (notification, on_click))
-        });
+        let previous =
+            with_active(|active| active.insert(request.id.clone(), (notification, on_click)));
         if let Some((previous, _closure)) = previous {
             previous.close();
         }
     }
 
     fn cancel(&self, id: &str) {
-        if let Some((notification, _closure)) = crate::thread_state::with(|state| {
-            state.page.active_notifications.borrow_mut().remove(id)
-        }) {
+        if let Some((notification, _closure)) = with_active(|active| active.remove(id)) {
             notification.close();
         }
     }

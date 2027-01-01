@@ -15,7 +15,7 @@ use cranpose_render_common::{RenderScene, Renderer, graph_scene::Scene};
 use cranpose_ui::{
     Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Rect,
     WindowRootDescriptor,
-    widgets::{Popup, PopupAnchored, PopupDismissable},
+    widgets::{Popup, PopupAnchored, PopupDismissable, popup::PopupDismissableWhen},
 };
 use cranpose_ui_graphics::Size;
 
@@ -173,6 +173,40 @@ fn a_tap_outside_a_dismissable_popup_in_a_window_dismisses_it() {
     surface.pointer_pressed_at_position(150.0, 80.0);
     surface.pointer_released_at_position(150.0, 80.0);
     assert!(dismissed.get(), "the window's scrim took the tap");
+}
+
+// A popup that leaves draws for some frames more. A tap beside it in these
+// frames belongs to the page.
+#[test]
+fn a_popup_that_is_not_dismissable_leaves_the_tap_beside_it_to_the_page() {
+    for dismissable in [true, false] {
+        let (mut shell, window) = shell_with_window(move |window| {
+            Box(
+                Modifier::empty().window_root(window),
+                BoxSpec::default(),
+                move || {
+                    PopupDismissableWhen(
+                        dismissable,
+                        Rect {
+                            x: 10.0,
+                            y: 10.0,
+                            width: 40.0,
+                            height: 20.0,
+                        },
+                        Point { x: 0.0, y: 24.0 },
+                        || {},
+                        || target(50.0, 20.0),
+                    );
+                },
+            );
+        });
+        assert_eq!(
+            hits(&mut shell, RootId::Window(window), 150.0, 80.0),
+            dismissable,
+            "the scrim takes the tap of a popup that is dismissable: {dismissable}"
+        );
+        assert!(hits(&mut shell, RootId::Window(window), 20.0, 40.0));
+    }
 }
 
 #[test]
@@ -364,5 +398,41 @@ fn a_popup_follows_its_node_into_a_window_and_back() {
     assert!(
         !hits(&mut shell, RootId::Primary, 20.0, 40.0),
         "the closed popup leaves"
+    );
+}
+
+#[test]
+fn a_popup_in_the_primary_window_positions_before_any_pointer_event_or_screen_origin() {
+    let mut shell = AppShell::new(
+        renderer(),
+        location_key(file!(), line!(), column!()),
+        || {
+            Box(Modifier::empty().padding(12.0), BoxSpec::default(), || {
+                PopupAnchored(
+                    Modifier::empty().size_points(40.0, 20.0),
+                    true,
+                    Point { x: 0.0, y: 28.0 },
+                    || {},
+                    || target(60.0, 24.0),
+                );
+            });
+        },
+    );
+    for _ in 0..3 {
+        shell.update();
+    }
+    assert_eq!(
+        shell.primary().screen_origin(),
+        None,
+        "screen_origin stays unset before the first pointer event"
+    );
+    // Anchor sits at (12, 12), so the popup spans (12, 40) to (72, 64).
+    assert!(
+        hits(&mut shell, RootId::Primary, 20.0, 48.0),
+        "primary popup lays out and hit-tests before any pointer event"
+    );
+    assert!(
+        !hits(&mut shell, RootId::Primary, 80.0, 70.0),
+        "coordinates outside the popup bounds do not hit"
     );
 }

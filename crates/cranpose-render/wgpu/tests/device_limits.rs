@@ -116,6 +116,28 @@ fn renderer_survives_downlevel_uniform_binding_limit() {
     );
 }
 
+// WebGL binds a run's brushes, stops and placements in uniform blocks. Its
+// records are vertex attributes, which no block bounds.
+#[test]
+fn shapes_draw_in_one_draw_where_run_tables_bind_as_uniform_blocks() {
+    let limits = wgpu::Limits::downlevel_webgl2_defaults();
+    let mut renderer = match support::headless_renderer_with_limits(limits) {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping uniform block test, headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    renderer
+        .scene_mut()
+        .describe(&many_shapes_graph(300, 256.0, 256.0));
+    renderer
+        .capture_frame(256, 256)
+        .expect("a frame of 300 shapes");
+    let stats = renderer.last_frame_stats().expect("frame stats");
+    assert_eq!(stats.draw_calls, 1, "300 plain fills share one draw");
+}
+
 fn effective_device_atlas_limit(device: &wgpu::Device) -> u32 {
     let bound = match device.max_viewport_dims() {
         Some([w, h]) => device.limits().max_texture_dimension_2d.min(w).min(h),

@@ -7,8 +7,9 @@ use std::{ops::Range, slice};
 use super::{
     BrushShading, FRAGMENT_KIND_FILL, NO_SEGMENT_KEY, OCCLUDER_MIN_AREA, RECORD_KIND_RECT,
     RECORD_KIND_ROUND_RECT, RecordLane, RecordSegment, RecordTables, ShapeRecorder,
-    band_interior_area, fill_interior_area, materialize::materialize_shape, pack_flags,
-    record_coverage, rect_row,
+    band_interior_area, fill_interior_area,
+    materialize::{segment_shapes, visit_shapes},
+    pack_flags, record_coverage, rect_row,
 };
 use crate::{
     BlendMode, Color, CornerRadii, DrawPrimitive, Rect, ShapeRecordBody, ShapeRecordCurve,
@@ -17,6 +18,83 @@ use crate::{
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ShapeRecorder {
+    /// The body and the curve of the GPU record of a solid `SrcOver` rect or
+    /// rounded-rect background.
+    #[inline]
+    pub fn solid_background_shape(
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> (ShapeRecordBody, ShapeRecordCurve) {
+        let Color(r, g, b, a) = color;
+        let kind = if radii.is_some() {
+            RECORD_KIND_ROUND_RECT
+        } else {
+            RECORD_KIND_RECT
+        };
+        let body = ShapeRecordBody {
+            rect: rect_row(rect),
+            color: [r, g, b, a],
+            stroke_width: 0.0,
+            flags: pack_flags(kind, None, BlendMode::SrcOver, StrokeCap::Butt)
+                | BrushShading::Solid.flag(),
+            brush: 0,
+            placement: 0,
+            arc_geometry: [0.0; 4],
+        };
+        let curve = ShapeRecordCurve {
+            radii: radii.map_or([0.0; 4], CornerRadii::clockwise),
+            arc_normalized: [0.0; 4],
+        };
+        (body, curve)
+    }
+
+    /// Builds the GPU shape record body, curve and single-record segment for a solid
+    /// `SrcOver` rect or rounded-rect background (`color.a() > 0.0`).
+    pub fn solid_background_record(
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> (ShapeRecordBody, ShapeRecordCurve, RecordSegment) {
+        let (body, curve) = Self::solid_background_shape(rect, radii, color);
+        let area = rect.width * rect.height;
+        let interiors = radii.is_some()
+            && curve.radii.iter().any(|&radius| radius > 0.0)
+            && area > 0.0
+            && band_interior_area(rect.width, rect.height, curve.radii) * 2.0 >= area;
+        let segment = RecordSegment {
+            lane: RecordLane::Shapes,
+            start: 0,
+            count: 1,
+            blend: BlendMode::SrcOver,
+            gradient: false,
+            vertex_gradient: false,
+            brushes: 1,
+            kinds: 1u8 << FRAGMENT_KIND_FILL,
+            band_class: 0,
+            interiors,
+            occluders: Self::solid_background_occludes(rect.width, rect.height, radii, color),
+            bare_interiors: interiors && color.3 < 1.0,
+        };
+        (body, curve, segment)
+    }
+
+    /// Whether a solid `SrcOver` rect or rounded-rect background qualifies as a
+    /// depth-prepass occluder.
+    pub fn solid_background_occludes(
+        width: f32,
+        height: f32,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> bool {
+        let translucent = color.3 < 1.0;
+        !translucent
+            && width * height >= OCCLUDER_MIN_AREA
+            && radii.is_none_or(|radii| {
+                fill_interior_area(width, height, radii.clockwise()) >= OCCLUDER_MIN_AREA
+            })
+    }
+
     /// An empty recorder with room for `shapes` shapes in `segments`
     /// segments, so that shapes that fit grow none of its tables.
     pub fn with_capacity(shapes: usize, segments: usize) -> Self {
@@ -60,77 +138,20 @@ impl ShapeRecorder {
         radii: Option<CornerRadii>,
         color: Color,
     ) -> Option<(Range<u32>, Rect)> {
-        let Color(r, g, b, a) = color;
+        let Color(_, _, _, a) = color;
         if a <= 0.0 {
             self.include_bounds(rect);
             self.end_segment();
             return None;
         }
-        let (kind, radii_arr) = match radii {
-            Some(radii) => (
-                RECORD_KIND_ROUND_RECT,
-                [
-                    radii.top_left,
-                    radii.top_right,
-                    radii.bottom_right,
-                    radii.bottom_left,
-                ],
-            ),
-            None => (RECORD_KIND_RECT, [0.0; 4]),
-        };
-        let flags = pack_flags(kind, None, BlendMode::SrcOver, StrokeCap::Butt)
-            | BrushShading::Solid.flag();
-        let body = ShapeRecordBody {
-            rect: rect_row(rect),
-            color: [r, g, b, a],
-            stroke_width: 0.0,
-            flags,
-            brush: 0,
-            placement: 0,
-            arc_geometry: [0.0; 4],
-        };
-        let curve = ShapeRecordCurve {
-            radii: radii_arr,
-            arc_normalized: [0.0; 4],
-        };
+        let (body, curve, mut segment) = Self::solid_background_record(rect, radii, color);
         self.include_bounds(rect);
-        let translucent = a < 1.0;
-        let area = rect.width * rect.height;
-        let (interiors, occluders) = match radii {
-            None => (false, !translucent && area >= OCCLUDER_MIN_AREA),
-            Some(_) => {
-                let rounded = radii_arr[0]
-                    .max(radii_arr[1])
-                    .max(radii_arr[2].max(radii_arr[3]))
-                    > 0.0;
-                let interiors = rounded
-                    && area > 0.0
-                    && band_interior_area(rect.width, rect.height, radii_arr) * 2.0 >= area;
-                let occluders = !translucent
-                    && area >= OCCLUDER_MIN_AREA
-                    && fill_interior_area(rect.width, rect.height, radii_arr) >= OCCLUDER_MIN_AREA;
-                (interiors, occluders)
-            }
-        };
-        let bare_interiors = interiors && translucent;
         let tables = self.tables_mut();
         let index = u32::try_from(tables.shapes.len()).expect("shape count fits in u32");
         tables.shapes.push_row_with(|| body, || curve);
         let seg_start = u32::try_from(tables.segments.len()).expect("segment count fits in u32");
-        tables.segments.push(RecordSegment {
-            lane: RecordLane::Shapes,
-            start: index,
-            count: 1,
-            blend: BlendMode::SrcOver,
-            gradient: false,
-            vertex_gradient: false,
-            brushes: 1,
-            kinds: 1u8 << FRAGMENT_KIND_FILL,
-            band_class: 0,
-            interiors,
-            occluders,
-            bare_interiors,
-        });
+        segment.start = index;
+        tables.segments.push(segment);
         self.end_segment();
         Some((seg_start..seg_start + 1, rect))
     }
@@ -177,13 +198,6 @@ impl ShapeRecorder {
         self.tables.segments[segments.start as usize..segments.end as usize].iter()
     }
 
-    // The indexes of the shape records the segments `segments` hold.
-    fn shapes_in<'a>(&'a self, segments: &Range<u32>) -> impl Iterator<Item = usize> + use<'a> {
-        self.segments_in(segments)
-            .filter(|segment| segment.lane == RecordLane::Shapes)
-            .flat_map(RecordSegment::range)
-    }
-
     /// How many shapes the segments `segments` hold.
     pub fn shape_count_in(&self, segments: &Range<u32>) -> u32 {
         self.segments_in(segments)
@@ -209,17 +223,28 @@ impl ShapeRecorder {
                 continue;
             }
             for index in segment.range() {
-                self.push_primitive(materialize_shape(source, index));
+                self.push_shape_of(source, index);
             }
         }
     }
 
-    /// The primitive each shape in `segments` was recorded from, in order.
+    /// The primitives each shape in `segments` was recorded from, in order.
     pub fn shape_primitives_in<'a>(
         &'a self,
         segments: &Range<u32>,
     ) -> impl Iterator<Item = DrawPrimitive> + use<'a> {
-        self.shapes_in(segments)
-            .map(|index| materialize_shape(self, index))
+        self.segments_in(segments)
+            .filter(|segment| segment.lane == RecordLane::Shapes)
+            .flat_map(|segment| segment_shapes(self, segment))
+    }
+
+    /// Runs `visit` on what [`Self::shape_primitives_in`] yields, without the
+    /// iterator's step between segments.
+    pub fn for_each_shape_in(&self, segments: &Range<u32>, mut visit: impl FnMut(DrawPrimitive)) {
+        for segment in self.segments_in(segments) {
+            if segment.lane == RecordLane::Shapes {
+                visit_shapes(self, segment, &mut visit);
+            }
+        }
     }
 }

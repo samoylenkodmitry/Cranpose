@@ -1,12 +1,15 @@
-use std::ops::Deref;
+use std::{
+    ops::Deref,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 use smallvec::SmallVec;
 
 use crate::{
     bidi_level::BidiLevel,
     index_range::IndexRange,
-    line_flags::LineFlags,
     paragraph::TextAlign,
+    single_line_run::{SingleLineContext, SingleLineRun},
     text_layout::{LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
@@ -32,109 +35,6 @@ impl LayoutBodyExtras {
             && self.shaped.is_none()
             && self.synthesized_bold.is_none()
             && self.faces.is_empty()
-    }
-}
-
-// Fields on `LayoutBody` that a single-line, single-run paragraph shares with
-// its line and run instead of repeating inside `SingleLineRun`.
-#[derive(Clone, Copy)]
-pub(crate) struct SingleLineContext {
-    pub(crate) height: f32,
-    pub(crate) widest: f32,
-    pub(crate) glyph_len: usize,
-}
-
-// Compact inline form for the common single-line, single-run paragraph without
-// extra letter/word spacing, baseline shift, horizontal run offset, indent or
-// justification stretch: 24 B total in `BodyLines`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SingleLineRun {
-    pub(crate) size: f32,
-    pub(crate) baseline: f32,
-    pub(crate) left: f32,
-    text_end: u16,
-    visible_end: u16,
-    level: BidiLevel,
-    flags: LineFlags,
-}
-
-fn is_compact_line(line: &LayoutLine, ctx: SingleLineContext) -> bool {
-    line.text.start() == 0
-        && line.runs == IndexRange::from(0..1)
-        && line.top.to_bits() == 0
-        && line.bottom.to_bits() == ctx.height.to_bits()
-        && line.width.to_bits() == ctx.widest.to_bits()
-        && line.indent.to_bits() == 0
-        && line.stretch.to_bits() == 0
-}
-
-fn is_compact_run(line: &LayoutLine, run: &LineRun, ctx: SingleLineContext) -> bool {
-    line.text == run.text
-        && run.glyphs.start() == 0
-        && run.glyphs.end() == ctx.glyph_len
-        && run.face == 0
-        && line.width.to_bits() == run.width.to_bits()
-        && line.level == run.level
-        && run.spacing.to_bits() == 0
-        && run.word_spacing.to_bits() == 0
-        && run.baseline_shift.to_bits() == 0
-        && run.x.to_bits() == 0
-        && run.shift.to_bits() == 0
-        && run.spaces == 0
-}
-
-impl SingleLineRun {
-    fn try_from_single(line: LayoutLine, run: LineRun, ctx: SingleLineContext) -> Option<Self> {
-        let text_end = u16::try_from(line.text.end()).ok()?;
-        let visible_end = u16::try_from(line.visible_end).ok()?;
-        if !is_compact_line(&line, ctx) || !is_compact_run(&line, &run, ctx) {
-            return None;
-        }
-        Some(Self {
-            size: run.size,
-            baseline: line.baseline,
-            left: line.left,
-            text_end,
-            visible_end,
-            level: line.level,
-            flags: line.flags,
-        })
-    }
-
-    #[inline]
-    pub(crate) fn line(self, height: f32, widest: f32) -> LayoutLine {
-        LayoutLine {
-            text: IndexRange::from(0..usize::from(self.text_end)),
-            visible_end: u32::from(self.visible_end),
-            runs: IndexRange::from(0..1),
-            top: 0.0,
-            baseline: self.baseline,
-            bottom: height,
-            left: self.left,
-            indent: 0.0,
-            width: widest,
-            stretch: 0.0,
-            level: self.level,
-            flags: self.flags,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn run(self, ctx: SingleLineContext) -> LineRun {
-        LineRun {
-            text: IndexRange::from(0..usize::from(self.text_end)),
-            glyphs: IndexRange::from(0..ctx.glyph_len),
-            face: 0,
-            size: self.size,
-            spacing: 0.0,
-            spaces: 0,
-            word_spacing: 0.0,
-            baseline_shift: 0.0,
-            level: self.level,
-            x: 0.0,
-            width: ctx.widest,
-            shift: 0.0,
-        }
     }
 }
 
@@ -246,26 +146,42 @@ impl Deref for RunSlice<'_> {
 // (`SingleExtra`), single-box reusable buffer (`Small`) for short wrapped
 // texts (2..=4 lines), and boxed slices (`Large`) for longer paragraphs.
 // Holds `LayoutBodyExtras` inline in every boxed variant plus 2 bytes of
-// `LayoutBody` metadata (`flags` + `InkReach`) in tail padding; fits in 24 B.
+// `LayoutBody` metadata (`flags` + `InkReach`) and a 1-byte `cache_refs`
+// counter in the padding between the discriminant and `meta`; fits in 24 B.
+//
+// `cache_refs` tracks live `CachedBody` handles in shared layout caches.
+// In-place variant replacements (`extras_mut`, `clear`, `store`,
+// `promote_many`) reset it to `0` only because `&mut BodyLines` requires
+// exclusive ownership via `Arc::get_mut`, when no `CachedBody` can exist.
 #[derive(Debug)]
 pub(crate) enum BodyLines {
     Empty {
+        cache_refs: AtomicU8,
         meta: u16,
+        id: u32,
     },
     Single {
+        cache_refs: AtomicU8,
         meta: u16,
+        id: u32,
         single: SingleLineRun,
     },
     SingleExtra {
+        cache_refs: AtomicU8,
         meta: u16,
+        id: u32,
         extra: Box<SingleWithExtras>,
     },
     Small {
+        cache_refs: AtomicU8,
         meta: u16,
+        id: u32,
         small: Box<SmallManyLines>,
     },
     Large {
+        cache_refs: AtomicU8,
         meta: u16,
+        id: u32,
         large: Box<LargeLines>,
     },
 }
@@ -275,14 +191,30 @@ const _: () = assert!(size_of::<BodyLines>() <= 24, "BodyLines stays at most 24 
 impl Default for BodyLines {
     #[inline]
     fn default() -> Self {
-        Self::Empty { meta: 0 }
+        Self::Empty {
+            cache_refs: AtomicU8::new(0),
+            meta: 0,
+            id: 0,
+        }
     }
+}
+
+macro_rules! body_cache_refs {
+    ($lines:expr) => {
+        match $lines {
+            BodyLines::Empty { cache_refs, .. }
+            | BodyLines::Single { cache_refs, .. }
+            | BodyLines::SingleExtra { cache_refs, .. }
+            | BodyLines::Small { cache_refs, .. }
+            | BodyLines::Large { cache_refs, .. } => cache_refs,
+        }
+    };
 }
 
 macro_rules! body_meta {
     ($lines:expr) => {
         match $lines {
-            BodyLines::Empty { meta }
+            BodyLines::Empty { meta, .. }
             | BodyLines::Single { meta, .. }
             | BodyLines::SingleExtra { meta, .. }
             | BodyLines::Small { meta, .. }
@@ -291,32 +223,71 @@ macro_rules! body_meta {
     };
 }
 
+macro_rules! body_id {
+    ($lines:expr) => {
+        match $lines {
+            BodyLines::Empty { id, .. }
+            | BodyLines::Single { id, .. }
+            | BodyLines::SingleExtra { id, .. }
+            | BodyLines::Small { id, .. }
+            | BodyLines::Large { id, .. } => id,
+        }
+    };
+}
+
 impl Clone for BodyLines {
     fn clone(&self) -> Self {
         match self {
-            Self::Empty { meta } => Self::Empty { meta: *meta },
-            Self::Single { meta, single } => Self::Single {
+            Self::Empty { meta, id, .. } => Self::Empty {
+                cache_refs: AtomicU8::new(0),
                 meta: *meta,
+                id: *id,
+            },
+            Self::Single {
+                meta, id, single, ..
+            } => Self::Single {
+                cache_refs: AtomicU8::new(0),
+                meta: *meta,
+                id: *id,
                 single: *single,
             },
-            Self::SingleExtra { meta, extra } if extra.extras.is_empty() => {
-                extra
-                    .single
-                    .map_or(Self::Empty { meta: *meta }, |single| Self::Single {
-                        meta: *meta,
-                        single,
-                    })
-            }
-            Self::SingleExtra { meta, extra } => Self::SingleExtra {
+            Self::SingleExtra {
+                meta, id, extra, ..
+            } if extra.extras.is_empty() => extra.single.map_or(
+                Self::Empty {
+                    cache_refs: AtomicU8::new(0),
+                    meta: *meta,
+                    id: *id,
+                },
+                |single| Self::Single {
+                    cache_refs: AtomicU8::new(0),
+                    meta: *meta,
+                    id: *id,
+                    single,
+                },
+            ),
+            Self::SingleExtra {
+                meta, id, extra, ..
+            } => Self::SingleExtra {
+                cache_refs: AtomicU8::new(0),
                 meta: *meta,
+                id: *id,
                 extra: extra.clone(),
             },
-            Self::Small { meta, small } => Self::Small {
+            Self::Small {
+                meta, id, small, ..
+            } => Self::Small {
+                cache_refs: AtomicU8::new(0),
                 meta: *meta,
+                id: *id,
                 small: small.clone(),
             },
-            Self::Large { meta, large } => Self::Large {
+            Self::Large {
+                meta, id, large, ..
+            } => Self::Large {
+                cache_refs: AtomicU8::new(0),
                 meta: *meta,
+                id: *id,
                 large: large.clone(),
             },
         }
@@ -332,6 +303,41 @@ fn can_pair_lines_and_runs(lines: &[LayoutLine], runs: &[LineRun]) -> bool {
 }
 
 impl BodyLines {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn from_single(single: SingleLineRun, meta: u16, id: u32) -> Self {
+        Self::Single {
+            cache_refs: AtomicU8::new(0),
+            meta,
+            id,
+            single,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn increment_cache_refs(&self) {
+        body_cache_refs!(self).fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn decrement_cache_refs(&self) {
+        body_cache_refs!(self).fetch_sub(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_shared_cache(&self) -> bool {
+        body_cache_refs!(self).load(Ordering::Relaxed) != 0
+    }
+
+    #[inline]
+    fn assert_unshared_cache_refs(&self) {
+        debug_assert_eq!(
+            body_cache_refs!(self).load(Ordering::Relaxed),
+            0,
+            "mutating BodyLines requires exclusive ownership with no CachedBody handles"
+        );
+    }
+
     #[inline]
     pub(crate) fn meta(&self) -> u16 {
         *body_meta!(self)
@@ -340,6 +346,16 @@ impl BodyLines {
     #[inline]
     pub(crate) fn set_meta(&mut self, meta: u16) {
         *body_meta!(self) = meta;
+    }
+
+    #[inline]
+    pub(crate) fn id(&self) -> u32 {
+        *body_id!(self)
+    }
+
+    #[inline]
+    pub(crate) fn set_id(&mut self, id: u32) {
+        *body_id!(self) = id;
     }
 
     #[inline]
@@ -364,11 +380,14 @@ impl BodyLines {
 
     #[inline]
     pub(crate) fn extras_mut(&mut self) -> &mut LayoutBodyExtras {
+        self.assert_unshared_cache_refs();
         match self {
-            Self::Empty { meta } => {
-                let meta = *meta;
+            Self::Empty { meta, id, .. } => {
+                let (meta, id) = (*meta, *id);
                 *self = Self::SingleExtra {
+                    cache_refs: AtomicU8::new(0),
                     meta,
+                    id,
                     extra: Box::default(),
                 };
                 let Self::SingleExtra { extra, .. } = self else {
@@ -376,10 +395,14 @@ impl BodyLines {
                 };
                 &mut extra.extras
             }
-            Self::Single { meta, single } => {
-                let (meta, single) = (*meta, *single);
+            Self::Single {
+                meta, id, single, ..
+            } => {
+                let (meta, id, single) = (*meta, *id, *single);
                 *self = Self::SingleExtra {
+                    cache_refs: AtomicU8::new(0),
                     meta,
+                    id,
                     extra: Box::new(SingleWithExtras {
                         single: Some(single),
                         extras: LayoutBodyExtras::default(),
@@ -412,6 +435,11 @@ impl BodyLines {
             Self::SingleExtra { extra, .. } => extra.single.as_mut(),
             _ => None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_single(&self) -> bool {
+        matches!(self, Self::Single { .. })
     }
 
     #[inline]
@@ -469,8 +497,24 @@ impl BodyLines {
     pub(crate) fn baselines(&self) -> (f32, f32) {
         match self {
             Self::Single { single, .. } => (single.baseline, single.baseline),
-            _ => (self.baseline(0), self.baseline(self.len() - 1)),
+            _ => self.baselines_non_single(),
         }
+    }
+
+    // Whether this holds an inline `Single` line together with its first and
+    // last baselines in one discriminant match.
+    #[inline]
+    pub(crate) fn single_and_baselines(&self) -> (bool, (f32, f32)) {
+        match self {
+            Self::Single { single, .. } => (true, (single.baseline, single.baseline)),
+            _ => (false, self.baselines_non_single()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn baselines_non_single(&self) -> (f32, f32) {
+        (self.baseline(0), self.baseline(self.len() - 1))
     }
 
     #[inline]
@@ -602,6 +646,7 @@ impl BodyLines {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.assert_unshared_cache_refs();
         match self {
             Self::Small { small, .. } => {
                 small.lines.clear();
@@ -612,13 +657,57 @@ impl BodyLines {
             | Self::Single { .. }
             | Self::SingleExtra { .. }
             | Self::Large { .. } => {
-                let meta = self.meta();
-                *self = Self::Empty { meta };
+                let (meta, id) = (self.meta(), self.id());
+                *self = Self::Empty {
+                    cache_refs: AtomicU8::new(0),
+                    meta,
+                    id,
+                };
             }
         }
     }
 
+    pub(crate) fn store_single(&mut self, single: SingleLineRun, ctx: SingleLineContext) {
+        self.assert_unshared_cache_refs();
+        if let Self::Small { small, .. } = self {
+            store_single_small(small, single, ctx);
+            return;
+        }
+        let (meta, id) = (self.meta(), self.id());
+        *self = Self::Single {
+            cache_refs: AtomicU8::new(0),
+            meta,
+            id,
+            single,
+        };
+    }
+
+    // Takes the lines of a body made anew. One line goes into the box that a
+    // used body holds for a few, so texts that change between one line and more
+    // allocate no box again.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub(crate) fn refill(&mut self, made: Self, ctx: SingleLineContext) {
+        self.assert_unshared_cache_refs();
+        if let (
+            Self::Small { small, .. },
+            Self::Single {
+                meta, id, single, ..
+            },
+        ) = (&mut *self, &made)
+        {
+            store_single_small(small, *single, ctx);
+            small.extras = LayoutBodyExtras::default();
+            let (meta, id) = (*meta, *id);
+            self.set_meta(meta);
+            self.set_id(id);
+        } else {
+            *self = made;
+        }
+    }
+
     pub(crate) fn store(&mut self, lines: &[LayoutLine], runs: &[LineRun], ctx: SingleLineContext) {
+        self.assert_unshared_cache_refs();
         let extra_faces = self
             .extras_mut_if_present()
             .map_or_else(Vec::new, |extras| std::mem::take(&mut extras.faces));
@@ -644,16 +733,23 @@ impl BodyLines {
             small.extras.faces = extra_faces;
             return;
         }
-        let meta = self.meta();
+        let (meta, id) = (self.meta(), self.id());
         if lines.len() == 1
             && runs.len() == 1
             && let Some(single) = SingleLineRun::try_from_single(lines[0], runs[0], ctx)
         {
             *self = if extra_faces.is_empty() {
-                Self::Single { meta, single }
+                Self::Single {
+                    cache_refs: AtomicU8::new(0),
+                    meta,
+                    id,
+                    single,
+                }
             } else {
                 Self::SingleExtra {
+                    cache_refs: AtomicU8::new(0),
                     meta,
+                    id,
                     extra: Box::new(SingleWithExtras {
                         single: Some(single),
                         extras: LayoutBodyExtras {
@@ -671,14 +767,18 @@ impl BodyLines {
             small.runs.extend_from_slice(runs);
             small.extras.faces = extra_faces;
             *self = Self::Small {
+                cache_refs: AtomicU8::new(0),
                 meta,
+                id,
                 small: Box::new(small),
             };
             return;
         }
         let storage = build_large_storage(lines, runs);
         *self = Self::Large {
+            cache_refs: AtomicU8::new(0),
             meta,
+            id,
             large: Box::new(LargeLines {
                 storage,
                 extras: LayoutBodyExtras {
@@ -691,14 +791,24 @@ impl BodyLines {
 
     // Promotes `Single`/`SingleExtra` into `Small` when a single line is justified in place.
     pub(crate) fn promote_many(&mut self, ctx: SingleLineContext) {
-        let (meta, single, extras) = match std::mem::take(self) {
-            Self::Single { meta, single } => (meta, single, LayoutBodyExtras::default()),
-            Self::SingleExtra { meta, extra } => {
+        self.assert_unshared_cache_refs();
+        let (meta, id, single, extras) = match std::mem::take(self) {
+            Self::Single {
+                meta, id, single, ..
+            } => (meta, id, single, LayoutBodyExtras::default()),
+            Self::SingleExtra {
+                meta, id, extra, ..
+            } => {
                 let Some(single) = extra.single else {
-                    *self = Self::SingleExtra { meta, extra };
+                    *self = Self::SingleExtra {
+                        cache_refs: AtomicU8::new(0),
+                        meta,
+                        id,
+                        extra,
+                    };
                     return;
                 };
-                (meta, single, extra.extras)
+                (meta, id, single, extra.extras)
             }
             other => {
                 *self = other;
@@ -712,7 +822,9 @@ impl BodyLines {
         small.lines.push(single.line(ctx.height, ctx.widest));
         small.runs.push(single.run(ctx));
         *self = Self::Small {
+            cache_refs: AtomicU8::new(0),
             meta,
+            id,
             small: Box::new(small),
         };
     }
@@ -756,6 +868,14 @@ impl BodyLines {
             small.runs.shrink_to_fit();
         }
     }
+}
+
+#[inline(never)]
+fn store_single_small(small: &mut SmallManyLines, single: SingleLineRun, ctx: SingleLineContext) {
+    small.lines.clear();
+    small.lines.push(single.line(ctx.height, ctx.widest));
+    small.runs.clear();
+    small.runs.push(single.run(ctx));
 }
 
 // Reusable scratch buffers `TextLayouter` populates before committing a

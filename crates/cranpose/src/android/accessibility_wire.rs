@@ -164,7 +164,7 @@ fn encode_record(
     record.float(center_y);
     record.number(i32::from(element.clickable));
     record.text(&element.label);
-    record.text(element.value.as_deref().unwrap_or(""));
+    record.text(element.details().value.as_deref().unwrap_or(""));
     record.text(details.state_description.as_deref().unwrap_or(""));
     record.text(details.click_label.as_deref().unwrap_or(""));
     record.number(tristate(element.selected));
@@ -196,8 +196,8 @@ fn encode_record(
             .map_or(0, |collection| collection_count(collection.columns)),
     );
     record.number(i32::from(changed));
-    record.number(element.collection_item.map_or(-1, item_row));
-    record.number(element.collection_item.map_or(-1, item_column));
+    record.number(element.details().collection_item.map_or(-1, item_row));
+    record.number(element.details().collection_item.map_or(-1, item_column));
     record.text(details.pane_title.as_deref().unwrap_or(""));
     record.text(details.error.as_deref().unwrap_or(""));
     record.number(i32::from(details.password));
@@ -260,7 +260,8 @@ impl RecordWriter<'_> {
 /// The two ends of a field's selection as Android counts text, in UTF-16
 /// units, the anchor first; -1 and -1 for a control with no caret.
 fn selection_in_utf16(element: &AccessibilityElement) -> (i32, i32) {
-    match (&element.value, element.details().text_selection) {
+    let details = element.details();
+    match (&details.value, details.text_selection) {
         (Some(value), Some((anchor, focus))) => (
             utf16_offset(value, anchor) as i32,
             utf16_offset(value, focus) as i32,
@@ -274,7 +275,7 @@ fn selection_in_utf16(element: &AccessibilityElement) -> (i32, i32) {
 fn scroll_parent_ids(elements: &[AccessibilityElement], ids: &[i32]) -> Vec<i32> {
     let mut nodes: HashMap<cranpose_core::NodeId, i32> = HashMap::default();
     for (element, id) in elements.iter().zip(ids) {
-        if element.canvas_key.is_none() {
+        if element.canvas_key().is_none() {
             nodes.entry(element.node_id).or_insert(*id);
         }
     }

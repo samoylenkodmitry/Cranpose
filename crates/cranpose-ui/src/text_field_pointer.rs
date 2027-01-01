@@ -8,7 +8,7 @@ use std::{
 };
 
 use cranpose_foundation::{
-    PointerEvent, PointerEventKind,
+    PointerEvent, PointerEventKind, PointerSource,
     gesture_constants::LONG_PRESS_TIMEOUT_NANOS,
     nodes::input::prelude::{TapGesture, TapGestureEvent},
     text::{TextFieldLineLimits, TextFieldState, TextRange},
@@ -20,23 +20,31 @@ use crate::{
     modifier::{DragAfterLongPress, LongPress, OnDrag, RunningDragGesture},
     tap_counter::TapCounter,
     text::TextStyle,
+    text_field_handler::{CaretGeometryRefs, field_menu_request},
     text_field_lines::FieldLines,
     text_field_modifier_node::{TextFieldRefs, request_pointer_focus},
     text_field_pan::PanTarget,
     text_input_session::{notify_text_input_focus_gained, without_keyboard},
+    text_menu_session::{TextMenuPrivacy, dismiss_text_menu, present_text_menu},
     text_selection::{
         SelectionAnchor, SelectionGranularity, resolve_selection_tap_count,
         tap_selection_granularity,
     },
 };
 
-// What the composition of a field follows of the fingers on it.
+// What the composition of a field follows of the pointers on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FieldTouch {
     // The taps so far.
     pub(crate) taps: u32,
     // Where in the window the finger is that selects after its long press.
     pub(crate) selecting: Option<Point>,
+    // The clicks of a secondary button (or keyboard menu key) so far.
+    pub(crate) clicks: u32,
+    // Where in the window the last of them was.
+    pub(crate) clicked: Point,
+    // Explicit requests to dismiss any open in-tree menu.
+    pub(crate) dismissals: u32,
 }
 
 // The gesture on a field, kept while the field builds its handler anew.
@@ -50,7 +58,7 @@ pub(crate) struct FieldGesture {
     down: Cell<Point>,
     // Both are made for the first finger that needs them.
     hold: RefCell<Option<Rc<LongPress>>>,
-    pan: RefCell<Option<Rc<RunningDragGesture>>>,
+    pan: RefCell<Option<(Axis, Rc<RunningDragGesture>)>>,
 }
 
 pub(crate) struct FieldPointer {
@@ -76,6 +84,7 @@ impl FieldPointer {
         pointer.feed_hold(event);
         match event.kind {
             PointerEventKind::Down => {
+                crate::selection_press::keep_selection();
                 if event.source.is_touch_like() && !pointer.repeats_tap(event) {
                     gesture.anchor.set(None);
                     gesture.down.set(event.position);
@@ -102,6 +111,12 @@ impl FieldPointer {
                 });
                 event.consume();
             }
+            PointerEventKind::ButtonDown(_)
+                if event.is_secondary_click() && !event.is_consumed() =>
+            {
+                pointer.click_secondary(event);
+                event.consume();
+            }
             // The long press that takes the press for the field cancels it for
             // all that follow it, the field too.
             PointerEventKind::Up | PointerEventKind::Cancel if !gesture.holds() => {
@@ -118,32 +133,41 @@ impl FieldPointer {
         self.refs
             .gesture
             .presses
-            .count_at(event.uptime(), event.position)
+            .count_at(event.uptime(), event.position, event.source)
             > 1
     }
 
-    // Takes the focus and selects what the press of `event` asks for: the first
-    // one places the caret, and the ones that follow it select more and more.
+    // Takes the focus and selects what the press of `event` asks for: Shift+Click
+    // extends from the existing selection anchor; otherwise the first press places
+    // the caret, and rapid presses escalate through word, line and paragraph.
     fn press(&self, event: &PointerEvent) -> SelectionAnchor {
-        self.focus();
+        self.focus(event.source);
+        dismiss_text_menu();
         let presses = &self.refs.gesture.presses;
         let uptime = event.uptime();
         let pos = self.offset_at(event.position);
-        let selection = self.state.selection();
-        let in_selection =
-            !selection.collapsed() && pos >= selection.min() && pos <= selection.max();
+        if event.modifiers.is_some_and(|modifiers| modifiers.shift) {
+            let anchor = self.state.selection().start;
+            presses.record(uptime, event.position, event.source, 1);
+            self.state.set_selection(TextRange::new(anchor, pos));
+            return SelectionAnchor {
+                granularity: SelectionGranularity::Caret,
+                start: anchor,
+                end: anchor,
+            };
+        }
         let count = resolve_selection_tap_count(
-            presses.count_at(uptime, event.position),
+            presses.count_at(uptime, event.position, event.source),
             presses.last_count(),
-            in_selection,
+            self.selection_holds(pos),
             presses.in_place(event.position),
         );
-        presses.record(uptime, event.position, count);
+        presses.record(uptime, event.position, event.source, count);
         self.select(pos, tap_selection_granularity(count))
     }
 
-    fn focus(&self) {
-        self.refs.direct_manipulation.set(true);
+    fn focus(&self, source: PointerSource) {
+        self.refs.direct_manipulation.set(source.is_touch_like());
         request_pointer_focus(
             self.state,
             &self.refs,
@@ -166,6 +190,52 @@ impl FieldPointer {
         anchor
     }
 
+    // Preserves a non-collapsed selection if the click falls inside it;
+    // otherwise selects the word under the cursor on macOS or places the caret
+    // on standard platforms, then offers the request to the platform menu hook
+    // before falling back to Cranpose's floating menu.
+    fn click_secondary(&self, event: &PointerEvent) {
+        self.focus(event.source);
+        let pos = self.offset_at(event.position);
+        if !self.selection_holds(pos) {
+            let granularity = if crate::text_input_session::text_editing_platform()
+                == crate::TextEditingPlatform::MacOs
+                && self.has_text_at(event.position)
+            {
+                SelectionGranularity::Word
+            } else {
+                SelectionGranularity::Caret
+            };
+            self.select(pos, granularity);
+        }
+        let geometry = CaretGeometryRefs {
+            window: Rc::clone(&self.refs.window),
+            content_origin: Rc::clone(&self.refs.content_origin),
+            pan: Rc::clone(&self.refs.pan),
+            wrap_width: Rc::clone(&self.refs.wrap_width),
+            presentation: Rc::clone(&self.refs.presentation),
+            caret_geometry_cache: Rc::clone(&self.refs.caret_geometry_cache),
+            style: self.style.clone(),
+        };
+        let privacy = if self.refs.is_secure() {
+            TextMenuPrivacy::Secure
+        } else {
+            TextMenuPrivacy::Plain
+        };
+        let request =
+            field_menu_request(self.state, &geometry, privacy, Some(event.global_position));
+        if present_text_menu(request) {
+            self.refs.touch.update(|touch| {
+                touch.dismissals = touch.dismissals.wrapping_add(1);
+            });
+        } else {
+            self.refs.touch.update(|touch| {
+                touch.clicks = touch.clicks.wrapping_add(1);
+                touch.clicked = event.global_position;
+            });
+        }
+    }
+
     // Extends the selection of `anchor` to the pointer at `position`. A finger
     // that went down past the end of a line leaves the caret there until it
     // reaches a word.
@@ -184,9 +254,10 @@ impl FieldPointer {
     // The place of `position`, a point of the field, in its text laid out.
     fn text_point(&self, position: Point) -> Point {
         let content = self.refs.content_origin.borrow().origin();
+        let pan = self.refs.pan.offset();
         Point {
-            x: (position.x - content.x + self.refs.pan.offset()).max(0.0),
-            y: (position.y - content.y).max(0.0),
+            x: (position.x - content.x + pan.x).max(0.0),
+            y: (position.y - content.y + pan.y).max(0.0),
         }
     }
 
@@ -266,21 +337,30 @@ impl FieldPointer {
         })
     }
 
-    // Selects the word under the finger that rested, or places the caret at the
-    // end of its line where no text is under it.
     fn select_held(&self) {
-        self.focus();
-        let down = self.refs.gesture.down.get();
-        let pos = self.offset_at(down);
-        let anchor = if self.has_text_at(down) {
-            self.select(pos, SelectionGranularity::Word)
+        self.focus(PointerSource::Touch);
+        let anchor = self.select_word_at(self.refs.gesture.down.get());
+        self.refs.gesture.anchor.set(Some(SelectionAnchor {
+            granularity: SelectionGranularity::Word,
+            ..anchor
+        }));
+    }
+
+    // Selects the word at `position`, or places the caret at the end of its line
+    // where no text is there.
+    fn select_word_at(&self, position: Point) -> SelectionAnchor {
+        let granularity = if self.has_text_at(position) {
+            SelectionGranularity::Word
         } else {
-            SelectionAnchor {
-                granularity: SelectionGranularity::Word,
-                ..self.select(pos, SelectionGranularity::Caret)
-            }
+            SelectionGranularity::Caret
         };
-        self.refs.gesture.anchor.set(Some(anchor));
+        self.select(self.offset_at(position), granularity)
+    }
+
+    // Whether the offset `pos` of the text is in a selection of more than a caret.
+    fn selection_holds(&self, pos: usize) -> bool {
+        let selection = self.state.selection();
+        !selection.collapsed() && pos >= selection.min() && pos <= selection.max()
     }
 
     fn has_text_at(&self, position: Point) -> bool {
@@ -290,30 +370,40 @@ impl FieldPointer {
         FieldLines::of(&presentation.shown, &self.style, wrap_width).cover(at)
     }
 
-    // Moves the text that is longer than its single line with a finger or a
-    // wheel.
+    // Moves the text that is longer than its field with a finger or a wheel.
     fn feed_pan(&self, event: &PointerEvent) {
         let starts = matches!(
             event.kind,
             PointerEventKind::Down | PointerEventKind::Scroll
         ) && self.refs.pan.can_scroll();
-        let mut pan = self.refs.gesture.pan.borrow_mut();
-        if starts && pan.is_none() {
-            let target = PanTarget {
-                pan: Rc::clone(&self.refs.pan),
-                field: Rc::clone(&self.refs.node_id),
-            };
-            *pan = Some(Rc::new(RunningDragGesture::of_node(
-                Rc::clone(&self.refs.focus_node),
-                Axis::Horizontal,
-                Rc::new(target),
-            )));
-        }
-        let running = pan.clone();
-        drop(pan);
-        if running.is_some_and(|pan| pan.takes(event)) {
+        let axis = if self.line_limits.is_single_line() {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        let held = self.refs.gesture.pan.borrow().clone();
+        let running = match held {
+            Some((built_for, gesture)) if built_for == axis => Some(gesture),
+            _ => starts.then(|| self.new_pan(axis)),
+        };
+        if running.is_some_and(|gesture| gesture.takes(event)) {
             event.consume();
         }
+    }
+
+    // Makes the gesture that moves the text along `axis` and keeps it.
+    fn new_pan(&self, axis: Axis) -> Rc<RunningDragGesture> {
+        let target = PanTarget {
+            pan: Rc::clone(&self.refs.pan),
+            field: Rc::clone(&self.refs.node_id),
+        };
+        let gesture = Rc::new(RunningDragGesture::of_node(
+            Rc::clone(&self.refs.focus_node),
+            axis,
+            Rc::new(target),
+        ));
+        *self.refs.gesture.pan.borrow_mut() = Some((axis, Rc::clone(&gesture)));
+        gesture
     }
 }
 

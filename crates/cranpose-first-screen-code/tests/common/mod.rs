@@ -1,7 +1,12 @@
-// Runs a module, its marked copy and the module with its branches moved.
+#![allow(dead_code, reason = "each test binary uses a part of the support")]
 
-use cranpose_first_screen_code::{MARKS_EXPORT, Moved, mark_blocks, move_branches};
-use tinywasm::{ModuleInstance, Store, parse_bytes};
+// Runs a module, its marked copy, the module with its branches moved and the
+// module with its functions in another order.
+
+use cranpose_first_screen_code::{
+    MARKS_EXPORT, Moved, mark_blocks, move_branches, order_functions,
+};
+use tinywasm::{HostFunction, Imports, ModuleInstance, Store, parse_bytes};
 
 pub(crate) type Input = (i32, i32);
 
@@ -22,7 +27,14 @@ impl Page {
     fn start(wasm: &[u8]) -> Self {
         let module = parse_bytes(wasm).expect("a valid module");
         let mut store = Store::default();
-        let instance = ModuleInstance::instantiate(&mut store, &module, None).expect("it starts");
+        let mut host = Imports::new();
+        host.define(
+            "host",
+            "twice",
+            HostFunction::from(|_, a: i32| Ok(a.wrapping_mul(2))),
+        );
+        let instance = ModuleInstance::instantiate(&mut store, &module, Some(&host));
+        let instance = instance.expect("it starts");
         Self { store, instance }
     }
 
@@ -67,9 +79,26 @@ pub(crate) fn moved(wasm: &[u8], recorded: &[Input]) -> Moved {
         move_branches(wasm, &marks).expect("again").wasm,
         "the same input gives the same bytes"
     );
-    let (mut before, mut after) = (Page::start(wasm), Page::start(&moved.wasm));
+    does_the_same(wasm, &moved.wasm);
+    moved
+}
+
+// Puts the functions of `wasm` into their order and compares both modules on
+// a grid of inputs.
+pub(crate) fn ordered(wasm: &[u8]) -> Vec<u8> {
+    let ordered = order_functions(wasm).expect("the functions move");
+    assert_eq!(
+        ordered,
+        order_functions(wasm).expect("again"),
+        "the same input gives the same bytes"
+    );
+    does_the_same(wasm, &ordered);
+    ordered
+}
+
+fn does_the_same(wasm: &[u8], written: &[u8]) {
+    let (mut before, mut after) = (Page::start(wasm), Page::start(written));
     for input in (-1..=5).flat_map(|a| (0..=2).map(move |b| (a, b))) {
         assert_eq!(before.run(input), after.run(input), "input {input:?}");
     }
-    moved
 }

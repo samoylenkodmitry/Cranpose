@@ -79,7 +79,7 @@ fn defaults_transport_stress_wall_reels_and_catalog_work_cleanly() {
     let initial_placed = placed_semantics_from_shell(robot.shell_mut())
         .expect("semantics tree should exist on Video Playground");
     assert!(
-        semantics_contains_description(&initial_placed, "Video seek bar"),
+        semantics_contains_description(&initial_placed, "Position"),
         "interactive seek bar must expose accessible semantics"
     );
 

@@ -1,3 +1,5 @@
+// robot-class: parallel. It waits for frames and asserts no time.
+
 use std::{path::Path, time::Duration};
 
 use crate::{

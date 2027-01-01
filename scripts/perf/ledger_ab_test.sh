@@ -9,12 +9,17 @@ trap 'rm -r -- "$work_dir"' EXIT
 mkdir "$work_dir/bin"
 # A GitHub that knows the commits in $FAKE/pushed and whose run ends as
 # $FAKE/verdict says, once the watch was started $FAKE/watches times. A watch
-# before the last one loses its connection.
+# before the last one loses its connection. The lines of $FAKE/at_work say how
+# many other runs work, one line for each question.
 cat > "$work_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE/calls"
 case "$1 $2" in
 "api --silent") grep -qx "${3##*/}" "$FAKE/pushed" ;;
+"run list")
+    sed -n 1p "$FAKE/at_work"
+    [ "$(wc -l < "$FAKE/at_work")" -eq 1 ] || sed -i.last 1d "$FAKE/at_work"
+    ;;
 "workflow run") echo "https://github.com/owner/repo/actions/runs/4711" ;;
 "run watch")
     left="$(($(cat "$FAKE/watches") - 1))"
@@ -49,12 +54,21 @@ expect() {
     fi
 }
 
+echo 0 > "$work_dir/at_work"
 echo "$head" > "$work_dir/pushed"
 echo success > "$work_dir/verdict"
 echo 1 > "$work_dir/watches"
 expect "the table of the started run is printed" 0 "^table of 4711$" HEAD "$head" feed ticker
 if ! grep -qx "workflow run ledger-ab.yml --ref main -f base=$head -f head=$head -f rows=feed ticker" "$work_dir/calls"; then
     echo "FAIL: the run gets the commits and the rows: $(cat "$work_dir/calls")" >&2
+    failures=$((failures + 1))
+fi
+echo 1 > "$work_dir/watches"
+printf '4\n\n3\n' > "$work_dir/at_work"
+expect "a run waits for its turn behind four others" 0 "^table of 4711$" HEAD "$head"
+asked="$(grep -oE "^(run list|workflow run)" "$work_dir/calls" | paste -sd , -)"
+if [ "$asked" != "run list,run list,run list,workflow run" ]; then
+    echo "FAIL: the run starts after the third answer: $asked" >&2
     failures=$((failures + 1))
 fi
 echo 3 > "$work_dir/watches"

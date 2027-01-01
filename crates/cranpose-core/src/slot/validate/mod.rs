@@ -77,8 +77,8 @@ impl SlotTable {
                 tree: SlotTreeContext::Active,
                 groups,
                 group_side: &self.group_side,
-                payloads: &self.payloads,
-                nodes: &self.nodes,
+                payloads: self.payloads.places().collect(),
+                nodes: self.nodes.places(),
             },
             &mut checks,
         )?;

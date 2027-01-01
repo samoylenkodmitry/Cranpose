@@ -9,7 +9,15 @@
         import init, * as effects from './pkg/cranpose_effects_web.js';
         await init();
         window.effects = effects;
-        const runs = { '?frame-loop': effects.run_app_in_frame_loop, '?glass-first': effects.run_app_glass_first };
+        const runs = {
+            '?crossed-panes': effects.run_app_crossed_panes,
+            '?frame-loop': effects.run_app_in_frame_loop,
+            '?in-motion': effects.run_app_in_motion,
+            '?glass-first': effects.run_app_glass_first,
+            '?glass-first-in-frame-loop': effects.run_app_glass_first_in_frame_loop,
+            '?later-screen': effects.run_app_later_screen,
+            '?paths': effects.run_app_paths,
+        };
         await (runs[location.search] ?? effects.run_app)('app');
     </script>
 </head>

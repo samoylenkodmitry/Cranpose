@@ -327,6 +327,8 @@ pub(super) async fn start_backend(
     )]
     surface_dirty: &Rc<Cell<bool>>,
 ) -> Result<BackendStart, JsValue> {
+    #[cfg(feature = "renderer-wgpu")]
+    let _answers = super::first_screen_webgpu::Answers;
     let preference = requested_web_backend(window);
     let resolved = resolve_web_backend(canvas, preference).await?;
     match resolved {
@@ -335,6 +337,7 @@ pub(super) async fn start_backend(
             match wgpu_host::start(canvas, settings, preference, &resolved, &metrics).await {
                 Ok(wgpu) => Ok(BackendStart::Wgpu(wgpu)),
                 Err(error) => {
+                    super::first_screen_webgpu::failed();
                     let ctx = WgpuRecoveryContext {
                         settings,
                         metrics: &metrics,

@@ -29,6 +29,7 @@ mod shape_chunks;
 mod shape_ref;
 mod side_record;
 mod slab;
+mod solid_fills;
 #[cfg(feature = "layer-tree")]
 mod spec;
 mod store;
@@ -49,6 +50,8 @@ use journal::Journal;
 pub use journal::{JournalEntry, JournalRead, RecordEvent, RecordEvents};
 pub(crate) use layer_head::{HeadKind, LayerHead};
 pub use layer_props::LayerProps;
+#[cfg(feature = "window-damage")]
+pub use layer_ref::LayerOwnReach;
 pub use layer_ref::{ItemRef, LayerEntries, LayerEntry, LayerRef, RecordChanges};
 pub use leaf_write::Leaf;
 pub(crate) use motion::MotionState;
@@ -72,5 +75,6 @@ pub use shape_chunks::ShapeRun;
 pub use shape_ref::{RecordedShapes, ShapeRef};
 use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
+pub use solid_fills::SolidFill;
 pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

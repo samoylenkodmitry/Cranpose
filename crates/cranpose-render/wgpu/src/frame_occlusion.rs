@@ -139,16 +139,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let layer = pass.layer;
         layer_events_into(layer, events);
         events.retain(|(z, _)| *z >= cover_z);
-        if events.is_empty()
-            || layer
-                .children()
-                .iter()
-                .any(|child| !layer.mesh(child).is_empty())
+        let Some(&(lowest_z, _)) = events.first() else {
+            return;
+        };
+        if layer
+            .children()
+            .iter()
+            .any(|child| !layer.mesh(child).is_empty())
         {
             return;
         }
         let mut scratch = std::mem::take(&mut self.renderer.stage_side_scratch.occlusion);
-        opaque_solid_rects(layer, cover_z, pass.scale, &mut scratch.occluders);
+        // A rectangle below every event hides none of them.
+        opaque_solid_rects(layer, lowest_z, pass.scale, &mut scratch.occluders);
         if !scratch.occluders.is_empty() {
             self.hide_occluded(pass, capture_bounds, events, &mut scratch);
             let mut index = 0;

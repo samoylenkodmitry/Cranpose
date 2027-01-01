@@ -215,3 +215,170 @@ fn resolved_corner_radius_is_a_pill_until_a_caller_squares_it() {
         "a negative radius is not a shape"
     );
 }
+
+fn measure_lazy_column(
+    item_count: usize,
+    item_height: f32,
+    viewport_height: f32,
+    reverse_layout: bool,
+) -> (crate::TestComposition, LazyListState) {
+    use std::{cell::RefCell, rc::Rc};
+
+    use cranpose_foundation::lazy::{LazyListScope, rememberLazyListState};
+
+    use crate::{Box as UiBox, BoxSpec, LazyColumn, LazyColumnSpec};
+
+    let captured = Rc::new(RefCell::new(None));
+    let capture_slot = Rc::clone(&captured);
+    let mut composition = crate::run_test_composition(move || {
+        let state = rememberLazyListState();
+        *capture_slot.borrow_mut() = Some(state);
+        LazyColumn(
+            Modifier::empty().size(Size::new(200.0, viewport_height)),
+            state,
+            LazyColumnSpec::new().reverse_layout(reverse_layout),
+            move |scope| {
+                scope.items(item_count, move |_| {
+                    UiBox(
+                        Modifier::empty().size(Size::new(200.0, item_height)),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                });
+            },
+        );
+    });
+    let root = composition.root().expect("lazy column root");
+    let _ = composition.measure_layout(root, Size::new(200.0, viewport_height));
+    let state = captured.borrow().expect("lazy list state captured");
+    (composition, state)
+}
+
+fn remeasure(composition: &mut crate::TestComposition, viewport_height: f32) {
+    let root = composition.root().expect("lazy column root");
+    let _ = composition.measure_layout(root, Size::new(200.0, viewport_height));
+}
+
+fn lazy_scene(size: Size, state: LazyListState, spec: ScrollbarSpec) -> Vec<DrawPrimitive> {
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(size, &mut recording);
+    draw_scrollbar(&mut scope, state, Axis::Vertical, spec, false);
+    scope.into_primitives()
+}
+
+#[test]
+fn lazy_list_scrollbar_tracks_forward_layout_and_drag() {
+    let (mut composition, state) = measure_lazy_column(20, 40.0, 200.0, false);
+    let spec = ScrollbarSpec::default().min_thumb_extent(0.0);
+
+    let at_top = rects(&lazy_scene(Size::new(8.0, 200.0), state, spec));
+    assert_eq!(at_top.len(), 2, "a track and a thumb");
+    assert!(
+        at_top[1].y.abs() < 0.5 && (at_top[1].height - 50.0).abs() < 0.5,
+        "thumb starts at top as 200/800 of track, got {:?}",
+        at_top[1]
+    );
+
+    let adapter = ScrollbarAdapter::from(state);
+    drag_adapter_by(&adapter, 75.0, 200.0, spec.thumb_bounds(200.0));
+    remeasure(&mut composition, 200.0);
+    assert!(
+        state.first_visible_item_index_non_reactive() >= 5,
+        "dragging down advances a forward list, index={}",
+        state.first_visible_item_index_non_reactive()
+    );
+
+    scroll_to_visual_progress(&adapter, 1.0);
+    remeasure(&mut composition, 200.0);
+    let at_bottom = rects(&lazy_scene(Size::new(8.0, 200.0), state, spec));
+    assert!(
+        (at_bottom[1].y - 150.0).abs() < 2.0,
+        "jumping to end places thumb at bottom, got {:?}",
+        at_bottom[1]
+    );
+}
+
+#[test]
+fn lazy_list_scrollbar_anchors_bottom_and_drags_up_for_reverse_layout() {
+    let (mut composition, state) = measure_lazy_column(20, 40.0, 200.0, true);
+    let spec = ScrollbarSpec::default().min_thumb_extent(0.0);
+
+    let at_start = rects(&lazy_scene(Size::new(8.0, 200.0), state, spec));
+    assert_eq!(at_start.len(), 2, "a track and a thumb");
+    assert!(
+        (at_start[1].y - 150.0).abs() < 0.5 && (at_start[1].height - 50.0).abs() < 0.5,
+        "reverse_layout index 0 rests at the bottom of the track, got {:?}",
+        at_start[1]
+    );
+
+    let adapter = ScrollbarAdapter::from(state);
+    drag_adapter_by(&adapter, -75.0, 200.0, spec.thumb_bounds(200.0));
+    remeasure(&mut composition, 200.0);
+    assert!(
+        state.first_visible_item_index_non_reactive() >= 5,
+        "dragging up in a reversed list scrolls toward older items, index={}",
+        state.first_visible_item_index_non_reactive()
+    );
+    let after_drag_up = rects(&lazy_scene(Size::new(8.0, 200.0), state, spec));
+    assert!(
+        after_drag_up[1].y < 110.0,
+        "thumb moved up toward the top, got {:?}",
+        after_drag_up[1]
+    );
+
+    scroll_to_visual_progress(&adapter, 0.0);
+    remeasure(&mut composition, 200.0);
+    let at_oldest = rects(&lazy_scene(Size::new(8.0, 200.0), state, spec));
+    assert!(
+        at_oldest[1].y < 2.0,
+        "jumping to top of reversed list moves thumb to top, got {:?}",
+        at_oldest[1]
+    );
+
+    scroll_to_visual_progress(&adapter, 1.0);
+    remeasure(&mut composition, 200.0);
+    assert_eq!(
+        state.first_visible_item_index_non_reactive(),
+        0,
+        "jumping to bottom of reversed list returns to item 0"
+    );
+}
+
+#[test]
+fn lazy_list_scrollbar_hides_when_all_items_fit() {
+    let (_composition, state) = measure_lazy_column(3, 40.0, 200.0, false);
+    assert!(
+        lazy_scene(Size::new(8.0, 200.0), state, ScrollbarSpec::default()).is_empty(),
+        "3 × 40dp items fit inside 200dp viewport"
+    );
+}
+
+#[test]
+fn scrollbar_paints_spec_thickness_on_trailing_edge_of_wider_hit_target() {
+    let _runtime = Runtime::new(Arc::new(DefaultScheduler));
+    let _app_context = crate::render_state::app_context_test_scope();
+    let state = scrollable_state(200.0, 800.0, 0.0);
+    let spec = ScrollbarSpec::default()
+        .thickness(6.0)
+        .min_thumb_extent(0.0);
+
+    let resting = rects(&scene(Size::new(24.0, 200.0), state, Axis::Vertical, spec));
+    assert_eq!(resting.len(), 2);
+    assert_eq!(
+        resting[0],
+        Rect::from_origin_size(Point::new(18.0, 0.0), Size::new(6.0, 200.0))
+    );
+    assert_eq!(
+        resting[1],
+        Rect::from_origin_size(Point::new(18.0, 0.0), Size::new(6.0, 50.0))
+    );
+
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(24.0, 200.0), &mut recording);
+    draw_scrollbar(&mut scope, state, Axis::Vertical, spec, true);
+    let dragged = rects(&scope.into_primitives());
+    assert_eq!(
+        dragged[1],
+        Rect::from_origin_size(Point::new(16.5, 0.0), Size::new(7.5, 50.0))
+    );
+}

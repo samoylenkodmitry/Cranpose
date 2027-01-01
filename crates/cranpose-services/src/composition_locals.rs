@@ -2,7 +2,6 @@ use std::{any::Any, cell::OnceCell};
 
 use cranpose_core::CompositionLocal;
 
-#[derive(Default)]
 pub(crate) struct ServiceLocals {
     pub(crate) accessibility_options: OnceCell<Box<dyn Any>>,
     pub(crate) accessibility_state: OnceCell<Box<dyn Any>>,
@@ -19,6 +18,28 @@ pub(crate) struct ServiceLocals {
     pub(crate) uri_handler: OnceCell<Box<dyn Any>>,
     pub(crate) lifecycle: OnceCell<Box<dyn Any>>,
     pub(crate) saveable_scope: OnceCell<Box<dyn Any>>,
+}
+
+impl ServiceLocals {
+    pub(crate) const fn new() -> Self {
+        Self {
+            accessibility_options: OnceCell::new(),
+            accessibility_state: OnceCell::new(),
+            audio: OnceCell::new(),
+            file_picker: OnceCell::new(),
+            first_day_of_week: OnceCell::new(),
+            haptics: OnceCell::new(),
+            http: OnceCell::new(),
+            image_picker: OnceCell::new(),
+            launch_args: OnceCell::new(),
+            notifier: OnceCell::new(),
+            share_sheet: OnceCell::new(),
+            theme: OnceCell::new(),
+            uri_handler: OnceCell::new(),
+            lifecycle: OnceCell::new(),
+            saveable_scope: OnceCell::new(),
+        }
+    }
 }
 
 pub(crate) fn cached_local<T: Clone + 'static>(

@@ -314,12 +314,12 @@ fn hash_draw<H: Hasher>(draw: &DrawPrimitiveNode, state: &mut H) {
 }
 
 fn hash_text<H: Hasher>(text: &TextPrimitiveNode, state: &mut H) {
-    text.rect.render_hash().hash(state);
+    text.rect().render_hash().hash(state);
     text.render_text.render_hash().hash(state);
     text.paint().style_hash.hash(state);
     hash_f32_bits(text.font_size(), state);
     text.overflow().hash(state);
-    text.layout.id().hash(state);
+    text.layout().id().hash(state);
     hash_optional_rect(text.clip(), state);
 }
 

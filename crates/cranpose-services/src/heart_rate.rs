@@ -112,7 +112,8 @@ pub trait HeartRateMonitor: Send + Sync {
 /// Shared handle to a [`HeartRateMonitor`].
 pub type HeartRateMonitorRef = Arc<dyn HeartRateMonitor>;
 
-static PLATFORM_HEART_RATE: ServiceRegistry<dyn HeartRateMonitor> = ServiceRegistry::new();
+static PLATFORM_HEART_RATE: ServiceRegistry<dyn HeartRateMonitor> =
+    ServiceRegistry::declared("Use::heart_rate(\"...\")");
 
 /// Installs the platform sensor, replacing any previous one.
 pub fn set_platform_heart_rate(monitor: HeartRateMonitorRef) {

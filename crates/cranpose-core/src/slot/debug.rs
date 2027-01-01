@@ -212,14 +212,6 @@ pub struct SlotTableMutationDebugStats {
     pub moved_group_count: usize,
     /// Most groups moved by one subtree move.
     pub moved_group_max_span: usize,
-    /// Payload slots moved, summed over all subtree moves.
-    pub moved_payload_count: usize,
-    /// Most payload slots moved by one subtree move.
-    pub moved_payload_max_span: usize,
-    /// Nodes moved, summed over all subtree moves.
-    pub moved_node_count: usize,
-    /// Most nodes moved by one subtree move.
-    pub moved_node_max_span: usize,
     /// Times the payload locations of a range of groups were rewritten.
     pub payload_location_range_refresh_count: usize,
     /// Groups covered, summed over all range refreshes of payload locations.
@@ -242,15 +234,6 @@ pub struct SlotTableMutationDebugStats {
     pub group_index_refresh_group_count: usize,
     /// Most groups covered by one group index refresh.
     pub group_index_refresh_max_span: usize,
-    /// Times the cached payload and node segment ranges were updated.
-    pub segment_range_update_count: usize,
-    /// Groups covered, summed over all segment range updates.
-    pub segment_range_update_group_count: usize,
-    /// Most groups covered by one segment range update.
-    pub segment_range_update_max_span: usize,
-    /// Bytes the payload storage moved to insert, remove, detach, restore or
-    /// reorder payloads.
-    pub payload_shift_bytes: usize,
 }
 
 // The slot table's mutation counters, or without leak-debug a stand-in whose
@@ -264,7 +247,7 @@ pub(crate) struct SlotTableDiagnostics;
 
 #[cfg(not(any(test, feature = "leak-debug")))]
 impl SlotTableDiagnostics {
-    pub(crate) fn record_subtree_move(&mut self, _groups: usize, _payloads: usize, _nodes: usize) {}
+    pub(crate) fn record_subtree_move(&mut self, _groups: usize) {}
 
     pub(crate) fn record_payload_location_range_refresh(
         &mut self,
@@ -276,25 +259,14 @@ impl SlotTableDiagnostics {
     pub(crate) fn record_group_index_refresh(&mut self, _groups: usize) {}
 
     pub(crate) fn record_payload_location_refresh(&mut self, _payloads: usize) {}
-
-    pub(crate) fn record_segment_range_update(&mut self, _groups: usize) {}
 }
 
 #[cfg(any(test, feature = "leak-debug"))]
 impl SlotTableMutationDebugStats {
-    pub(crate) fn record_subtree_move(
-        &mut self,
-        group_span: usize,
-        payload_span: usize,
-        node_span: usize,
-    ) {
+    pub(crate) fn record_subtree_move(&mut self, group_span: usize) {
         self.subtree_move_count = self.subtree_move_count.saturating_add(1);
         self.moved_group_count = self.moved_group_count.saturating_add(group_span);
         self.moved_group_max_span = self.moved_group_max_span.max(group_span);
-        self.moved_payload_count = self.moved_payload_count.saturating_add(payload_span);
-        self.moved_payload_max_span = self.moved_payload_max_span.max(payload_span);
-        self.moved_node_count = self.moved_node_count.saturating_add(node_span);
-        self.moved_node_max_span = self.moved_node_max_span.max(node_span);
     }
 
     pub(crate) fn record_payload_location_range_refresh(
@@ -333,14 +305,6 @@ impl SlotTableMutationDebugStats {
             .saturating_add(payload_span);
         self.payload_location_refresh_max_span =
             self.payload_location_refresh_max_span.max(payload_span);
-    }
-
-    pub(crate) fn record_segment_range_update(&mut self, group_span: usize) {
-        self.segment_range_update_count = self.segment_range_update_count.saturating_add(1);
-        self.segment_range_update_group_count = self
-            .segment_range_update_group_count
-            .saturating_add(group_span);
-        self.segment_range_update_max_span = self.segment_range_update_max_span.max(group_span);
     }
 }
 

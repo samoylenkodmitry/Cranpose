@@ -15,6 +15,7 @@ mod anv_fast_clear;
 mod anv_hal;
 mod apple_pool;
 mod arc_trig_fill;
+mod band_painter;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache_folder;
 mod capture_hash;
@@ -25,6 +26,7 @@ mod depth_gate;
 mod device_error_sentry;
 #[cfg(not(target_arch = "wasm32"))]
 mod device_pipeline_cache;
+mod draw_cost;
 mod draw_pass;
 mod effect_renderer;
 mod fast_cores;
@@ -64,7 +66,6 @@ mod folded_stage_cache;
 #[cfg(test)]
 #[path = "tests/gles_lowering.rs"]
 mod gles_lowering;
-mod glyph_run;
 mod glyph_run_arena;
 pub(crate) mod gpu_memory_budget;
 pub(crate) mod gpu_stats;
@@ -79,6 +80,8 @@ mod next_backend;
 mod offscreen;
 mod opaque_prefix;
 mod output_conversion;
+mod owned;
+mod paintings;
 mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
@@ -103,10 +106,14 @@ mod present_queue;
 mod present_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_thread;
-mod rc_slice_pool;
 mod record_columns;
 mod render;
 mod retained_pass;
+#[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
+mod retired;
+#[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), test)))]
+#[path = "retired_native.rs"]
+mod retired;
 mod rrect_shadow;
 mod run_geometry;
 mod run_store;
@@ -119,6 +126,7 @@ mod shader_cache;
 mod shaders;
 mod shape_pipelines;
 mod shared_shader;
+mod side_columns;
 #[cfg(vulkan_spirv_cache)]
 mod spirv_codegen;
 #[cfg(vulkan_spirv_cache)]
@@ -131,6 +139,8 @@ mod test_target;
 mod text_system;
 mod texture_2d;
 mod thread_state;
+#[cfg(not(target_arch = "wasm32"))]
+mod threaded_init;
 mod window_packets;
 
 use std::sync::Arc;
@@ -151,10 +161,6 @@ pub use gpu_stats::{
 pub use gpu_target::{AtlasViewportBounds, GpuTarget, optional_device_features};
 pub use initial_present::{clear_to_background, clear_to_default_background};
 use pipeline_compiler::PipelineCompilation;
-#[cfg(not(target_arch = "wasm32"))]
-use present_handle::PresentHandle;
-#[cfg(not(target_arch = "wasm32"))]
-use present_runtime::PresentRuntimeInit;
 use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
     after_first_present, frame_clear_color, frames_presented,
@@ -190,6 +196,7 @@ pub use {
 #[cfg(not(target_arch = "wasm32"))]
 pub use {
     next_backend::{InlineAdoption, NextBackend},
+    pipeline_compiler::set_heap_release,
     present_observer::PresentObserver,
     present_thread::{PresentThread, SurfaceHeld},
 };
@@ -389,98 +396,27 @@ impl WgpuRenderer {
         renderer_epoch: u64,
         pipeline_compilation: PipelineCompilation,
     ) -> gpu_target::GpuRendererInit {
-        let init = target.renderer_init(
-            renderer_epoch,
-            pipeline_compilation,
-            self.on_device_lost.clone(),
-            self.atlas_viewport,
-        );
-        gpu_target::GpuRendererInit {
-            font_hinting: self.font_hinting,
-            ..init
-        }
+        self.gpu_init_on(renderer_epoch, pipeline_compilation)(target)
     }
 
-    /// [`init_gpu`][Self::init_gpu] for the threaded present runtime
-    /// (Android): the same epoch bump and planner replacement hygiene, but
-    /// instead of constructing a `GpuRenderer` here, everything it needs —
-    /// all owned, all `Send` — crosses to a spawned present thread that
-    /// constructs its own (its `Rc` caches are thread-confined). Frames
-    /// then flow through [`publish_frame`][Self::publish_frame] /
-    /// [`drain_present_returns`][Self::drain_present_returns] under the
-    /// depth-one credit protocol instead of [`render`][Self::render].
-    ///
-    /// * `waker` — wakes the producer's event loop after every returns
-    ///   send (the Android frame waker).
-    /// * `clock` — producer's monotonic nanosecond clock, so present-side
-    ///   [`PresentTimings`] share the producer telemetry's clock domain;
-    ///   `None` leaves timings at zero.
-    /// * `observer` — runs on the present thread around every present to the
-    ///   surface.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn init_gpu_threaded(
-        &mut self,
-        target: GpuTarget,
-        waker: Arc<dyn Fn() + Send + Sync>,
-        clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
-        observer: Option<Box<dyn PresentObserver>>,
-    ) -> Result<(), WgpuRendererError> {
-        self.retire_live_backend();
-        self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
-        self.frontend
-            .reset_retained(PipelineCompilation::Background);
-        let handle = self.spawn_present_thread(
-            target,
-            self.renderer_epoch,
-            None,
-            gpu_target::StartupWorkers::AfterPlaceholder,
-            waker,
-            (clock, observer),
-        )?;
-        self.backend = PresentBackend::Threaded(handle);
-        Ok(())
-    }
-
-    // A present thread with a renderer of `renderer_epoch` on `target`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_present_thread(
+    // What a renderer of `renderer_epoch` is built from, for a target that a
+    // later call gives, on whatever thread.
+    fn gpu_init_on(
         &self,
-        target: GpuTarget,
         renderer_epoch: u64,
-        shared_images: Option<render::SharedImageTextures>,
-        startup_workers: gpu_target::StartupWorkers,
-        waker: Arc<dyn Fn() + Send + Sync>,
-        (clock, observer): (
-            Option<present_runtime::PresentClock>,
-            Option<present_runtime::BoxedPresentObserver>,
-        ),
-    ) -> Result<PresentHandle, WgpuRendererError> {
-        let mut gpu = self.gpu_init(target, renderer_epoch, PipelineCompilation::Background);
-        gpu.startup_workers = startup_workers;
-        gpu.shared_images = shared_images;
-        let init = PresentRuntimeInit {
-            gpu,
-            memory_budget: self.frontend.memory_budget,
-            clock,
-            observer,
-        };
-        PresentHandle::spawn(init, waker).map_err(WgpuRendererError::Wgpu)
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn init_gpu_inline_for_tests(&mut self, target: GpuTarget) -> InlinePresentRuntime {
-        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
-        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
-        let init = PresentRuntimeInit {
-            gpu,
-            memory_budget: self.frontend.memory_budget,
-            clock: None,
-            observer: None,
-        };
-        let (handle, state, msg_rx) = PresentHandle::new_inline(init, Arc::new(|| {}));
-        self.backend = PresentBackend::Threaded(handle);
-        InlinePresentRuntime::new(state, msg_rx)
+        pipeline_compilation: PipelineCompilation,
+    ) -> impl FnOnce(GpuTarget) -> gpu_target::GpuRendererInit + Send + use<> {
+        let on_device_lost = self.on_device_lost.clone();
+        let (atlas_viewport, font_hinting) = (self.atlas_viewport, self.font_hinting);
+        move |target| gpu_target::GpuRendererInit {
+            font_hinting,
+            ..target.renderer_init(
+                renderer_epoch,
+                pipeline_compilation,
+                on_device_lost,
+                atlas_viewport,
+            )
+        }
     }
 
     /// Record that the surface was reconfigured (resize, format change,
@@ -525,8 +461,7 @@ impl WgpuRenderer {
     ) -> Result<PresentOutcome, WgpuRendererError> {
         let result =
             self.render_frame(texture, view, width, height, frame::ImageContent::Untracked);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 
@@ -578,11 +513,20 @@ impl WgpuRenderer {
     ///
     /// Before [`init_gpu`](Self::init_gpu) there is no queue, and the image is
     /// released without being shown.
-    pub fn present(&self, frame: wgpu::SurfaceTexture) {
+    pub fn present(&mut self, frame: wgpu::SurfaceTexture) {
         apple_pool::drain_after(|| match self.sync_gpu_renderer() {
             Some(gpu_renderer) => render::frame_history::present(&gpu_renderer.queue, frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
+        self.end_frame(&Ok(PresentOutcome::Presented));
+    }
+
+    // Does the work that waits for the end of a frame, which came to `result`.
+    fn end_frame(&mut self, result: &Result<PresentOutcome, WgpuRendererError>) {
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            let outcome = result.as_ref().ok().copied();
+            sync.renderer.advance_painting(outcome);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
     }
@@ -606,39 +550,33 @@ impl WgpuRenderer {
         images: u32,
         kept: bool,
     ) -> Result<PresentOutcome, WgpuRendererError> {
-        let result = self.render_frame(
-            texture,
-            view,
-            texture.width(),
-            texture.height(),
-            frame::ImageContent::Numbered(frame::PresentedImage {
-                index,
-                kept,
-                images,
-            }),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
-        result
+        let image = wgpu::SurfaceImage {
+            index,
+            kept,
+            images,
+            ..Default::default()
+        };
+        self.render_surface_image_for_tests(texture, view, Some(image))
     }
 
-    /// Draws an image the way a surface that hands out its images cleared,
-    /// as a WebGPU canvas does, has it drawn.
+    /// Draws `image` of a surface the way the present runtime does; `None`
+    /// is an image of a surface that hands out its images cleared, as a
+    /// WebGPU canvas does.
     #[doc(hidden)]
-    pub fn render_cleared_image_for_tests(
+    pub fn render_surface_image_for_tests(
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
+        image: Option<wgpu::SurfaceImage>,
     ) -> Result<PresentOutcome, WgpuRendererError> {
         let result = self.render_frame(
             texture,
             view,
             texture.width(),
             texture.height(),
-            frame::ImageContent::Cleared,
+            image.map_or(frame::ImageContent::Cleared, frame::ImageContent::Numbered),
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        self.service_pending_background_work();
+        self.end_frame(&result);
         result
     }
 
@@ -716,7 +654,11 @@ impl WgpuRenderer {
         let outcome = sync
             .renderer
             .shows(&mut sync.submit, &packet, (width, height));
-        self.frontend.finish_shows(packet, outcome)
+        let shown = self.frontend.finish_shows(packet, outcome);
+        if shown {
+            self.end_frame(&Ok(PresentOutcome::Unchanged));
+        }
+        shown
     }
 
     /// Render the current scene into an RGBA pixel buffer for robot tests.
@@ -842,13 +784,25 @@ impl WgpuRenderer {
             .and_then(|renderer| renderer.pipelines.first_screen_pipelines())
     }
 
+    /// Makes this renderer's first screen last until it drew with no other
+    /// pipeline for two seconds. A run that records the first screen for later
+    /// launches calls this before its first frame: a computer under load may
+    /// take longer than two seconds to draw all of it. Does nothing for a
+    /// renderer that does not draw on the calling thread.
+    pub fn settle_first_screen(&self) {
+        if let Some(renderer) = self.sync_gpu_renderer() {
+            renderer.pipelines.settle_first_screen();
+        }
+    }
+
     /// Builds now the pipelines one set in `records` names: sets
     /// [`Self::first_screen_pipelines`] wrote, one after another, each at the
-    /// size its first frame drew. A web page calls this as its renderer
+    /// logical size its first frame drew. A web page calls this as its renderer
     /// starts, so the browser compiles them while the page composes its
     /// first screen. Of the sets drawn on this renderer's backend by a build
     /// with the same layout of pipeline keys, the one drawn nearest to
-    /// `viewport` pixels builds: a phone's screen and a desktop window's
+    /// `viewport` logical pixels builds, the last of two as near: a phone's
+    /// screen and a desktop window's
     /// draw with different pipelines, and a frame that waits for pipelines
     /// it does not draw with comes later. A renderer that does not draw on
     /// the calling thread builds nothing.
@@ -888,6 +842,24 @@ impl WgpuRenderer {
     pub fn begin_first_frame(&self) {
         if let Some(gpu_renderer) = self.sync_gpu_renderer() {
             gpu_renderer.pipelines.compiler.begin_first_frame();
+        }
+    }
+
+    /// Holds back the pipelines that only save time until
+    /// [`Self::showed_first_picture`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn begin_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.begin_first_picture();
+        }
+    }
+
+    /// Tells the renderer that a frame which left out no draw showed. The
+    /// pipelines that only save time build from now on.
+    #[cfg(target_arch = "wasm32")]
+    pub fn showed_first_picture(&self) {
+        if let Some(gpu_renderer) = self.sync_gpu_renderer() {
+            gpu_renderer.pipelines.compiler.showed_first_picture();
         }
     }
 

@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    hash::BuildHasher,
+    hash::{BuildHasher, BuildHasherDefault},
     num::NonZeroU32,
     rc::Weak,
 };
@@ -10,8 +10,10 @@ use smallvec::SmallVec;
 use super::Subscribers;
 use crate::{
     RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, StateId,
-    collections::map::RandomState, debug_trace::debug_record_scope_invalidation,
-    runtime::StateArena, with_current_composer_opt,
+    collections::WordHasher,
+    debug_trace::debug_record_scope_invalidation,
+    runtime::{InvalidationBatch, StateArena},
+    with_current_composer_opt,
 };
 
 // How many readers a state invalidates from a list on the stack.
@@ -60,7 +62,6 @@ fn decode_slot(token: NonZeroU32) -> usize {
 // state exceeds `INDEX_THRESHOLD` live watchers.
 struct SlotIndex {
     buckets: Vec<Option<NonZeroU32>>,
-    hasher: RandomState,
 }
 
 impl SlotIndex {
@@ -80,7 +81,8 @@ impl SlotIndex {
 
     fn bucket_of(&self, id: ScopeId) -> usize {
         let mask = (self.buckets.len() - 1) as u64;
-        usize::try_from(self.hasher.hash_one(id) & mask).unwrap_or(0)
+        let hash = BuildHasherDefault::<WordHasher>::default().hash_one(id);
+        usize::try_from(hash & mask).unwrap_or(0)
     }
 
     fn find_bucket(&self, entries: &[Option<Watcher>], id: ScopeId) -> (usize, Option<usize>) {
@@ -174,7 +176,6 @@ impl WatcherList {
         let index = self.index.get_or_insert_with(|| {
             Box::new(SlotIndex {
                 buckets: Vec::new(),
-                hasher: RandomState::default(),
             })
         });
         index.rebuild(&self.entries, cap);
@@ -373,12 +374,17 @@ impl StateWatchers {
     }
 
     fn invalidate_each(&self, live: &[RecomposeScope], type_name: &'static str) {
+        if live.is_empty() {
+            return;
+        }
+        let mut batch = InvalidationBatch::new(&self.runtime);
+        let state_id = self.state_id.get();
         for watcher in live {
-            debug_record_scope_invalidation(watcher.id(), self.state_id.get(), type_name);
-            if let Some(state_id) = self.state_id.get() {
-                watcher.invalidate_from_state(state_id);
+            debug_record_scope_invalidation(watcher.id(), state_id, type_name);
+            if let Some(state_id) = state_id {
+                watcher.invalidate_from_state_with(state_id, batch.as_mut());
             } else {
-                watcher.invalidate();
+                watcher.invalidate_with(batch.as_mut());
             }
         }
     }

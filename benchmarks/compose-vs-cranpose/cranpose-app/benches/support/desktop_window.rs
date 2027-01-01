@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use cranpose_app_shell::AppShell;
+use cranpose_app_shell::{AppShell, DisplayScale};
 use cranpose_render_wgpu::WgpuRenderer;
 use perf_compare::PerfCompareApp;
 
@@ -25,12 +25,13 @@ pub(crate) fn arg_or<T: std::str::FromStr>(name: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-// The 1280 by 820 point window of the desktop apps at a density.
+// The 1280 by 820 point window of the desktop apps at a density, its texts
+// at the scale of `--font-scale` (default 1).
 #[derive(Clone, Copy)]
 pub(crate) struct DesktopWindow {
     pub(crate) size: (u32, u32),
     viewport: (f32, f32),
-    density: f32,
+    scale: DisplayScale,
 }
 
 impl DesktopWindow {
@@ -44,7 +45,7 @@ impl DesktopWindow {
         Self {
             size,
             viewport,
-            density,
+            scale: DisplayScale::linear(density, arg_or("font-scale", 1.0)),
         }
     }
 
@@ -53,13 +54,13 @@ impl DesktopWindow {
     }
 
     pub(crate) fn new_shell(self, renderer: WgpuRenderer) -> AppShell<WgpuRenderer> {
-        AppShell::new_with_size_and_density(
+        AppShell::new_with_display_scale(
             renderer,
             cranpose_core::location_key(file!(), line!(), column!()),
             PerfCompareApp,
             self.size,
             self.viewport,
-            self.density,
+            self.scale,
         )
     }
 

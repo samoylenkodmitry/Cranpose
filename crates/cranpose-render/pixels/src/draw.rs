@@ -2,6 +2,7 @@ use cranpose_render_common::{
     brush_sampling::{DitherAxis, DitheredLine, color_to_rgba, sample_brush_rgba},
     glyph_mask::GlyphMaskCache,
     graph_scene::RenderDiagnostics,
+    shape_outline::ShapeOutline,
     shape_sdf,
     text_fonts::TextFonts,
 };
@@ -13,7 +14,7 @@ use cranpose_ui_graphics::{
 use crate::{
     pipeline,
     pixel::{GradientColors, Pixel},
-    scene::{Outline, RasterScene, Scene},
+    scene::{RasterScene, Scene},
 };
 
 mod backdrop;
@@ -643,16 +644,16 @@ impl ShapeCoverage {
     fn of(draw: &crate::scene::DrawShape, rect: Rect, snap_delta: Point) -> Option<Self> {
         let shift = |point: Point| Point::new(point.x + snap_delta.x, point.y + snap_delta.y);
         let (shape, stroke) = match draw.outline {
-            Outline::Line(line) => {
+            ShapeOutline::Line(line) => {
                 return (!line.is_degenerate())
                     .then(|| Self::Line(line.placed(shift(line.start), shift(line.end), 1.0)));
             }
-            Outline::Trapezoid(trapezoid) => {
+            ShapeOutline::Trapezoid(trapezoid) => {
                 return Some(Self::Trapezoid(
                     trapezoid.translate(snap_delta.x, snap_delta.y),
                 ));
             }
-            Outline::Arc(arc) => {
+            ShapeOutline::Arc(arc) => {
                 return (!arc.is_degenerate()).then(|| {
                     Self::Arc(ArcGeometry {
                         center: shift(arc.center),
@@ -660,8 +661,8 @@ impl ShapeCoverage {
                     })
                 });
             }
-            Outline::Stroke(shape, stroke) => (shape, Some(stroke)),
-            Outline::Fill(shape) => (shape, None),
+            ShapeOutline::Stroke(shape, stroke) => (shape, Some(stroke)),
+            ShapeOutline::Fill(shape) => (shape, None),
         };
         let outset = stroke.map_or(0.0, |stroke| stroke.half_width());
         let radii = shape.map(|shape| {

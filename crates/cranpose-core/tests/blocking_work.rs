@@ -20,31 +20,10 @@ use cranpose_core::{
     MemoryApplier, launchBlocking, runAfter, withBlocking,
 };
 
-struct Waiter(std::thread::Thread);
+use crate::finish::finish;
 
 thread_local! {
     static THREAD_RESOURCE: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
-}
-
-impl Wake for Waiter {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn finish<T>(future: impl Future<Output = T>) -> T {
-    let mut future = Box::pin(future);
-    let waker = Waker::from(Arc::new(Waiter(std::thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
-            return result;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "blocking work stranded its caller");
-        std::thread::park_timeout(remaining);
-    }
 }
 
 fn executor() -> BlockingExecutor {

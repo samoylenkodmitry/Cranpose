@@ -423,6 +423,53 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     fixture.renderer.present(frame);
 }
 
+// A drawable that a layer makes late comes with the picture presented last.
+#[test]
+fn a_late_metal_drawable_takes_the_picture_presented_last() {
+    let mut fixture = MetalSurfaceFixture::new();
+    let mut last: Option<(u32, Vec<u8>)> = None;
+    let mut held = None;
+    for red in (0..=240).step_by(20) {
+        let frame = acquire_ready(&fixture.surface);
+        let image = frame.image().expect("a Metal image has a number");
+        assert!(image.copies);
+        let picture = support::read_texture(&fixture.device, &fixture.queue, &frame.texture);
+        match &last {
+            Some((index, shown)) if !image.kept => {
+                assert_eq!(image.copy_of, Some(*index));
+                assert!(picture == *shown, "the late drawable holds another picture");
+                return;
+            }
+            _ => assert_eq!(image.copy_of, None),
+        }
+        fixture
+            .renderer
+            .scene_mut()
+            .describe(&scene(Color::from_rgb_u8(red, 60, 60)));
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        assert_eq!(
+            fixture
+                .renderer
+                .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+                .expect("the frame should render"),
+            cranpose_render_wgpu::PresentOutcome::Presented,
+        );
+        let drawn = support::read_texture(&fixture.device, &fixture.queue, &frame.texture);
+        last = Some((image.index, drawn));
+        fixture.renderer.present(frame);
+        // The layer has to hand out another drawable than this one.
+        // SAFETY: the layer is a configured `CAMetalLayer`; `nextDrawable` returns an autoreleased drawable.
+        held = autoreleasepool(|_| -> Option<Retained<AnyObject>> {
+            unsafe { msg_send![&*fixture.layer, nextDrawable] }
+        });
+        assert!(held.is_some());
+    }
+    drop(held);
+    panic!("the layer made no drawable late");
+}
+
 fn backdrop_scene(left_color: Color) -> LayerNode {
     support::page_graph(
         WIDTH,

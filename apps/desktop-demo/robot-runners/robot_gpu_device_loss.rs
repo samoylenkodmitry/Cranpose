@@ -4,6 +4,8 @@
 // recovery count again once a device drew for five seconds and recover when
 // first-frame or resize draws see an invalid device, and a fourth loss in a row
 // ends the app with `LaunchError::GpuDeviceLost`, though each device drew.
+//
+// robot-class: parallel. Its clock only ends a wait.
 
 use std::{
     cell::RefCell,

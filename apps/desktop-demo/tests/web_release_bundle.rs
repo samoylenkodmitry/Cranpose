@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -42,6 +43,12 @@ fn write_fixture(package_dir: &Path, wasm: &[u8]) {
 }
 
 fn package_site(script: &Path, output: &Path, package_dir: &Path, index: &Path) -> Value {
+    // The script runs a tool through `cargo run`, which on macOS writes the tool
+    // anew each time. The system ends a tool that starts while another test
+    // writes it.
+    let turn = fs::File::create(output.with_file_name("../package-web.lock"))
+        .expect("a file for the tests of the script");
+    turn.lock().expect("a turn with the script");
     let result = Command::new(script)
         .args([output, package_dir, index])
         .output()
@@ -158,6 +165,77 @@ fn javascript_snippets_are_published_and_change_the_bundle_url() {
     }
 }
 
+// `web-boot-check` opens such a page in Chrome.
+#[test]
+fn the_packaged_page_names_the_files_of_its_own_bundles() {
+    let workspace_root = workspace_root();
+    let test_root = unique_test_root(&workspace_root);
+    let package_dir = test_root.join("pkg");
+    let script = workspace_root.join("apps/desktop-demo/package-web.sh");
+    let index = workspace_root.join("apps/desktop-demo/index.html");
+    write_fixture(&package_dir, b"gpu-wasm");
+    for with_cpu in [false, true] {
+        if with_cpu {
+            write_fixture(&package_dir.join("cpu"), b"cpu-wasm");
+        }
+        let output = test_root.join(format!("site-{with_cpu}"));
+        let manifest = package_site(&script, &output, &package_dir, &index);
+        let page =
+            fs::read_to_string(output.join("index.html")).expect("packaged page should exist");
+        let (early, own) = page
+            .split_once("<script data-cranpose-early>")
+            .and_then(|(_, rest)| rest.split_once("</script>"))
+            .expect("the packaged page asks for its module early");
+        let quoted = |text: &str, quote: char, folders: [&str; 2]| -> Vec<String> {
+            text.split(quote)
+                .filter(|word| folders.iter().any(|folder| word.starts_with(folder)))
+                .map(str::to_owned)
+                .collect()
+        };
+        let bundle = |files: [&str; 2]| {
+            files.map(|file| {
+                manifest[file]
+                    .as_str()
+                    .expect("a file of the bundle")
+                    .to_owned()
+            })
+        };
+        let mut files = bundle(["module", "wasm"]).to_vec();
+        if with_cpu {
+            files.extend(bundle(["cpu_module", "cpu_wasm"]));
+        }
+        let named: Vec<String> = files.iter().map(|file| format!("./{file}")).collect();
+        assert_eq!(quoted(own, '\'', ["./assets/", "./pkg/"]), named);
+        let asks: BTreeSet<String> = quoted(early, '"', ["assets/", "force-cache"])
+            .into_iter()
+            .collect();
+        let modules = files.into_iter().skip(1).step_by(2);
+        assert_eq!(asks, modules.chain(["force-cache".to_owned()]).collect());
+    }
+}
+
+#[test]
+fn a_new_file_of_the_first_screen_changes_the_bundle_url() {
+    let workspace_root = workspace_root();
+    let test_root = unique_test_root(&workspace_root);
+    let package_dir = test_root.join("pkg");
+    let script = workspace_root.join("apps/desktop-demo/package-web.sh");
+    let index = workspace_root.join("apps/desktop-demo/index.html");
+    write_fixture(&package_dir, b"wasm");
+    let mut modules = BTreeSet::new();
+    for (file, text) in [
+        ("first_screen_glsl.txt", "one"),
+        ("first_screen_webgpu.json", "{}"),
+        ("first_screen_webgpu.json", "{\"pipelines\":[]}"),
+    ] {
+        fs::write(package_dir.join(file), text).expect("a file of the first screen");
+        let output = test_root.join(format!("site-{}", modules.len()));
+        let manifest = package_site(&script, &output, &package_dir, &index);
+        let module = manifest["module"].to_string();
+        assert!(modules.insert(module), "{file} is new");
+    }
+}
+
 #[test]
 fn the_packaged_site_serves_every_icon_its_page_links() {
     let workspace_root = workspace_root();
@@ -205,7 +283,7 @@ fn the_packaged_site_serves_every_icon_its_page_links() {
 }
 
 #[test]
-fn browser_boot_surface_uses_the_content_addressed_manifest() {
+fn browser_boot_surface_shows_the_state_of_the_start() {
     let workspace_root = workspace_root();
     let index = fs::read_to_string(workspace_root.join("apps/desktop-demo/index.html"))
         .expect("desktop demo index should be readable");
@@ -215,10 +293,6 @@ fn browser_boot_surface_uses_the_content_addressed_manifest() {
     for required in [
         "id=\"boot-surface\"",
         "role=\"status\"",
-        "asset-manifest.json",
-        "cache: 'no-store'",
-        "Date.now()",
-        "await import(moduleUrl.href)",
         "errorMessage.textContent",
     ] {
         assert!(

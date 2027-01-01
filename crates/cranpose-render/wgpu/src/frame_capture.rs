@@ -6,18 +6,22 @@ use std::rc::Rc;
 use cranpose_ui_graphics::{BlendMode, Point};
 
 use super::{
-    Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, LayerPass, Page,
-    PageBase, PagePlacement, PendingBackdrop, SurfacePlan, child_surface_bound, composite_coverage,
-    draw_op_z, ensure_sorted_by_key, filtered_ops_in_range, region_offset, shaded_backdrop,
+    Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, FrameExecutor,
+    LayerPass, Page, PageBase, PagePlacement, PendingBackdrop, SurfaceBudget, SurfacePlan,
+    child_surface_bound, composite_coverage, composite_z, draw_op_z, ensure_sorted_by_key,
+    filtered_ops_in_range,
+    page_flush::awaited_page_fill,
+    region_offset, shaded_backdrop,
     stage_plan::{StagePlanScratch, stage_has_direct_gradient_blur_atlas},
     surface_sources,
 };
 use crate::{
     draw_pass::{
-        PassTarget, ResolvedComposite, ResolvedCompositeKind, op_draw_bounds,
+        FirstRun, PassTarget, ResolvedComposite, ResolvedCompositeKind, op_draw_bounds,
         pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
         segment_draws_anything,
     },
+    frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     scene::DrawOp,
     scenes::{LayerIndex, SceneView},
@@ -121,7 +125,12 @@ pub(super) fn stage_needs_page_flush(
     capture_pixels.saturating_mul(2) >= page_pixels
 }
 
-pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z: usize) -> bool {
+pub(super) fn child_needs_page_flush(
+    pass: &LayerPass<'_>,
+    child: &ChildLayer,
+    z: usize,
+    budget: SurfaceBudget,
+) -> bool {
     if pass.page_untouched() || pass.beneath.page.is_some() || pass.layer.backdrop(child).is_some()
     {
         return true;
@@ -135,7 +144,8 @@ pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z
     };
     let shown =
         child_surface_bound(child, frame.snap, pass.scale, &pass.window()).unwrap_or(visible);
-    let Some(plan) = SurfacePlan::of((pass.layer, child), pass.scale, frame.grid, shown) else {
+    let Some(plan) = SurfacePlan::of((pass.layer, child), pass.scale, frame.grid, shown, budget)
+    else {
         return false;
     };
     let Some(child_in_parent) = plan.grid_dest else {
@@ -151,20 +161,61 @@ pub(super) fn child_needs_page_flush(pass: &LayerPass<'_>, child: &ChildLayer, z
     child_pixels.saturating_mul(2) >= page_pixels
 }
 
+// How far around a nested layer its glass reads the page: past the widest blur
+// and the longest bend of the material.
+const NESTED_READ_REACH_DP: f32 = 96.0;
+
+impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    // The page that a child at `z` reads through its content, where that is not
+    // the page of its layer alone. A layer over a page of its own sees that one
+    // too, so both go into one picture. A child that is not just moved by
+    // `shift` reads no composite that waits for the page, so they go onto it.
+    pub(super) fn page_beneath_child(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        z: usize,
+        shown: DeviceRect,
+        shift: Option<Point>,
+    ) -> Result<Option<Page>, String> {
+        if pass.beneath.page.is_some() {
+            let bounds = pass.window().bounds;
+            let around = shown.expand(NESTED_READ_REACH_DP * pass.scale);
+            let rect = around.intersect(bounds).unwrap_or(bounds).snap_out();
+            let texture = self.capture(pass, z + 1, rect, "Page Beneath a Nested Layer")?;
+            return Ok(Some(Page {
+                texture,
+                offset: [rect.x, rect.y],
+                window: None,
+            }));
+        }
+        if shift.is_none() && pass.pending.iter().any(|composite| composite.z_index <= z) {
+            self.flush_page(pass, z + 1)?;
+        }
+        ensure_sorted_by_key(pass.pending, composite_z);
+        Ok(None)
+    }
+}
+
+// What the child reads beneath it: the page of its layer with all that the
+// layer draws up to `z`, or the one picture of both that `beneath_all` holds.
 pub(super) fn beneath_for_child<'a>(
-    (scene, page_ref, scale, base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
-    (drawn_all, pending_all): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
-    (child, parent_rect): (&ChildLayer, DeviceRect),
+    (scene, own_page, scale, own_base): (SceneView<'a>, &Page, f32, wgpu::LoadOp<wgpu::Color>),
+    (drawn_all, own_pending): (&'a [ResolvedComposite], &'a [ResolvedComposite]),
+    (child, beneath_all): (&ChildLayer, Option<&Page>),
     z: usize,
     shift: Option<Point>,
 ) -> Result<Beneath<'a>, String> {
-    let source = Rc::clone(&page_ref.texture);
-    let origin = page_ref.offset;
+    let (page, base, pending_all) = match beneath_all {
+        Some(page) => (page, wgpu::LoadOp::Load, &[][..]),
+        None => (own_page, own_base, own_pending),
+    };
+    let source = Rc::clone(&page.texture);
+    let origin = page.offset;
     let placement = match shift {
         Some(shift) => PagePlacement::Translated {
             shift: [shift.x, shift.y],
         },
-        None => surface_sources::projected_placement((parent_rect, origin), child, scale)?,
+        None => surface_sources::projected_placement((page.window().bounds, origin), child, scale)?,
     };
     let page = Some(PageBase {
         source,
@@ -194,6 +245,9 @@ pub(super) struct CaptureOwn {
     pub(super) offset: [f32; 2],
     pub(super) own_end: usize,
     pub(super) scissor: (u32, u32, u32, u32),
+    // The colour of the clear that the page still waits for, which the
+    // capture's first op draws in place of its own.
+    page_fill: Option<[f32; 4]>,
 }
 
 #[derive(Default)]
@@ -235,8 +289,13 @@ impl CaptureScratch {
                     own.width as u32,
                     own.height as u32,
                 );
-                let spec =
-                    own_segment_spec(layer_index, fixup, own_end, offset, scissor, pass.scale);
+                let mut own = CaptureOwn {
+                    offset,
+                    own_end,
+                    scissor,
+                    page_fill: None,
+                };
+                let spec = own_segment_spec(layer_index, fixup, own, pass.scale);
                 let seg = spec.resolve(
                     pass.layer,
                     pass.deferred,
@@ -245,11 +304,8 @@ impl CaptureScratch {
                     &[],
                 );
                 fixes_up |= segment_draws_anything(target, &seg);
-                CaptureOwn {
-                    offset,
-                    own_end,
-                    scissor,
-                }
+                own.page_fill = awaited_page_fill(pass, seg.ops, seg.composites);
+                own
             });
             self.fixups.push(fixup);
             self.own.push(own);
@@ -308,19 +364,14 @@ impl CaptureScratch {
                 offset: region_offset(region),
                 scissor: Some(region_scissor),
                 first_run_window: None,
-                transform: SegmentTransform::IDENTITY,
+                transform: SegmentTransform::Identity,
                 scale: pass.scale,
             });
             push_translated_beneath_pending(&mut self.segments, pass, region, region_scissor);
             if let Some(own) = own {
-                self.segments.specs.push(own_segment_spec(
-                    layer_index,
-                    fixup,
-                    own.own_end,
-                    own.offset,
-                    own.scissor,
-                    pass.scale,
-                ));
+                self.segments
+                    .specs
+                    .push(own_segment_spec(layer_index, fixup, own, pass.scale));
             }
         }
     }
@@ -367,7 +418,7 @@ fn push_translated_beneath_pending(
             offset: [offset[0] + shift[0], offset[1] + shift[1]],
             scissor: Some(region_scissor),
             first_run_window: None,
-            transform: SegmentTransform::IDENTITY,
+            transform: SegmentTransform::Identity,
             scale: pass.scale,
         });
     }
@@ -376,19 +427,17 @@ fn push_translated_beneath_pending(
 fn own_segment_spec(
     layer_index: LayerIndex,
     ops: OpsSpan,
-    own_end: usize,
-    offset: [f32; 2],
-    scissor: (u32, u32, u32, u32),
+    own: CaptureOwn,
     scale: f32,
 ) -> PassSegmentSpec {
     PassSegmentSpec {
         scene: Some(layer_index),
         ops,
-        composites: CompositesSpan::Pending(0, own_end),
-        offset,
-        scissor: Some(scissor),
-        first_run_window: None,
-        transform: SegmentTransform::IDENTITY,
+        composites: CompositesSpan::Pending(0, own.own_end),
+        offset: own.offset,
+        scissor: Some(own.scissor),
+        first_run_window: own.page_fill.map(FirstRun::SnappedPageFill),
+        transform: SegmentTransform::Identity,
         scale,
     }
 }

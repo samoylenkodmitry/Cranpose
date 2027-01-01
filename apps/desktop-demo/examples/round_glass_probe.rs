@@ -20,6 +20,9 @@
     reason = "an example prints its results"
 )]
 
+#[path = "../robot-runners/robot_exit.rs"]
+#[expect(dead_code, reason = "this example uses a part of the module")]
+mod robot_exit;
 #[path = "../robot-runners/robot_shot.rs"]
 #[expect(dead_code, reason = "this example uses a part of the module")]
 mod robot_shot;

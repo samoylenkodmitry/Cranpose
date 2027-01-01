@@ -54,6 +54,10 @@ mod keys;
 pub(crate) mod lifecycle;
 #[cfg(target_arch = "wasm32")]
 mod no_gpu;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod number_text;
+#[cfg(target_arch = "wasm32")]
+mod paste;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 pub(crate) mod pipeline_landing;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-pixels"))]
@@ -88,6 +92,8 @@ pub(crate) mod renderer;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod services;
 pub(crate) mod surface_scale;
+#[cfg(target_arch = "wasm32")]
+mod task;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod text_input;
 pub(crate) mod text_span;

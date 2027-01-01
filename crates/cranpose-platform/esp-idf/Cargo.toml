@@ -26,7 +26,7 @@ esp-idf-svc = "0.53"
 # links this copy's components.
 esp-idf-sys = { version = "0.38", default-features = false }
 log = "0.4"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 
 # The driver of QEMU's virtual RGB panel, which `Panel::qemu` opens.
 [[package.metadata.esp-idf-sys.extra_components]]

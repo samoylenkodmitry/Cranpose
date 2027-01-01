@@ -599,7 +599,7 @@ fn long_text_rows(alt_bg: bool) {
     // 72 non-overlapping rows x (Box + 96-glyph Text) = 144 items >=
     // MIN_CHUNK_ITEMS, every Text above RETAINED_TEXT_GLYPH_RUN_MIN_QUADS (64).
     // Flipping `alt_bg` on Frame 1 changes row 0's box color so the span must
-    // recompile while `glyph_run_cache` already holds all 72 long-text entries.
+    // recompile when all 72 long texts have been drawn before.
     Column(Modifier::empty(), ColumnSpec::default(), move || {
         for row in 0..72u32 {
             let shade = (row % 4) as f32 * 0.03;

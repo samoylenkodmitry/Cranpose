@@ -137,3 +137,127 @@ fn a_kept_shadow_run_keeps_its_records_while_the_scenes_reuse_shadow_recorders()
     assert_eq!(kept.bounds, rect(0.0, 0.0, 10.0, 10.0));
     assert_eq!(kept.recorder.fingerprint(), fingerprint);
 }
+
+fn shaped_text_draw(content: &str) -> TextDraw {
+    let style = cranpose_ui::TextStyle::default();
+    let annotated = cranpose_ui::text::shared_plain_annotated_string(content);
+    let layout = cranpose_ui::AppContext::new().enter(|| {
+        let fonts = cranpose_render_common::text_fonts::TextFonts::from_fonts_or_default(&[]);
+        cranpose_ui::text::set_text_fonts(fonts.resolver());
+        cranpose_ui::text::prepare_text_layout(
+            &annotated,
+            &style,
+            cranpose_ui::text::TextLayoutOptions::default(),
+            None,
+        )
+        .layout
+        .clone()
+    });
+    let text = crate::scene::DrawnText::of(
+        cranpose_ui::text::shared_plain_render_string(content),
+        &style,
+        Default::default(),
+    );
+    let init = crate::scene::TextDrawInit {
+        node_id: cranpose_core::NodeId(1),
+        rect: rect(0.0, 0.0, 80.0, 20.0),
+        snap_anchor: None,
+        text,
+        layout,
+        color: Color::WHITE,
+        layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
+        text_style: Default::default(),
+        font_size: 14.0,
+        scale: 1.0,
+        clip: None,
+    };
+    TextDraw::new(init)
+}
+
+fn recorded_run(count: usize) -> RunDraw {
+    let primitives: Vec<_> = (0..count)
+        .map(|index| loose_rect(index as f32 * 12.0))
+        .collect();
+    let recording = CommandRecording::from_primitives(primitives);
+    RunDraw::of(
+        &recording,
+        None,
+        recording.all_segments(),
+        Placement::at(Point::default(), None, None),
+    )
+}
+
+#[test]
+fn scene_counts_track_glyphs_and_shape_records_across_save_and_restore() {
+    let hello = shaped_text_draw("hello");
+    let world = shaped_text_draw("world!");
+    let deep = shaped_text_draw("deep");
+    let hello_glyphs = hello.layout.glyph_count();
+    let world_glyphs = world.layout.glyph_count();
+    let deep_glyphs = deep.layout.glyph_count();
+    assert!(hello_glyphs > 0 && world_glyphs > 0 && deep_glyphs > 0);
+
+    let mut scenes = FrameScenes::default();
+    let mut root = scenes.open_root();
+    let placement = Placement::at(Point::default(), None, None);
+    root.bank().push_loose(loose_rect(0.0), placement.clone());
+    root.bank().push_loose(loose_rect(12.0), placement);
+    root.bank().push_run(recorded_run(3));
+    root.bank().push_text(hello.clone());
+    root.bank().push_shadow_draw(ShadowDraw {
+        owner: None,
+        shapes: Some(recorded_run(2)),
+        post_blur_cutouts: None,
+        texts: vec![world.clone()],
+        blur_radius: 0.0,
+        clip: None,
+        rounded_clip: None,
+        z_index: 0,
+    });
+    // Blurred shadows rasterize to a surface and do not add inline records or glyphs.
+    root.bank().push_shadow_draw(ShadowDraw {
+        owner: None,
+        shapes: Some(recorded_run(5)),
+        post_blur_cutouts: None,
+        texts: vec![hello],
+        blur_radius: 4.0,
+        clip: None,
+        rounded_clip: None,
+        z_index: 0,
+    });
+    let root_layer = root.close();
+
+    let expected_records = 2 + 3 + 2;
+    let expected_glyphs = hello_glyphs + world_glyphs;
+    let view = scenes.view(root_layer);
+    assert_eq!(view.shape_record_count(), expected_records);
+    assert_eq!(view.glyph_count(), expected_glyphs);
+
+    scenes.save();
+    let mut extra = scenes.open_root();
+    extra.bank().push_run(recorded_run(4));
+    extra.bank().push_text(world);
+    let mut child = extra.open_child();
+    child.bank().push_run(recorded_run(6));
+    child.bank().push_text(deep.clone());
+    let child_layer = child.close();
+    let extra_layer = extra.close();
+    assert_eq!(scenes.view(extra_layer).shape_record_count(), 4);
+    assert_eq!(scenes.view(extra_layer).glyph_count(), world_glyphs);
+    assert_eq!(scenes.view(child_layer).shape_record_count(), 6);
+    assert_eq!(scenes.view(child_layer).glyph_count(), deep_glyphs);
+
+    scenes.restore();
+    assert_eq!(
+        scenes.view(root_layer).shape_record_count(),
+        expected_records
+    );
+    assert_eq!(scenes.view(root_layer).glyph_count(), expected_glyphs);
+
+    let mut after = scenes.open_root();
+    after.bank().push_run(recorded_run(1));
+    after.bank().push_text(deep);
+    let after_layer = after.close();
+    assert_eq!(scenes.view(after_layer).shape_record_count(), 1);
+    assert_eq!(scenes.view(after_layer).glyph_count(), deep_glyphs);
+}

@@ -328,6 +328,21 @@ fn a_horizontal_scrollbar_composes_against_a_scroll_state() {
 }
 
 #[test]
+fn scrollbars_compose_against_a_lazy_list_state() {
+    composed(|| {
+        let state = rememberLazyListState();
+        cranpose_ui::VerticalScrollbar(
+            Modifier::empty().size(cranpose_ui_graphics::Size::new(8.0, 200.0)),
+            state,
+        );
+        cranpose_ui::HorizontalScrollbar(
+            Modifier::empty().size(cranpose_ui_graphics::Size::new(200.0, 8.0)),
+            state,
+        );
+    });
+}
+
+#[test]
 fn an_icon_composes_from_a_path_size_and_colour() {
     composed(|| {
         cranpose_ui::widgets::icon::Icon(
@@ -712,47 +727,6 @@ fn a_selection_handle_composes_at_a_text_endpoint() {
             8.0,
             cranpose_ui_graphics::Color::rgba(0.0, 0.478, 1.0, 1.0),
             |_point| {},
-            || {},
-            || {},
-            || {},
-        );
-    });
-}
-
-#[test]
-fn a_caret_action_menu_composes_its_available_actions() {
-    composed_in_popup_host(|| {
-        cranpose_ui::widgets::text_selection_menu::CaretActionMenu(
-            cranpose_ui::widgets::MenuAnchor {
-                center_x: 100.0,
-                line_top: 40.0,
-                line_bottom: 60.0,
-            },
-            true,
-            true,
-            true,
-            true,
-            || {},
-            || {},
-            || {},
-            || {},
-        );
-    });
-}
-
-#[test]
-fn a_text_selection_menu_composes_copy_cut_and_paste() {
-    composed_in_popup_host(|| {
-        cranpose_ui::widgets::text_selection_menu::TextSelectionMenu(
-            cranpose_ui::widgets::MenuAnchor {
-                center_x: 100.0,
-                line_top: 40.0,
-                line_bottom: 60.0,
-            },
-            true,
-            true,
-            true,
-            || {},
             || {},
             || {},
             || {},

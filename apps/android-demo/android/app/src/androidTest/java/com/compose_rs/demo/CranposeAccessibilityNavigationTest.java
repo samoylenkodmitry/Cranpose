@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntPredicate;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -81,6 +83,24 @@ public final class CranposeAccessibilityNavigationTest {
             awaitPage(automation, "Library page", "Settings page");
             awaitBackground(automation, CranposeAccessibilityNavigationTest::blue,
                     "The resumed activity must draw the page its input opened");
+        }
+    }
+
+    @Test
+    public void theRootOfThePageCoversTheWindow() {
+        UiAutomation automation = instrumentation.getUiAutomation();
+        try (ActivityScenario<CranposeActivity> scenario = launchScreen()) {
+            awaitPage(automation, "Library page", "Settings page");
+            AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+            Rect bounds = new Rect();
+            root.getBoundsInScreen(bounds);
+            assertTrue("The root must be enabled", root.isEnabled());
+            assertTrue("The root must be visible", root.isVisibleToUser());
+            scenario.onActivity(activity -> {
+                View window = activity.getWindow().getDecorView();
+                assertEquals("The root must be as wide as the window", window.getWidth(), bounds.width());
+                assertEquals("The root must be as high as the window", window.getHeight(), bounds.height());
+            });
         }
     }
 

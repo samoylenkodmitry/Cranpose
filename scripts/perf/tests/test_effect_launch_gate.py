@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import copy
 import json
 import os
@@ -365,7 +366,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             self.assertEqual(rows_res.returncode, 0, rows_res.stderr)
             rows_lines = rows_res.stdout.strip().splitlines()
             self.assertEqual(rows_lines[0], "span_secs 4")
-            self.assertEqual(len(rows_lines), 17)
+            self.assertEqual(len(rows_lines), 21)
 
             rows_out = root / "rows.txt"
             chk = run_gate(
@@ -382,8 +383,8 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             verdict_lines = [
                 line for line in chk.stdout.splitlines() if line.startswith("linux-vulkan")
             ]
-            self.assertEqual(len(verdict_lines), 16)
-            self.assertEqual(sum(line.endswith("ok") for line in verdict_lines), 14)
+            self.assertEqual(len(verdict_lines), 20)
+            self.assertEqual(sum(line.endswith("ok") for line in verdict_lines), 18)
             self.assertEqual(sum(line.endswith("reported") for line in verdict_lines), 2)
 
     def test_budget_tracks_max_and_spread_across_repeats(self) -> None:
@@ -471,6 +472,60 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             bad = run_gate("check-report", str(more_passes), "--budget", str(bud_path))
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("ROSE peak_passes", bad.stdout)
+
+    def test_a_simulator_start_is_checked_by_what_it_draws_and_not_by_its_drivers_peak(self) -> None:
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = write_json(root / "base.json", sample_report("ios-sim-metal", peak_fp=15 * mib, rest_fp=13 * mib))
+            bud_res = run_gate("budget", str(base))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+            self.assertRegex(bud_res.stdout, r"ios-sim-metal +second launch_passes +\d+ +0")
+            self.assertRegex(bud_res.stdout, r"ios-sim-metal +second peak_texture_bytes +\d+ +0")
+            self.assertRegex(bud_res.stdout, r"ios-sim-metal +first +peak_footprint_bytes")
+            self.assertNotRegex(bud_res.stdout, r"second peak_footprint_bytes")
+            bud_path = root / "budget.txt"
+            bud_path.write_text(bud_res.stdout, encoding="utf-8")
+
+            def check(change: str, start: str, value: Callable[[dict], None]) -> subprocess.CompletedProcess[str]:
+                report = sample_report("ios-sim-metal", peak_fp=15 * mib, rest_fp=13 * mib)
+                value(report["starts"][start])
+                path = write_json(root / f"{change}.json", report)
+                return run_gate("check-report", str(path), "--budget", str(bud_path))
+
+            driver = check("driver", "second", lambda entry: entry.update(peak_footprint_bytes=17 * mib))
+            self.assertEqual(driver.returncode, 0, driver.stdout + driver.stderr)
+            self.assertRegex(driver.stdout, r"second peak_footprint_bytes .* reported")
+
+            first = check("first", "first", lambda entry: entry.update(peak_footprint_bytes=17 * mib))
+            self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+            self.assertIn("ROSE peak_footprint_bytes", first.stdout)
+
+            # A frame that draws one pass more, below the busiest frame.
+            def one_pass_more(entry: dict) -> None:
+                entry["first_frame_passes"][entry["resting_trace_start"] - 1] += 1
+
+            passes = check("passes", "second", one_pass_more)
+            self.assertEqual(passes.returncode, 1, passes.stdout + passes.stderr)
+            self.assertIn("ROSE launch_passes", passes.stdout)
+            self.assertNotIn("ROSE peak_passes", passes.stdout)
+
+            def one_texture_more(entry: dict) -> None:
+                entry["peak_transient_texture_bytes"] += 4
+
+            textures = check("textures", "second", one_texture_more)
+            self.assertEqual(textures.returncode, 1, textures.stdout + textures.stderr)
+            self.assertIn("ROSE peak_texture_bytes", textures.stdout)
+
+            # A platform with no budget for the counts reports them.
+            old_budget = "".join(
+                line for line in bud_res.stdout.splitlines(keepends=True)
+                if "launch_passes" not in line and "peak_texture_bytes" not in line
+            )
+            bud_path.write_text(old_budget, encoding="utf-8")
+            reported = check("reported", "second", one_pass_more)
+            self.assertEqual(reported.returncode, 0, reported.stdout + reported.stderr)
+            self.assertRegex(reported.stdout, r"second launch_passes .* reported")
 
     def test_second_start_first_frame_ms_is_gated_on_ios_sim_and_macos_metal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

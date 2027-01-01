@@ -1,16 +1,20 @@
 use std::{iter::Peekable, ops::Range};
 
-use cranpose_ui_graphics::{BlendMode, Rect, expand_rect};
+use cranpose_ui_graphics::{BlendMode, Rect};
 
-use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
+use super::{
+    Batch, GlyphLane, Item, PassItems, PassPrep, PassScratch, SegmentRun, overlay_batches::slot_at,
+};
 use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
     render::{
-        GlyphDrawCmd, GpuRenderer, blend_modes::supported_layer_blend_mode, scissor_rect_for_rect,
+        GlyphCmdSink, GlyphDrawCmd, GpuRenderer, TargetRect,
+        blend_modes::supported_layer_blend_mode,
     },
-    rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
+    rrect_shadow::{ShadowInstance, append_shadow_instances},
     scene::TextDraw,
+    scissor::target_rect_union,
 };
 
 // The items drawn beside the arena chunk's shapes: images and texts, held
@@ -33,7 +37,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     pub(super) fn image_items(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -78,7 +82,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     fn image_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
@@ -118,37 +122,43 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     pub(super) fn shadow_run(
         &mut self,
         renderer: &mut GpuRenderer,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) {
         let start = scratch.shadow_instances.len();
-        let lane = self.take_shadows(items, run, &mut scratch.shadow_instances);
+        let (lane, reach) = self.take_shadows(items, run, &mut scratch.shadow_instances);
         let end = scratch.shadow_instances.len();
         if start == end {
             return;
         }
         let instances = start as u32..end as u32;
         let ahead = matches!(lane, ShadowLane::Ahead);
-        if ahead && self.join_shadows_ahead(run, instances.clone()) {
-            return;
+        if ahead && let Some(joined) = self.join_shadows_ahead(run, instances.clone(), reach) {
+            let place = scratch.shadow_instances[joined as usize].place;
+            return ShadowInstance::put(&mut scratch.shadow_instances[start..end], place);
         }
         let place = match lane {
             ShadowLane::AfterHeld => self.draw_held(renderer, run.binding, scratch),
-            ShadowLane::Ahead => self.open_place(renderer).filter(|_| self.depth.is_on()),
+            ShadowLane::Ahead => self.place_ahead(renderer).filter(|_| self.depth.is_on()),
             ShadowLane::AfterPaint => self
                 .cut_open_chunk(renderer, run.binding)
                 .filter(|_| self.depth.is_on()),
         };
         self.unpainted.follow_shadow();
-        let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
+        let place = self.place(place);
         let scissor = run.segment.scissor;
         if let Some(waiting) = renderer.pipelines.shadows_stand_in(self.depth) {
+            let uniform_slot = slot_at(renderer, run.binding, run.viewport, place);
             let parts = scratch.shadow_instances[start..end].iter();
             let indices = scratch.instant.lay_shadows(parts.map(ShadowInstance::part));
             let draw = InstantDraw::shadows(uniform_slot, indices, scissor, waiting);
             return self.batches.push(Batch::Instant(None, draw));
         }
+        if let Some(place) = place {
+            ShadowInstance::put(&mut scratch.shadow_instances[start..end], place as f32);
+        }
+        let uniform_slot = slot_at(renderer, run.binding, run.viewport, None);
         if ahead {
             self.unpainted.draw_shadows(uniform_slot, run.viewport);
         }
@@ -156,69 +166,77 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             instances,
             uniform_slot,
             scissor,
+            reach,
         });
     }
 
     // Appends the instances of the run of shadows at the head of `items`
     // and says where they draw: after the held draws they overlap, ahead of
     // the open chunk's records since its last cut when they miss them, else
-    // after the chunk's paint so far.
+    // after the chunk's paint so far. Returns the pixels they can colour too.
     fn take_shadows(
         &self,
-        items: &mut Peekable<impl Iterator<Item = Item<'s>>>,
+        items: &mut Peekable<PassItems<'s>>,
         run: &SegmentRun<'s, '_>,
         instances: &mut Vec<ShadowInstance>,
-    ) -> ShadowLane {
+    ) -> (ShadowLane, Option<TargetRect>) {
         let scale = run.segment.scale;
         let mut clear = !self.held.full();
-        let asks_held = !self.held.is_empty();
-        let known_miss = self.unpainted.known_miss();
-        let mut ahead = known_miss.unwrap_or(true);
+        let mut ahead = true;
+        let mut reached = None;
         while let Some(&Item::RRectShadow(draw)) = items.peek() {
             items.next();
-            append_shadow_instances(draw, (scale, run.segment.transform), instances);
-            if !(clear && (asks_held || ahead && known_miss.is_none())) {
+            let area = append_shadow_instances(draw, (scale, run.segment.transform), instances);
+            let Some(reach) = area.and_then(|area| run.viewport.quad_pixels(area)) else {
                 continue;
-            }
-            let reach = rrect_shadow_bounds(draw, scale).and_then(|bounds| {
-                scissor_rect_for_rect(expand_rect(bounds, 1.0 / scale), scale, run.viewport)
-            });
-            clear = clear && reach.is_none_or(|reach| !self.held.overlaps(reach));
-            ahead = ahead && reach.is_none_or(|reach| self.unpainted.misses(reach));
+            };
+            clear = clear && !self.held.overlaps(reach);
+            ahead = ahead && self.unpainted.misses(reach);
+            reached = Some(reached.map_or(reach, |before| target_rect_union(before, reach)));
         }
-        match (clear, ahead) {
+        let lane = match (clear, ahead) {
             (false, _) => ShadowLane::AfterHeld,
             (true, true) => ShadowLane::Ahead,
             (true, false) => ShadowLane::AfterPaint,
-        }
+        };
+        (lane, reached)
     }
 
     // Adds the shadow instances `instances`, drawn ahead of the open chunk's
     // records, to the last batch when it holds the shadows drawn ahead of
-    // them before under the same viewport and scissor. Returns whether it did.
-    fn join_shadows_ahead(&mut self, run: &SegmentRun<'s, '_>, instances: Range<u32>) -> bool {
-        let Some(slot) = self.unpainted.shadow_slot(run.viewport) else {
-            return false;
-        };
+    // them before under the same viewport and scissor. Returns the first
+    // instance of that batch if it did.
+    fn join_shadows_ahead(
+        &mut self,
+        run: &SegmentRun<'s, '_>,
+        instances: Range<u32>,
+        reach: Option<TargetRect>,
+    ) -> Option<u32> {
+        let slot = self.unpainted.shadow_slot(run.viewport)?;
         match self.batches.last_mut() {
             Some(Batch::Shadows {
                 instances: last,
                 uniform_slot,
                 scissor,
+                reach: reached,
             }) if *uniform_slot == slot
                 && *scissor == run.segment.scissor
                 && last.end == instances.start =>
             {
                 last.end = instances.end;
-                true
+                *reached = reached
+                    .zip(reach)
+                    .map(|(before, reach)| target_rect_union(before, reach));
+                Some(last.start)
             }
-            _ => false,
+            _ => None,
         }
     }
 
     /// Draws one text as glyphs when its glyphs are in the atlas, held to
     /// join the previous glyph batch, else as image quads joining the
     /// previous src-over image batch.
+    #[inline(never)]
     pub(super) fn text_item(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -229,17 +247,31 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         self.finish_tail_glyph_batch(run.binding, scratch);
         let glyph_start = scratch.glyph_cmds.len();
         let instance_start = scratch.glyph_instances.plain.len();
-        let viewport = self.text_viewport(renderer, run);
+        let viewport = &run.viewport;
+        let merge_from = if viewport.transform.is_identity() {
+            self.held
+                .front_merge_start(glyph_start, run.slot.as_ref())
+                .unwrap_or(glyph_start)
+        } else {
+            glyph_start
+        };
         let mut parts = renderer.draw_parts();
+        let mut sink = GlyphCmdSink::with_merge_from(&mut scratch.glyph_cmds, merge_from);
+        sink.slot = run.slot.as_ref();
         let drew_glyphs = parts.text.append_text_glyph_draws(
             (text, geometry),
             (viewport, self.depth),
             run.segment.scale,
             &mut scratch.glyph_instances,
-            &mut scratch.glyph_cmds,
+            &mut sink,
             &mut parts.upload,
         );
+        let merged = sink.merged_packed();
         scratch.place_glyphs((instance_start, glyph_start), run);
+        if let Some((xy, wh)) = merged {
+            self.held.hold_merged_front_packed(xy, wh);
+            return Ok(());
+        }
         if drew_glyphs {
             let glyph_end = scratch.glyph_cmds.len();
             if glyph_start < glyph_end {
@@ -248,7 +280,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 match self.held.place_glyphs(&scratch.glyph_cmds[held.clone()]) {
                     GlyphLane::Front => {}
                     GlyphLane::Behind => {
-                        self.held.hold_behind(&scratch.glyph_cmds[held]);
+                        let behind = &scratch.glyph_cmds[held];
+                        self.held
+                            .hold_behind(behind.iter().map(GlyphDrawCmd::bounds));
                         let glyphs = &mut scratch.glyph_instances;
                         glyphs.hold_behind(&mut scratch.glyph_cmds, at);
                         return Ok(());
@@ -260,10 +294,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                         held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
                     }
                 }
-                self.held.hold(
-                    held.clone(),
-                    scratch.glyph_cmds[held].iter().map(GlyphDrawCmd::bounds),
-                );
+                let added = &scratch.glyph_cmds[held.clone()];
+                if added.iter().any(|cmd| !cmd.takes_shared_plain()) {
+                    self.held.note_non_plain_front();
+                }
+                self.held.hold(held, added.iter().map(GlyphDrawCmd::bounds));
             }
             return Ok(());
         }

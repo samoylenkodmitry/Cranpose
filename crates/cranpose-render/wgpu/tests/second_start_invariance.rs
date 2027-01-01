@@ -95,7 +95,7 @@ fn offscreen_effect_card(
 }
 
 fn large_flat_glass() -> Glass {
-    Glass::regular()
+    Glass::frosted()
         .shape(LiquidShape::RoundedRect(12.0))
         .no_clip()
         .shadow(false)

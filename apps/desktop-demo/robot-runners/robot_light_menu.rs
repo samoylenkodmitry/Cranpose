@@ -7,7 +7,6 @@ use cranpose::{
 };
 use cranpose_foundation::text::TextFieldState;
 use cranpose_ui::{
-    local_on_light_surface,
     text::{AnnotatedString, TextStyle, TextUnit},
 };
 use image::RgbaImage;
@@ -96,20 +95,17 @@ fn content() {
                 Modifier::empty().absolute_offset(34.0, 108.0),
                 ghost,
             );
-            cranpose_core::CompositionLocalProvider(
-                [local_on_light_surface().provides(true)],
-                || {
-                    let state = cranpose_core::remember(|| TextFieldState::new(TEXT))
-                        .with(TextFieldState::clone);
-                    AccentField(
-                        state,
-                        Modifier::empty()
-                            .absolute_offset(FIELD_X, FIELD_Y)
-                            .size(Size {
-                                width: 420.0,
-                                height: 60.0,
-                            }), (text_style(), Color(0.965, 0.208, 0.557, 1.0)));
-                },
+            let state = cranpose_core::remember(|| TextFieldState::new(TEXT))
+                .with(TextFieldState::clone);
+            AccentField(
+                state,
+                Modifier::empty()
+                    .absolute_offset(FIELD_X, FIELD_Y)
+                    .size(Size {
+                        width: 420.0,
+                        height: 60.0,
+                    }),
+                (text_style(), Color(0.965, 0.208, 0.557, 1.0)),
             );
         },
     );

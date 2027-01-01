@@ -48,13 +48,12 @@ fn a_lockout_fails() {
 
 #[test]
 fn the_credential_screen_unlocks_only_on_ok() {
-    assert_eq!(confirmed(-1), DeviceAuthOutcome::Unlocked);
-    assert_eq!(confirmed(0), DeviceAuthOutcome::Cancelled);
-    assert_eq!(confirmed(1), DeviceAuthOutcome::Cancelled);
-}
-
-#[test]
-fn the_credential_request_is_not_a_picker_request() {
-    // CranposeActivity's pickers own every code under REQUEST_BASE.
-    assert_ne!(CONFIRM_CREDENTIAL_REQUEST & !0xFFFF, 0x0C9A_0000);
+    // RESULT_OK, RESULT_CANCELED, RESULT_FIRST_USER.
+    for (code, expected) in [
+        (-1, DeviceAuthOutcome::Unlocked),
+        (0, DeviceAuthOutcome::Cancelled),
+        (1, DeviceAuthOutcome::Cancelled),
+    ] {
+        assert_eq!(outcome(KIND_CONFIRM_CREDENTIAL, code), expected);
+    }
 }

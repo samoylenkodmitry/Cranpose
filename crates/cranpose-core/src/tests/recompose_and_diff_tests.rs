@@ -348,8 +348,7 @@ fn apply_child_diff(
     applier: &mut MemoryApplier,
     runtime: &Runtime,
     parent_id: NodeId,
-    previous: Vec<NodeId>,
-    new_children: Vec<NodeId>,
+    new_children: &[NodeId],
 ) -> Vec<Operation> {
     let handle = runtime.handle();
     let (composer, slots_host, applier_host) =
@@ -357,9 +356,10 @@ fn apply_child_diff(
     composer.push_parent(parent_id);
     {
         let mut stack = composer.parent_stack();
-        let frame = stack.last_mut().expect("parent frame available");
-        frame.previous = previous.into();
-        frame.new_children = new_children.into();
+        let mut top = stack.top_mut().expect("parent frame available");
+        for &child in new_children {
+            top.join_made_child(child);
+        }
     }
     composer.pop_parent();
     let mut commands = composer.take_commands();
@@ -410,8 +410,7 @@ fn reorder_keyed_children_emits_moves() {
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c],
-        vec![child_c, child_b, child_a],
+        &[child_c, child_b, child_a],
     );
 
     assert_eq!(
@@ -477,8 +476,7 @@ fn insert_and_remove_emit_expected_ops() {
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b],
-        vec![child_a, child_b, child_c],
+        &[child_a, child_b, child_c],
     );
 
     assert_eq!(insert_ops, vec![Operation::Insert(child_c)]);
@@ -498,8 +496,7 @@ fn insert_and_remove_emit_expected_ops() {
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c],
-        vec![child_a, child_c],
+        &[child_a, child_c],
     );
 
     assert_eq!(remove_ops, vec![Operation::Remove(child_b)]);
@@ -714,8 +711,7 @@ fn child_diff_handles_interleaved_remove_move_and_insert() {
         &mut applier,
         &runtime,
         parent_id,
-        vec![child_a, child_b, child_c, child_d],
-        vec![child_d, child_a, child_e, child_c],
+        &[child_d, child_a, child_e, child_c],
     );
 
     assert_eq!(

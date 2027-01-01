@@ -7,7 +7,9 @@ all-features = true
 
 [advisories]
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is the format of the dictionaries that hyphenation reads; the build script of cranpose-text writes them, and its authors call the version complete" },
+]
 
 [licenses]
 allow = [

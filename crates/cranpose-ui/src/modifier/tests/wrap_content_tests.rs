@@ -125,7 +125,7 @@ fn leaf_in_small_box(modifier: Modifier) -> Result<(Rect, Point), NodeError> {
         Modifier::empty().size_points(100.0, 50.0),
         Rc::new(BoxMeasurePolicy::new(Alignment::TOP_START, false)),
     );
-    root.children.push(leaf);
+    cranpose_core::Node::insert_child(&mut root, leaf);
     let root = applier.create(Box::new(root));
     let applier = ApplierHandle::new(applier);
     measure_layout(

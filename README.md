@@ -20,6 +20,7 @@ Add Cranpose screens to an existing Android Compose or UIKit app, or place nativ
 controls inside a Cranpose screen.
 
 [Cranpose Guide](https://samoylenkodmitry.github.io/Cranpose/?tab=guide) ·
+[Services and patterns](docs/services.md) ·
 [Performance results](https://samoylenkodmitry.github.io/Cranpose/?tab=performance) ·
 [API reference](https://docs.rs/cranpose/latest/cranpose/) ·
 [Project template](https://github.com/samoylenkodmitry/cranpose-showcase) ·
@@ -146,11 +147,12 @@ covers [ownership](docs/guide.md#ownership), [state](docs/guide.md#state),
 ### First build
 
 1. Install a C toolchain. On macOS run `xcode-select --install`. On Ubuntu or
-   Debian run `sudo apt install build-essential`. On Windows x64 install
-   **Visual Studio Build Tools** with **Desktop development with C++** and
-   **C++ ATL for x64/x86 (Latest MSVC)**. The
+   Debian run `sudo apt install build-essential curl git spirv-tools`. On
+   Windows x64 install **Visual Studio Build Tools** with **Desktop development
+   with C++** and **C++ ATL for x64/x86 (Latest MSVC)**. The
    [IntelliJ plugin](docs/intellij.md#build-previews-on-windows) checks these
-   parts and installs the missing ones.
+   parts and installs the missing ones. `spirv-tools` on Linux and Xcode on macOS
+   shorten the first start of a release build. A build works without them.
 2. Install Rust from <https://rustup.rs>. On macOS and Linux:
 
    ```sh
@@ -286,7 +288,7 @@ app needs.
 | Animation and custom graphics | `cranpose-animation`, `cranpose-ui-graphics` | [Animation and graphics](docs/guide.md#animation-and-graphics) |
 | Flows and view models | `coroflow`, `cranpose-coroflow` | [Flows](docs/guide.md#flows), [view models](docs/guide.md#view-models) |
 | Screen navigation | `cranpose-navigation` | [Navigation](docs/guide.md#navigation) |
-| HTTP, clipboard, files, camera and device services | `cranpose-services` | [Platform services](docs/guide.md#platform-services) |
+| HTTP, clipboard, files, camera, video and device services | `cranpose-services` | [Services and patterns](docs/services.md) |
 | Desktop windows | `cranpose` | [App windows](docs/guide.md#app-windows) |
 | Accessibility | `cranpose-ui` | [Accessibility](docs/guide.md#accessibility) |
 | UI tests and robot tests | `cranpose-testing` | [Testing](docs/guide.md#testing), [robot tests](docs/guide.md#robot-tests) |

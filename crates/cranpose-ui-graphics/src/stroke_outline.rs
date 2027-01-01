@@ -6,7 +6,9 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    PathContour, Point, Stroke, StrokeCap, StrokeJoin, vector_path::FLATTEN_TOLERANCE,
+    PathContour, Point, Stroke, StrokeCap, StrokeJoin,
+    float::{at_least, at_most, is_finite_positive},
+    vector_path::FLATTEN_TOLERANCE,
     whole::to_i32,
 };
 
@@ -55,7 +57,7 @@ impl StrokeOutline {
 
     // Builds only the two offset sides for a single open non-round-capped
     // contour, returning `Some((pos, neg))` when the polyline has segments so
-    // `PathSlicer::slice_monotone_sides` can slice them without copying into a
+    // `PathSlicer::slice_sides` can slice them without copying into a
     // closed contour. Falls back to `None` for degenerate dot contours.
     pub(crate) fn build_open_sides(
         &mut self,
@@ -63,7 +65,7 @@ impl StrokeOutline {
         stroke: Stroke,
     ) -> Option<(&[Point], &[Point])> {
         let half = stroke.half_width();
-        if half <= 0.0 || !half.is_finite() {
+        if !is_finite_positive(half) {
             return None;
         }
         let (_, last_seg) = self.trace_sides(points, ContourClosure::Open, stroke, half)?;
@@ -95,7 +97,7 @@ impl StrokeOutline {
         stroke: Stroke,
     ) {
         let half = stroke.half_width();
-        if half <= 0.0 || !half.is_finite() {
+        if !is_finite_positive(half) {
             return;
         }
         let is_closed = closure == ContourClosure::Closed;
@@ -113,8 +115,8 @@ impl StrokeOutline {
             push_join(
                 &mut self.pos_side,
                 &mut self.neg_side,
-                last_seg,
-                first_seg,
+                &last_seg,
+                &first_seg,
                 stroke.join,
                 half,
             );
@@ -134,64 +136,46 @@ impl StrokeOutline {
         stroke: Stroke,
         half: f32,
     ) -> Option<(Segment, Segment)> {
-        let is_closed = closure == ContourClosure::Closed;
-        let mut iter = points.iter().copied();
-        let first = iter.next()?;
+        let (&first, rest) = points.split_first()?;
         if !(first.x.is_finite() && first.y.is_finite()) {
             return None;
         }
-
-        let mut prev_seg: Option<Segment> = None;
-        let mut first_seg: Option<Segment> = None;
-        let mut prev_pt = first;
         self.pos_side.clear();
         self.neg_side.clear();
         self.pos_side.reserve(points.len());
         self.neg_side.reserve(points.len());
-
-        let mut push_segment = |seg: Segment| {
-            match prev_seg {
-                None => {
-                    first_seg = Some(seg);
-                    if !is_closed {
-                        let start = cap_offset(seg.start, seg.tangent, -1.0, stroke.cap, half);
-                        self.pos_side.push(offset(start, seg.across));
-                        self.neg_side.push(start - seg.across);
-                    }
+        let closing = (closure == ContourClosure::Closed).then_some(&first);
+        let mut ends: Option<(Segment, Segment)> = None;
+        let mut start = first;
+        for &end in rest.iter().chain(closing) {
+            let Some(segment) = Segment::new(start, end, half) else {
+                // A segment to a point that is not finite has no length either.
+                if !(end.x.is_finite() && end.y.is_finite()) {
+                    return None;
                 }
-                Some(prev) => {
-                    push_join(
-                        &mut self.pos_side,
-                        &mut self.neg_side,
-                        prev,
-                        seg,
-                        stroke.join,
-                        half,
-                    );
-                }
-            }
-            prev_seg = Some(seg);
-        };
-
-        for pt in iter {
-            if !(pt.x.is_finite() && pt.y.is_finite()) {
-                return None;
-            }
-            if pt == prev_pt {
                 continue;
-            }
-            if let Some(seg) = Segment::new(prev_pt, pt, half) {
-                prev_pt = pt;
-                push_segment(seg);
+            };
+            start = end;
+            if let Some((_, last)) = &mut ends {
+                push_join(
+                    &mut self.pos_side,
+                    &mut self.neg_side,
+                    last,
+                    &segment,
+                    stroke.join,
+                    half,
+                );
+                *last = segment;
+            } else {
+                if closing.is_none() {
+                    let cap = cap_offset(segment.start, segment.tangent, -1.0, stroke.cap, half);
+                    self.pos_side.push(offset(cap, segment.across));
+                    self.neg_side.push(cap - segment.across);
+                }
+                ends = Some((segment, segment));
             }
         }
-        if is_closed
-            && prev_pt != first
-            && let Some(seg) = Segment::new(prev_pt, first, half)
-        {
-            push_segment(seg);
-        }
-        first_seg.zip(prev_seg)
+        ends
     }
 
     fn finish_open_polyline(
@@ -266,36 +250,47 @@ fn next_contour_in<'a>(contours: &'a mut Vec<PathContour>, used: &mut usize) -> 
 }
 
 #[derive(Clone, Copy)]
-struct Segment {
+pub(crate) struct Segment {
     start: Point,
-    end: Point,
-    tangent: Point,
-    across: Point,
+    pub(crate) end: Point,
+    pub(crate) tangent: Point,
+    pub(crate) across: Point,
     length: f32,
 }
 
 impl Segment {
+    // `None` for a segment with no length or with a point that is not finite.
     #[inline]
     fn new(start: Point, end: Point, half: f32) -> Option<Self> {
+        let segment = Self::between(start, end, half);
+        is_finite_positive(segment.length).then_some(segment)
+    }
+
+    // A segment with no length has no number for its direction.
+    #[inline]
+    pub(crate) fn between(start: Point, end: Point, half: f32) -> Self {
         let delta = end - start;
         let length = delta.distance();
-        if length <= 0.0 || !length.is_finite() {
-            return None;
-        }
         let inv_length = 1.0 / length;
         let tangent = Point::new(delta.x * inv_length, delta.y * inv_length);
         let across = Point::new(-tangent.y * half, tangent.x * half);
-        Some(Self {
+        Self {
             start,
             end,
             tangent,
             across,
             length,
-        })
+        }
     }
 }
 
-fn cap_offset(point: Point, tangent: Point, dir: f32, cap: StrokeCap, half: f32) -> Point {
+pub(crate) fn cap_offset(
+    point: Point,
+    tangent: Point,
+    dir: f32,
+    cap: StrokeCap,
+    half: f32,
+) -> Point {
     if cap == StrokeCap::Square {
         Point::new(
             point.x + tangent.x * dir * half,
@@ -314,43 +309,93 @@ fn neg(a: Point) -> Point {
     Point::new(-a.x, -a.y)
 }
 
+// How a stroke turns from one segment to the next.
+pub(crate) struct Turn {
+    // The cross product of the two directions, and one more than their dot
+    // product.
+    cross: f32,
+    denom: f32,
+    // From the point between the segments to the corner of their edges.
+    miter: Point,
+    // Whether the inner corner lies on both segments, and the inner end of
+    // each beside the other: past a shorter one, one corner cuts a wedge off.
+    inner_fits: bool,
+}
+
+impl Turn {
+    #[inline]
+    pub(crate) fn between(prev: &Segment, next: &Segment, half: f32) -> Self {
+        let dot = prev.tangent.x * next.tangent.x + prev.tangent.y * next.tangent.y;
+        let cross = prev.tangent.x * next.tangent.y - prev.tangent.y * next.tangent.x;
+        let denom = 1.0 + dot;
+        let inv_denom = 1.0 / denom;
+        Self {
+            cross,
+            denom,
+            miter: Point::new(
+                (prev.across.x + next.across.x) * inv_denom,
+                (prev.across.y + next.across.y) * inv_denom,
+            ),
+            inner_fits: half * cross.abs() * at_least(inv_denom, 1.0)
+                <= at_most(prev.length, next.length),
+        }
+    }
+
+    // From the point between the two segments to the corner on its one side,
+    // the opposite of that to the other, when each side takes one point: a
+    // straight joint, or a miter within its limit whose inner corner lies on
+    // both segments, as a curve's points make it.
+    #[inline]
+    pub(crate) fn single_corner(&self, next: &Segment, join: StrokeJoin) -> Option<Point> {
+        if self.cross.abs() <= 1.0e-6 && self.denom > 1.0 {
+            Some(next.across)
+        } else {
+            (join == StrokeJoin::Miter && self.denom >= MIN_MITER_DENOM && self.inner_fits)
+                .then_some(self.miter)
+        }
+    }
+}
+
+// Joins `prev` to `next` on both sides.
+#[inline]
 fn push_join(
     pos_side: &mut Vec<Point>,
     neg_side: &mut Vec<Point>,
-    prev: Segment,
-    next: Segment,
+    prev: &Segment,
+    next: &Segment,
     join: StrokeJoin,
     half: f32,
 ) {
     let pivot = next.start;
-    let dot = prev.tangent.x * next.tangent.x + prev.tangent.y * next.tangent.y;
-    let cross = prev.tangent.x * next.tangent.y - prev.tangent.y * next.tangent.x;
-    if cross.abs() <= 1.0e-6 && dot > 0.0 {
-        pos_side.push(offset(pivot, next.across));
-        neg_side.push(pivot - next.across);
+    let turn = Turn::between(prev, next, half);
+    if let Some(across) = turn.single_corner(next, join) {
+        pos_side.push(offset(pivot, across));
+        neg_side.push(pivot - across);
         return;
     }
+    let miter = (turn.denom > 1.0e-5).then_some(turn.miter);
+    let inner_fits = turn.inner_fits && miter.is_some();
+    push_corner(
+        (pos_side, neg_side),
+        (prev, next),
+        (turn.cross, turn.denom),
+        (miter, inner_fits),
+        join,
+        half,
+    );
+}
 
-    let denom = 1.0 + dot;
-    let inv_denom = (denom > 1.0e-5).then(|| 1.0 / denom);
-    let miter = inv_denom.map(|inv| {
-        Point::new(
-            (prev.across.x + next.across.x) * inv,
-            (prev.across.y + next.across.y) * inv,
-        )
-    });
-    let inner_fits =
-        inv_denom.is_some_and(|inv| half * cross.abs() * inv <= prev.length.min(next.length));
-    if join == StrokeJoin::Miter
-        && denom >= MIN_MITER_DENOM
-        && inner_fits
-        && let Some(m) = miter
-    {
-        pos_side.push(offset(pivot, m));
-        neg_side.push(pivot - m);
-        return;
-    }
-
+// Joins `prev` to `next`, whose cross and dot products give `cross` and
+// `denom`, where a side takes more than one point.
+fn push_corner(
+    (pos_side, neg_side): (&mut Vec<Point>, &mut Vec<Point>),
+    (prev, next): (&Segment, &Segment),
+    (cross, denom): (f32, f32),
+    (miter, inner_fits): (Option<Point>, bool),
+    join: StrokeJoin,
+    half: f32,
+) {
+    let pivot = next.start;
     // `cross < 0`: pos_side (+across) is outer, neg_side (-across) is inner.
     // `cross > 0`: neg_side (-across) is outer, pos_side (+across) is inner.
     let (outer, inner, outer_a0, outer_a1, outer_m, arc_dir) = if cross < 0.0 {
@@ -387,12 +432,13 @@ fn push_join(
     }
 
     // On the inner side, use the exact miter intersection when it stays
-    // within both adjacent segments; otherwise bevel across the corner.
+    // within both adjacent segments. Otherwise each segment ends at the point
+    // between them: a straight way across the corner turns against the fill
+    // and leaves a hole where one segment is the only one to cover it.
     if inner_fits && let Some(m) = outer_m {
         inner.push(pivot - m);
     } else {
-        inner.push(pivot - outer_a0);
-        inner.push(pivot - outer_a1);
+        inner.extend([pivot - outer_a0, pivot, pivot - outer_a1]);
     }
 }
 

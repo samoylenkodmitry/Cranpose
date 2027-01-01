@@ -1,8 +1,7 @@
 #![cfg(feature = "embedded-default-font")]
 
 use cranpose_render_common::{
-    glyph_mask::GlyphMaskCache,
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
+    glyph_mask::{GlyphMask, GlyphMaskCache},
     text_fonts::TextFonts,
     text_raster::TextRasterRequest,
 };
@@ -11,6 +10,8 @@ use cranpose_ui::text::{
     AppContextTextMeasurer, LineBox, TextStyle, draw_style_line_box, text_style_for_draw_style,
 };
 use cranpose_ui_graphics::{Color, DrawTextMeasurer, DrawTextStyle, Rect, TextMeasurement};
+
+use crate::atlas_glyphs::{AtlasGlyph, atlas_glyphs};
 
 const GLYPH_CACHE_CAPACITY: usize = 512;
 
@@ -57,14 +58,25 @@ fn collect(
     cache: &mut GlyphMaskCache,
 ) -> Vec<AtlasGlyph> {
     let ui_style: TextStyle = text_style_for_draw_style(style);
-    let mut run = Vec::new();
-    collect_solid_text_atlas_run(
+    atlas_glyphs(
         TextRasterRequest::new(&measured.layout, text, rect, &ui_style, Color::WHITE, 1.0),
         cache,
-        &mut run,
     )
-    .expect("a solid single-style run must be atlasable");
-    run
+    .expect("a solid single-style run must be atlasable")
+}
+
+// The mask of `glyph` of `measured`, from `cache` or drawn again.
+fn mask_again<'a>(
+    cache: &'a mut GlyphMaskCache,
+    glyph: &AtlasGlyph,
+    measured: &Measured,
+) -> Option<&'a GlyphMask> {
+    let typeface = measured
+        .layout
+        .typefaces()
+        .iter()
+        .find(|typeface| typeface.content_hash() == glyph.key.font_hash)?;
+    cache.mask_of(glyph.key, typeface)
 }
 
 #[test]
@@ -152,7 +164,7 @@ fn a_glyph_placed_after_a_full_cache_pushed_its_mask_out_finds_its_mask_again() 
     let mut cache = GlyphMaskCache::with_capacity_at_least_one(2);
     let run = collect(rect, "ABCA", &measured, &style, &mut cache);
     let last = run.last().expect("the text places glyphs");
-    let mask = cache.mask_under(&last.key, measured.layout.typefaces());
+    let mask = mask_again(&mut cache, last, &measured);
     assert_eq!(mask.map(|mask| mask.width), Some(last.width));
 }
 
@@ -164,7 +176,7 @@ fn a_glyph_placed_after_large_masks_pushed_its_mask_out_finds_its_mask_again() {
         GlyphMaskCache::with_capacity_at_least_one(GLYPH_CACHE_CAPACITY).with_most_bytes(1);
     let run = collect(rect, "ABCA", &measured, &style, &mut cache);
     let last = run.last().expect("the text places glyphs");
-    let mask = cache.mask_under(&last.key, measured.layout.typefaces());
+    let mask = mask_again(&mut cache, last, &measured);
     assert_eq!(mask.map(|mask| mask.width), Some(last.width));
     assert_eq!(cache.stats().entries, 1);
 }
@@ -183,7 +195,7 @@ fn a_title_drawn_at_every_size_keeps_the_masks_its_bytes_have_room_for() {
         assert!(stats.bytes <= MOST_BYTES, "{size}: {} bytes", stats.bytes);
         // The masks of the last title stay for its next frame.
         for glyph in &run {
-            let mask = cache.mask_under(&glyph.key, measured.layout.typefaces());
+            let mask = mask_again(&mut cache, glyph, &measured);
             assert!(mask.is_some(), "{size}");
         }
         assert_eq!(cache.stats().misses, stats.misses, "{size}");

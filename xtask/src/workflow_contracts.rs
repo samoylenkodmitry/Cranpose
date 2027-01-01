@@ -24,7 +24,7 @@ const RELEASE_ASSETS: [&str; 3] = [
     "cranpose-demo-windows-x86_64.zip",
     "apps/android-demo/android/app/build/outputs/apk/release/app-release.apk",
 ];
-const PULL_REQUEST_RECIPES: [&str; 8] = [
+const PULL_REQUEST_RECIPES: [&str; 11] = [
     "fmt-check",
     "typos",
     "versions",
@@ -33,14 +33,15 @@ const PULL_REQUEST_RECIPES: [&str; 8] = [
     "doc",
     "clippy-wasm",
     "web",
+    "clippy-ios",
+    "clippy-android",
+    "clippy-windows",
 ];
-const HEAVY_AND_NIGHTLY_RECIPES: [&str; 13] = [
+const HEAVY_AND_NIGHTLY_RECIPES: [&str; 11] = [
     "test",
     "test-forks",
     "clippy",
-    "clippy-ios",
     "watchos",
-    "clippy-android",
     "robot-linux-fast",
     "test-watchos",
     "test-localization",
@@ -329,6 +330,8 @@ fn pushes_go_first(
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
     const NIGHT: &str = "cranpose-night";
+    // The Macs whose Xcode can test in a simulator, which not each of them can.
+    const SIMULATOR: &str = "ios-simulator";
     const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
@@ -343,13 +346,13 @@ fn pushes_go_first(
                     _ => None,
                 };
                 let asks = match by_hour {
-                    Some(label) => labels.contains(&label.as_str()),
+                    Some(label) => labels.contains(&label.as_str()) || labels.contains(&SIMULATOR),
                     None => !labels.contains(&NIGHT),
                 };
                 if labels.contains(&system) && !asks {
                     problems.push(format!(
                         "{file}: {name} asks for a wrong {system} runner: the nightly's jobs take \
-                         those of nightly_labels.sh, and no other job takes `{NIGHT}`"
+                         those of nightly_labels.sh or `{SIMULATOR}`, and no other job takes `{NIGHT}`"
                     ));
                 }
             }
@@ -885,13 +888,14 @@ fn provisioning(
             ));
         }
     }
-    ndk_version(root, heavy, release, problems)
+    let publish = workflows.named("publish.yml")?;
+    ndk_version(root, heavy, [release, publish], problems)
 }
 
 fn ndk_version(
     root: &Path,
     heavy: &Workflow,
-    release: &Workflow,
+    by_script: [&Workflow; 2],
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
     let android_env = root.join("scripts/ci/android_env.sh");
@@ -910,14 +914,16 @@ fn ndk_version(
         .jobs()
         .flat_map(|(_, job)| runs(job))
         .any(|run| run.contains(&format!("sdkmanager \"ndk;{version}\"")));
-    let release_installs = release
-        .jobs()
-        .flat_map(|(_, job)| runs(job))
-        .any(|run| run.contains(&format!("install_android_ndk.sh {version}")));
-    if !heavy_installs || !release_installs {
+    let scripts_install = by_script.iter().all(|workflow| {
+        workflow
+            .jobs()
+            .flat_map(|(_, job)| runs(job))
+            .any(|run| run.contains(&format!("install_android_ndk.sh {version}")))
+    });
+    if !heavy_installs || !scripts_install {
         problems.push(format!(
-            "scripts/ci/android_env.sh points at NDK {version}; heavy-selfhosted.yml and release.yml \
-             must install that version"
+            "scripts/ci/android_env.sh points at NDK {version}; heavy-selfhosted.yml, release.yml \
+             and publish.yml must install that version"
         ));
     }
     Ok(())

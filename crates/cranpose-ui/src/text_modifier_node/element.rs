@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
 use cranpose_foundation::{ModifierNodeElement, NodeCapabilities, WeakNodeHandle};
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use cranpose_text::PlainTextStyleKey;
 
 use super::TextModifierNode;
 use crate::{
@@ -30,17 +32,13 @@ pub struct TextModifierElement {
 impl TextModifierElement {
     /// A text laid out on `density`'s device pixel grid, the composition's
     /// [`crate::density::density`] where a `Text` is composed.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "Compose's Text takes its style by value; the function shares it without a copy"
-    )]
     pub fn new(
         text: AnnotatedString,
         style: TextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) -> Self {
-        Self::with_shared_style(text, shared_text_style(&style), options, density)
+        Self::with_shared_style(text, shared_text_style_owned(style), options, density)
     }
 
     // `Self::new` for a style `shared_text_style` already shared.
@@ -87,7 +85,29 @@ const SHARED_TEXT_STYLES: usize = 16;
 // full only where it is equal.
 pub(crate) struct RecentTextStyle {
     settings: u32,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    plain: Option<PlainTextStyleKey>,
     style: SharedTextStyle,
+}
+
+#[cold]
+#[inline(never)]
+fn styles_equal(a: &TextStyle, b: &TextStyle) -> bool {
+    a == b
+}
+
+impl RecentTextStyle {
+    #[inline]
+    fn matches(&self, settings: u32, style: &TextStyle) -> bool {
+        if self.settings != settings {
+            return false;
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(plain) = self.plain {
+            return plain.matches_style(style);
+        }
+        styles_equal(&self.style, style)
+    }
 }
 
 // The size, color and weight of `style` folded in one word.
@@ -108,8 +128,86 @@ fn common_settings(style: &SpanStyle) -> u32 {
     size ^ color.rotate_left(4) ^ weight
 }
 
-// The text styles recently composed, which [`shared_text_style`] shares.
-pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STYLES>;
+// The text styles recently composed, which [`shared_text_style`] shares, with
+// a direct-mapped slot hint so alternating styles hit on the first probe
+// without swapping `RecentValues::order`.
+pub(crate) struct RecentTextStyles {
+    recent: RecentValues<RecentTextStyle, SHARED_TEXT_STYLES>,
+    hint: [u8; 8],
+}
+
+impl RecentTextStyles {
+    pub(crate) const fn new() -> Self {
+        Self {
+            recent: RecentValues::new(),
+            hint: [u8::MAX; 8],
+        }
+    }
+
+    #[inline]
+    fn bucket(settings: u32) -> usize {
+        ((settings ^ (settings >> 16)) & 7) as usize
+    }
+
+    #[inline]
+    fn find_hint_with_plain(
+        &self,
+        settings: u32,
+        style: &TextStyle,
+    ) -> Option<(SharedTextStyle, bool)> {
+        let slot = self.hint[Self::bucket(settings)];
+        let kept = self.recent.get(slot)?;
+        if kept.settings != settings {
+            return None;
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        if let Some(plain) = kept.plain {
+            return plain
+                .matches_style(style)
+                .then(|| (kept.style.clone(), true));
+        }
+        styles_equal(&kept.style, style).then(|| (kept.style.clone(), false))
+    }
+
+    #[inline]
+    fn find_hint(&self, settings: u32, style: &TextStyle) -> Option<SharedTextStyle> {
+        self.find_hint_with_plain(settings, style)
+            .map(|(kept, _)| kept)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
+        let bucket = Self::bucket(settings);
+        let slot = self.hint[bucket];
+        if let Some(kept) = self.recent.get(slot)
+            && kept.matches(settings, style)
+        {
+            return kept.style.clone();
+        }
+        if let Some(slot) = self.recent.find_slot(|kept| kept.matches(settings, style)) {
+            self.hint[bucket] = slot;
+            if let Some(kept) = self.recent.get(slot) {
+                return kept.style.clone();
+            }
+        }
+        self.insert_slow(bucket, settings, style)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_slow(&mut self, bucket: usize, settings: u32, style: &TextStyle) -> SharedTextStyle {
+        let shared = SharedTextStyle::new(style.clone());
+        let slot = self.recent.keep_slot(RecentTextStyle {
+            settings,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            plain: style.plain_key(),
+            style: shared.clone(),
+        });
+        self.hint[bucket] = slot;
+        shared
+    }
+}
 
 // `style` shared with the texts recently composed with an equal one, so a
 // screen of texts in a few styles keeps a few copies, not one a text, and
@@ -119,16 +217,97 @@ pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STY
 // some 300 bytes, which a move would copy at each text composed.
 pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
     let settings = common_settings(&style.span_style);
-    crate::thread_state::with(|state| {
-        let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| kept.settings == settings && *kept.style == *style) {
-            return kept.style.clone();
+    if let Some(Some(kept)) = crate::thread_state::try_with(|state| {
+        state.recent_text_styles.borrow().find_hint(settings, style)
+    }) {
+        return kept;
+    }
+    shared_text_style_slow(settings, style)
+}
+
+const _: () = assert!(
+    !std::mem::needs_drop::<(
+        cranpose_text::ParagraphStyle,
+        Option<cranpose_ui_graphics::Color>,
+        Option<f32>,
+        TextUnit,
+        Option<cranpose_text::FontWeight>,
+        Option<cranpose_text::FontStyle>,
+        Option<cranpose_text::FontSynthesis>,
+        Option<cranpose_text::BaselineShift>,
+        Option<cranpose_text::TextGeometricTransform>,
+        Option<cranpose_text::TextDecoration>,
+        Option<cranpose_text::Shadow>,
+        Option<cranpose_text::PlatformSpanStyle>,
+        Option<cranpose_text::TextDrawStyle>,
+    )>(),
+    "all remaining TextStyle fields have no drop glue"
+);
+
+#[cfg(debug_assertions)]
+#[inline]
+fn style_is_trivial_to_drop(style: &TextStyle) -> bool {
+    let TextStyle {
+        span_style,
+        paragraph_style: _,
+    } = style;
+    let SpanStyle {
+        color: _,
+        brush,
+        alpha: _,
+        font_size: _,
+        font_weight: _,
+        font_style: _,
+        font_synthesis: _,
+        font_family,
+        font_feature_settings,
+        letter_spacing: _,
+        baseline_shift: _,
+        text_geometric_transform: _,
+        locale_list,
+        background: _,
+        text_decoration: _,
+        shadow: _,
+        platform_style: _,
+        draw_style: _,
+    } = span_style;
+    brush.is_none()
+        && font_family.is_none()
+        && font_feature_settings.is_none()
+        && locale_list.is_none()
+}
+
+// Like `shared_text_style`, taking ownership of `style` so plain-key hits skip
+// `TextStyle` drop glue and generic `Text<S>` entry points carry none.
+pub(crate) fn shared_text_style_owned(style: TextStyle) -> SharedTextStyle {
+    let settings = common_settings(&style.span_style);
+    if let Some(Some((kept, is_plain))) = crate::thread_state::try_with(|state| {
+        state
+            .recent_text_styles
+            .borrow()
+            .find_hint_with_plain(settings, &style)
+    }) {
+        if is_plain {
+            #[cfg(debug_assertions)]
+            debug_assert!(
+                style_is_trivial_to_drop(&style),
+                "PlainTextStyleKey::matches_style guarantees trivial drop"
+            );
+            std::mem::forget(style);
         }
-        let style = SharedTextStyle::new(style.clone());
-        recent
-            .keep(RecentTextStyle { settings, style })
-            .style
-            .clone()
+        return kept;
+    }
+    shared_text_style_slow(settings, &style)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_text_style_slow(settings: u32, style: &TextStyle) -> SharedTextStyle {
+    crate::thread_state::with(|state| {
+        state
+            .recent_text_styles
+            .borrow_mut()
+            .lookup_or_insert(settings, style)
     })
 }
 

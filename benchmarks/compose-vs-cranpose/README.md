@@ -39,6 +39,8 @@ model with every comparison because frame capacity varies by device.
 | `feed` | Endless `LazyColumn` of post cards that auto-scrolls. Each card has an avatar, 6 text blocks, a 24-bar gradient chart, and wrapping rows of chips and counters. Stable keys and content types. | 4 cards per row, everything at 0.3× size, 12,000 dp/s | Lazy composition, text layout |
 | `ticker` | Quote rows each read the frame time and recompose: price and percent text change, and the bar width changes. | 72 rows | Recomposition, text shaping |
 | `particles` | One canvas draws circles and rounded squares at positions computed from the frame time, read in the draw phase only. | 20,000 shapes | Draw recording, GPU fill |
+| `counters` | One canvas draws a grid of numbers, large dark and small pale ones by turns, all of them new in each frame. The Cranpose app alone draws it, for the steady-frame ledger. | 24 × 60 numbers | First drawing of a text |
+| `article` | Columns of long paragraphs, no two alike, scroll down and up as one page. A frame moves every text and changes none. The Cranpose app alone draws it, for the steady-frame ledger. | 2 columns of paragraphs of 400 characters, everything at 0.5× size, 600 dp/s | Long texts that move |
 | `layers` | Tiles with text rotate, scale and fade through a graphics layer block that reads the frame time. Nothing recomposes or redraws. | 12 × 22 tiles | Animated transformed layers |
 | `blurs` | Cards each sit in a foreground blur layer whose radius follows the frame time inside the graphics-layer block, so every frame misses the blur cache. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur batch misses |
 | `blur_shader` | Cards chain a foreground blur with a rotated runtime tint shader inside the graphics-layer block, so every frame misses the cache and batches both blur and shader atlas passes. The Cranpose app alone draws it for the steady-frame ledger. | 4 × 6 cards | Foreground blur then shader batching |
@@ -50,6 +52,7 @@ model with every comparison because frame capacity varies by device.
 | `deep` | The same width animation over 40 levels nested inside one another, each with a row of wrapping chips. | 40 levels × 6 chips | Deep relayout |
 | `deep_layer` | `deep`, with every level in a static rotated graphics layer. | 40 levels × 6 chips | Relayout under nested layers |
 | `charts` | A grid of charts drawn from a frame index, read in the draw phase only. Each chart fills the band between two series that cross, draws a gauge (a track ring and the arc of its value), strokes both series (one with round joins) and strokes a dashed target line. The Cranpose and Compose apps alone draw it. | 28 charts × 200 points | Path fills, strokes and dashes |
+| `flings` | A lazy grid or a staggered grid of a million small cards takes a fling each second, or a pager of them turns a page each second. A fling follows one curve in both apps. The Cranpose and Compose apps alone draw it. | 4 columns, 6000 dp/s | Items that enter and leave during a fling |
 | `workspace` | GPUI trading workspace: quote subscriptions, watchlist, chart, order book, trades and statistics. | 200 symbols, 16 hidden subscriptions | Text updates, clipping, scrolling and hover |
 | `gauntlet` | Every stage at once (below). Advances a frame index each frame, never wall time. | tier 5 | Composition, layout, intrinsics, text, images, paths, shadows, layers |
 | `wall` | The still wall (below): thousands of tiles that never change, a clock line whose text changes and a cursor outline that moves. Desktop and browser apps. | tier 20 | What a frame costs when almost nothing on the screen changes |
@@ -64,9 +67,15 @@ Knobs:
   alpha at 1;
 - `blurs` (`blur_shader` / `backdrop_hit` / `backdrop_miss`): `--ei tcols` and `--ei trows` (default 6 × 11 cards);
 - `shadows`: `--ei tcols` and `--ei trows` (default 6 × 11 cards);
+- `counters`: `--ei tcols` and `--ei trows` (default 6 × 11 numbers);
+- `article`: `--ei fcols`, `--ei rows` (the paragraphs of a column, 30 by default),
+  `--ei glyphs` (the characters of a paragraph), `--ef ui` and `--ef speed`;
 - `grid` and `grid_layer`: `--ei rows` and `--ei cols`;
 - `deep` and `deep_layer`: `--ei depth` and `--ei chips`;
 - `charts`: `--ei charts` and `--ei points` (default 12 charts of 100 points);
+- `flings`: `--es mode grid`, `staggered` or `pager` (default `grid`), `--ei fcols`,
+  `--ef speed` for the speed at which a fling starts, and `--ei rows` for the
+  lines of cards on a page of the pager;
 - `workspace`: `--es mode quotes`, `scroll` or `hover` (default `quotes`);
 - `--ez still true` holds the feed still, or starts the workspace at tick zero
   with its stream, automatic scrolling and synthetic hover stopped;
@@ -551,6 +560,12 @@ desired → present are each settled for both starts:
 The thresholds are 3% of fps, 3% of CPU per frame and 2 ms. After four pairs
 anything still open is inconclusive.
 
+CPU per frame is judged in cycles where the phone tells them for every leg,
+else in milliseconds. A phone that lowers its clock takes more milliseconds for
+the same work. The milliseconds stay in the data. A rise of them is a loss only
+where every leg of B also showed fewer frames than every leg of A: the phone
+then did not raise its clock in time.
+
 ```bash
 python3 benchmarks/compose-vs-cranpose/ab.py --serial SERIAL --a cranpose-release --b cranpose \
   --scenarios gauntlet,feed,grid --output OUTPUT
@@ -566,7 +581,10 @@ In a round each app starts twice: first with its data cleared, as its install
 leaves it, then a second time. Every leg is one launch measured from its start
 command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
-framework, the first starts and the second starts apart. A slow app runs the
+framework, the first starts and the second starts apart. Clearing the data can
+make the Mi TV Stick's file system write a checkpoint. An app that creates its
+first folder meanwhile waits for it, whatever its framework: 0.4 to 1.8 s in
+five of 32 traced starts, before the code of the app ran. A slow app runs the
 whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
 `desktop.py` on the Mac and `linux.py` measure every app for the same ten
 seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with
@@ -576,10 +594,10 @@ programs, which DevTools' cache clearing and `pm trim-caches` leave. The
 pages are served cacheable, so a second start reads its files, and Chrome the
 code it compiled from them, from the browser's cache, as a site's second visit
 does. Each leg records the app's frame rate and CPU per frame, its
-PSS and the part of it GPU buffers hold (GL and EGL mtrack), and the mean
-clocks of the big cores and the GPU. `--install DIR` first installs each app's
-`APP.apk` from DIR and compiles every app's Java with `speed`, as the Compose
-app's best case.
+PSS and the part of it GPU buffers hold (GL and EGL mtrack), each the mean of
+six readings, and the mean clocks of the big cores and the GPU. `--install DIR`
+first installs each app's `APP.apk` from DIR and compiles every app's Java with
+`speed`, as the Compose app's best case.
 
 ```bash
 python3 benchmarks/compose-vs-cranpose/frameworks.py --serial SERIAL --output OUTPUT
@@ -683,6 +701,12 @@ the launch command. The report reads:
   the first frame with no present, so a slow start, a ramp or a stall cannot
   hide in the mean. When the first poll already holds a full history, frames
   of the launch may be lost and the run says so (`first_poll_full`).
+  `frameworks.py` and `ab.py` count the first frame from the first present with
+  content ([the rule](../../docs/performance_methodology.md#content)). For it
+  they start each new build two or three times more beside `screenwatch/`, about
+  3 s a start on a Mate 20 X. That tool needs a JDK, and a platform and build
+  tools in the Android SDK. `measure.py` alone counts the first present of any
+  kind.
 - **CPU:** every process whose name starts with the app's package, with the
   ticks it spent since it started; the launch stopped the earlier ones, so
   these are the run's, its start included.
@@ -718,6 +742,10 @@ the launch command. The report reads:
   clusters, the phone shell and the battery, plus cooling-device levels,
   every 2 s. Temperature is a result in its own right, not a precondition.
   Runs never wait for the phone to cool.
+- **Accessibility:** whether a service was bound before and after the run, from
+  `dumpsys accessibility`. An app builds its accessibility tree for a bound
+  service, which costs memory and CPU. The Performance tab names the subjects
+  of a start that did not all run in the same state.
 - **Throttling:** the GPU and CPU-cluster clock caps every 0.5 s. A cap below
   the hardware maximum, or a nonzero cooling level, marks the run throttled.
 - **GPU cycles:** on a Mali GPU, `mali_cycles/` reads the GPU-wide active
@@ -731,12 +759,23 @@ the launch command. The report reads:
   read reports no cycles. On the Mate 20 X a pair of tier 10 browser legs ran 44.0 and 49.7
   fps with it, 44.2 and 45.7 without.
 - **CPU:** process and per-thread `utime + stime` from `/proc`.
+- **CPU cycles:** the same time at the clocks of `/proc/PID/task/TID/time_in_state`,
+  which holds a thread's ticks at each clock. Both are read at the run's end. A
+  thread that ended takes its clocks along, and its time stays in the process's.
+  It counts at the mean clock of the process's living threads. `cpu_clock_told`
+  is the share of the time whose clock the kernel told. A run below 0.8 has no
+  cycles, and milliseconds judge it. `cpu_mcycles_by_cores` splits the run's
+  cycles by the cores that share a clock.
 - **Clocks:** the GPU, DDR and three CPU-cluster clocks every 0.5 s. Mali-G76
   has no GPU timestamp queries, so the GPU clock that DVFS chooses is the proxy
   for GPU load. The clock files are the Kirin 980's. Elsewhere only the GPU
   clock is read, from the Mali node `/sys/class/misc/mali0/device/cur_freq`
   (the Pixel 9 Pro's, in kHz), each sample.
-- **Also:** `dumpsys meminfo` after the window, and `gfxinfo` for Compose only
+- **Memory:** the mean of six `dumpsys meminfo` readings after the window, while
+  the app still draws. The Mali driver counts a screen image (9 MB on the Mate)
+  as the app's only while the GPU works on it, so a single reading of one app
+  jumps between two values.
+- **Also:** `gfxinfo` for Compose only
   (HWUI does not see Cranpose's Vulkan surface).
 
 Each scenario runs A B A B, then B A B A. With no cooling pauses, heat and any
@@ -1096,7 +1135,12 @@ drawn `fps`, MangoHud's present rate, and the subject's present mode beside it,
 plus **`cpu_ms_per_frame`**
 (all threads of the app and the X server) and **`gpu_ms_per_frame`** (from
 Linux DRM fdinfo `drm-engine-render`) as the per-frame cost across every
-subject. MangoHud
+subject. A time depends on the clock that the CPU picks. A light screen ran at
+0.75 GHz in one run and at 3 GHz in the next, and its frames took 1.5 and 0.6 ms.
+So `cpu_counters.py` also counts the cycles and the instructions of the app and
+of all it starts, without the kernel and the X server
+(`cpu_mcycles_per_frame` and `cpu_minstructions_per_frame`, in millions). The
+instructions repeat to about 1 %. MangoHud
 0.8.4 starts no log by itself while its HUD is hidden, so the harness starts
 it through MangoHud's control socket (`control=mangohud-%p`, `:logging=1;`)
 the moment the app opens it; `mangohud_from_s` says when its first row came.

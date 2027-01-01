@@ -7,8 +7,8 @@ use cranpose_core::{
 };
 use cranpose_render_common::Renderer;
 use cranpose_ui::{
-    Announcement, CollectionInfo, LiveRegionMode, SemanticsAction, SemanticsNode, SemanticsRole,
-    SemanticsTree, SemanticsWidgetRole, ToggleableState,
+    Announcement, CollectionInfo, LiveRegionMode, SemanticsNode, SemanticsRole, SemanticsTree,
+    SemanticsWidgetRole, ToggleableState,
 };
 
 #[path = "accessibility_details.rs"]
@@ -350,9 +350,7 @@ const _: () = assert!(AccessibilityRole::ALL.len() == AccessibilityRole::RadioGr
 pub(crate) struct AccessibilityElement {
     pub(crate) node_id: NodeId,
     pub(crate) node_generation: u32,
-    pub(crate) canvas_key: Option<u64>,
     pub(crate) label: String,
-    pub(crate) value: Option<String>,
     pub(crate) bounds: AccessibilityRect,
     pub(crate) role: AccessibilityRole,
     pub(crate) clickable: bool,
@@ -363,17 +361,20 @@ pub(crate) struct AccessibilityElement {
     pub(crate) tab_stop: bool,
     pub(crate) focused: bool,
     pub(crate) scroll_parent: Option<NodeId>,
-    pub(crate) collection_item: Option<CollectionItem>,
     pub(crate) details: Option<Box<AccessibilityDetails>>,
 }
 
 impl AccessibilityElement {
     fn identity_key(&self) -> (NodeId, u32, Option<u64>) {
-        (self.node_id, self.node_generation, self.canvas_key)
+        (self.node_id, self.node_generation, self.canvas_key())
     }
 
     pub(crate) fn details(&self) -> &AccessibilityDetails {
         rare(&self.details)
+    }
+
+    pub(crate) fn canvas_key(&self) -> Option<u64> {
+        self.details().canvas_key
     }
 
     /// Whether two elements describe the same control in the same state,
@@ -383,9 +384,7 @@ impl AccessibilityElement {
         let Self {
             node_id,
             node_generation,
-            canvas_key,
             label,
-            value,
             bounds: _,
             role,
             clickable,
@@ -396,12 +395,10 @@ impl AccessibilityElement {
             tab_stop,
             focused,
             scroll_parent,
-            collection_item,
             details,
         } = self;
         *node_id == other.node_id
             && *node_generation == other.node_generation
-            && *canvas_key == other.canvas_key
             && *role == other.role
             && *clickable == other.clickable
             && *selected == other.selected
@@ -411,9 +408,7 @@ impl AccessibilityElement {
             && *tab_stop == other.tab_stop
             && *focused == other.focused
             && *scroll_parent == other.scroll_parent
-            && *collection_item == other.collection_item
             && *label == other.label
-            && *value == other.value
             && *details == other.details
     }
 
@@ -427,9 +422,7 @@ impl Default for AccessibilityElement {
         Self {
             node_id: NodeId::default(),
             node_generation: 0,
-            canvas_key: None,
             label: String::new(),
-            value: None,
             bounds: AccessibilityRect::default(),
             role: AccessibilityRole::StaticText,
             clickable: false,
@@ -440,7 +433,6 @@ impl Default for AccessibilityElement {
             tab_stop: true,
             focused: false,
             scroll_parent: None,
-            collection_item: None,
             details: None,
         }
     }
@@ -531,7 +523,7 @@ where
         return Vec::new();
     }
     let (spare, bounds) = published.placed(shell.scene());
-    let mut projection = Projection::new(spare, bounds);
+    let mut projection = Projection::new(spare, &bounds);
     let Some(semantics_tree) = shell.semantics_tree() else {
         return projection.finish();
     };
@@ -539,7 +531,7 @@ where
     project_node(root, false, Inherited::default(), None, &mut projection);
     let elements = projection.finish();
     #[cfg(debug_assertions)]
-    assert_same_elements(&elements, &project_semantics(root, bounds));
+    assert_same_elements(&elements, &project_semantics(root, &bounds));
     elements
 }
 
@@ -599,6 +591,12 @@ impl<'a> Projection<'a> {
 
     fn finish(mut self) -> Vec<AccessibilityElement> {
         self.elements.truncate(self.written);
+        // Elements pushed one by one leave room for up to as many again. The
+        // one slot left is for an element that a projection writes and drops.
+        let room = self.elements.capacity() - self.written;
+        if room > self.written / 4 + 1 {
+            self.elements.shrink_to(self.written + 1);
+        }
         self.elements
     }
 }
@@ -647,7 +645,7 @@ fn inspector_node(element: AccessibilityElement) -> InspectorNode {
     let value = if details.password {
         "[protected]"
     } else {
-        element.value.as_deref().unwrap_or("")
+        details.value.as_deref().unwrap_or("")
     };
     let mut actions = Vec::new();
     if element.clickable {
@@ -689,7 +687,7 @@ fn inspector_node(element: AccessibilityElement) -> InspectorNode {
     );
     InspectorNode {
         node_id: element.node_id,
-        canvas_key: element.canvas_key,
+        canvas_key: element.canvas_key(),
         bounds: cranpose_ui::Rect {
             x: element.bounds.x,
             y: element.bounds.y,
@@ -715,10 +713,7 @@ fn project_node(
     }
     let inherited = inherited.at(node);
     let first_new = out.written;
-    let clickable = node
-        .actions
-        .iter()
-        .any(|action| matches!(action, SemanticsAction::Click { .. }));
+    let clickable = node.clickable;
     let actionable = clickable || node.details().editable_text;
     let merges = node.merges_accessibility_descendants();
     let boundary = node.is_accessibility_boundary();
@@ -887,10 +882,12 @@ fn number_group(
         (b.x - a.x).abs() >= (b.y - a.y).abs()
     });
     for (index, position) in members.iter().zip(1..) {
-        elements[*index].collection_item = Some(CollectionItem {
-            position,
-            count,
-            horizontal,
+        elements[*index].update_details(|details| {
+            details.collection_item = Some(CollectionItem {
+                position,
+                count,
+                horizontal,
+            });
         });
     }
     let (rows, columns) = if horizontal { (1, count) } else { (count, 1) };
@@ -899,7 +896,7 @@ fn number_group(
         .all(|index| elements[*index].role == AccessibilityRole::RadioButton);
     if let Some(element) = elements
         .iter_mut()
-        .find(|element| element.node_id == group && element.canvas_key.is_none())
+        .find(|element| element.node_id == group && element.canvas_key().is_none())
     {
         element.update_details(|details| {
             details.collection = Some(CollectionInfo {
@@ -963,23 +960,13 @@ fn fill_node_element(
         AccessibilityRole::StaticText
     };
     let spare = std::mem::take(slot);
-    let value = reuse_text(
-        spare.value,
-        node.text
-            .as_deref()
-            .or_else(|| details.editable_text.then_some(label.as_str()))
-            .filter(|_| !details.password)
-            .filter(|value| details.editable_text || !value.is_empty()),
-    );
     let mut element_details = spare.details;
     update_rare(&mut element_details, |held| {
-        fill_node_details(held, node, inherited);
+        fill_node_details(held, node, inherited, &label);
     });
     *slot = AccessibilityElement {
         node_id: node.node_id,
         node_generation: node.node_generation,
-        canvas_key: None,
-        value,
         label,
         bounds: rect,
         role,
@@ -991,7 +978,6 @@ fn fill_node_element(
         tab_stop: true,
         focused: node.focused,
         scroll_parent: None,
-        collection_item: None,
         details: element_details,
     };
 }
@@ -1093,7 +1079,7 @@ pub(crate) fn scroll_container_for<'a>(
     while let Some(id) = parent {
         let candidate = elements
             .iter()
-            .find(|candidate| candidate.node_id == id && candidate.canvas_key.is_none())?;
+            .find(|candidate| candidate.node_id == id && candidate.canvas_key().is_none())?;
         if candidate.details().vertical_scroll.is_some()
             || candidate.details().horizontal_scroll.is_some()
         {
@@ -1130,6 +1116,7 @@ fn project_canvas_children(
         let mut details = spare.details;
         update_rare(&mut details, |held| {
             *held = AccessibilityDetails {
+                canvas_key: Some(child.key),
                 state_description: reuse_text(
                     held.state_description.take(),
                     child.state_description.as_deref(),
@@ -1148,7 +1135,6 @@ fn project_canvas_children(
         });
         *slot = AccessibilityElement {
             node_id: node.node_id,
-            canvas_key: Some(child.key),
             label: reuse_string(spare.label, &child.label),
             bounds: rect,
             role,
@@ -1342,7 +1328,7 @@ fn set_text_selection_counted(
     let Some(node) = find_semantics_node(root, node_id) else {
         return false;
     };
-    let text = node.text.as_deref().unwrap_or("");
+    let text = node.details().text.as_deref().unwrap_or("");
     set_text_selection(
         root,
         node_id,
@@ -1645,7 +1631,7 @@ pub(crate) fn pane_title_announcements(
 ))]
 fn spoken_text(element: &AccessibilityElement) -> String {
     let mut parts = vec![element.label.clone()];
-    if let Some(value) = &element.value
+    if let Some(value) = &element.details().value
         && value != &element.label
     {
         parts.push(value.clone());
@@ -1717,7 +1703,7 @@ fn speaks_the_same(was: &AccessibilityElement, now: &AccessibilityElement) -> bo
     let now_details = now.details();
     let was_details = was.details();
     let same_sources = was.label == now.label
-        && was.value == now.value
+        && was_details.value == now_details.value
         && was_details.state_description == now_details.state_description
         && was_details.error == now_details.error;
     (same_sources || spoken_text(was) == spoken_text(now))
@@ -1768,9 +1754,14 @@ pub(crate) fn find_semantics_node(node: &SemanticsNode, node_id: NodeId) -> Opti
 pub(crate) fn element_with(node_id: NodeId, canvas_key: Option<u64>) -> AccessibilityElement {
     AccessibilityElement {
         node_id,
-        canvas_key,
         label: "Row".into(),
         bounds: AccessibilityRect::new(0.0, 0.0, 10.0, 10.0),
+        details: canvas_key.map(|canvas_key| {
+            Box::new(AccessibilityDetails {
+                canvas_key: Some(canvas_key),
+                ..AccessibilityDetails::NONE
+            })
+        }),
         ..AccessibilityElement::default()
     }
 }
@@ -1943,7 +1934,7 @@ pub(crate) fn voiceover_value(element: &AccessibilityElement) -> Option<String> 
     let mut parts = Vec::new();
     if details.password {
         parts.push("password".to_owned());
-    } else if let Some(value) = &element.value
+    } else if let Some(value) = &element.details().value
         && (element.role.is_text_field() || value != &element.label)
         && !value.trim().is_empty()
     {
@@ -1970,7 +1961,7 @@ pub(crate) fn voiceover_value(element: &AccessibilityElement) -> Option<String> 
     }
     parts.extend(expansion_word(element).map(str::to_owned));
     parts.extend(state_with_error(element));
-    if let Some(item) = element.collection_item {
+    if let Some(item) = element.details().collection_item {
         parts.push(format!("{} of {}", item.position, item.count));
     }
     (!parts.is_empty()).then(|| parts.join(", "))

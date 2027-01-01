@@ -64,7 +64,7 @@ fn render_native_output(
             NativeRedraw::Settled
         }
         SurfaceRenderAction::Retry => {
-            native.window.request_redraw();
+            native.ask_redraw();
             NativeRedraw::Settled
         }
         SurfaceRenderAction::WaitForRecovery => {
@@ -84,9 +84,8 @@ pub(super) fn present_native_frame_owed_while_hidden(
     if let winit::event::WindowEvent::Occluded(occluded) = event
         && occlusion_leaves_a_frame_owed(*occluded)
     {
-        native.surface.forget_presented_images();
         native.surface_dirty = true;
-        native.window.request_redraw();
+        native.ask_redraw();
     }
 }
 
@@ -241,7 +240,7 @@ impl App {
             native_surface(app, native).is_some_and(|surface| surface.frame_schedule().needs_frame);
         if should_chain_no_vsync_redraw(native.frame_interval(app.frame_pacing_mode()), needs_frame)
         {
-            native.window.request_redraw();
+            native.ask_redraw();
         }
         NativeRedraw::Presented
     }
@@ -266,7 +265,7 @@ impl App {
                 let size = native.window.surface_size();
                 Self::resize_native_surface(app, native, size.width, size.height);
                 if surface_reconfigure_requires_redraw(size.width, size.height) {
-                    native.window.request_redraw();
+                    native.ask_redraw();
                 }
                 Err(NativeRedraw::Settled)
             }

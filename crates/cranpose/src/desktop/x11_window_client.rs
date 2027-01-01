@@ -45,6 +45,7 @@ const OVERLAY_STATES: [&[u8]; 3] = [
 pub(super) struct X11WindowClient {
     connection: x11rb::rust_connection::RustConnection,
     root: u32,
+    screen: usize,
 }
 
 #[cfg(all(
@@ -75,6 +76,17 @@ pub(super) struct NativeWindowPlatformProbe {
 #[derive(Default)]
 pub(super) struct NativeWindowPlatformProbe {}
 
+#[cfg(not(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "desktop-x11"
+)))]
+impl NativeWindowPlatformProbe {
+    pub(super) fn answers_after_a_wait(&self) -> bool {
+        false
+    }
+}
+
 #[cfg(all(
     target_os = "linux",
     not(target_arch = "wasm32"),
@@ -97,6 +109,21 @@ impl NativeWindowPlatformProbe {
             X11WindowClientState::Available(client) => Some(f(client)),
             X11WindowClientState::Unavailable => None,
         }
+    }
+
+    // Whether a question about the pointer waits for an X server.
+    pub(super) fn answers_after_a_wait(&self) -> bool {
+        self.probe_x11_window_client(|_| ()).is_some()
+    }
+
+    // Whether the window system keeps no copy of what another window covers
+    // of `window`: an X server does so without a compositor.
+    pub(super) fn loses_what_is_covered(&self, window: &Arc<dyn Window>) -> bool {
+        native_window_x11_id(window).is_some()
+            && self
+                .probe_x11_window_client(X11WindowClient::has_compositor)
+                .flatten()
+                == Some(false)
     }
 
     // Lets `ask` tell the X server something about `window`. A Wayland window
@@ -129,9 +156,22 @@ impl X11WindowClient {
     fn connect() -> Option<Self> {
         use x11rb::connection::Connection;
 
-        let (connection, screen_num) = x11rb::connect(None).ok()?;
-        let root = connection.setup().roots.get(screen_num)?.root;
-        Some(Self { connection, root })
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        Some(Self {
+            connection,
+            root,
+            screen,
+        })
+    }
+
+    // A compositor owns the selection `_NET_WM_CM_S` of its screen.
+    fn has_compositor(&self) -> Option<bool> {
+        use x11rb::protocol::xproto::ConnectionExt;
+
+        let selection = self.atom(format!("_NET_WM_CM_S{}", self.screen).as_bytes())?;
+        let owner = self.connection.get_selection_owner(selection).ok()?;
+        Some(owner.reply().ok()?.owner != x11rb::NONE)
     }
 
     pub(super) fn pointer_state(&self) -> Option<NativeWindowPointerState> {

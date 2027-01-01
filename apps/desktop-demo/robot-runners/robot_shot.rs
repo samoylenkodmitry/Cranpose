@@ -2,6 +2,11 @@ use std::{path::Path, time::Duration};
 
 use cranpose::{Color, Robot, RobotScreenshot};
 
+use crate::robot_exit;
+
+// About the frame of a 60 Hz display.
+const FRAME: Duration = Duration::from_millis(16);
+
 pub(crate) fn save(shot: &RobotScreenshot, directory: &Path, name: &str) {
     let _ = save_checked(&directory.join(name), shot);
 }
@@ -22,6 +27,22 @@ pub(crate) fn settle(robot: &Robot, millis: u64) {
     let _ = robot.wait_for_idle();
     std::thread::sleep(Duration::from_millis(millis));
     let _ = robot.wait_for_idle();
+}
+
+// Runs the frames of `time` on the app's own clock. An animation starts at its
+// first frame, which comes late on a loaded host, so a sleep as long can end
+// before anything has moved.
+pub(crate) fn wait(robot: &Robot, time: Duration) {
+    wait_in_frames(robot, time, FRAME);
+}
+
+// The same in frames of `frame` each, for an app whose frames cost much.
+pub(crate) fn wait_in_frames(robot: &Robot, time: Duration, frame: Duration) {
+    let frames = time.as_millis().div_ceil(frame.as_millis()) as usize;
+    let steps = vec![(frame.as_secs_f32() * 1000.0, false); frames];
+    if let Err(err) = robot.capture_keyframes(1.0, &steps) {
+        robot_exit::fail(robot, &format!("run {frames} frames: {err}"));
+    }
 }
 
 pub(crate) fn color_distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {

@@ -67,9 +67,8 @@ impl SlotTable {
                 return last;
             }
             let sibling = self.groups.get(index)?;
-            let first_parent = (sibling.subtree_node_count > 0)
-                .then(|| self.nodes.get(sibling.node_start as usize))
-                .flatten()
+            let first_parent = self
+                .subtree_first_record_at(index)
                 .map(|record| record.parent_id.get());
             if first_parent == Some(Some(parent)) {
                 let ControlFlow::Continue(()) =

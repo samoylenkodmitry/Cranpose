@@ -610,14 +610,17 @@ pub struct HitStorage {
 impl Scene {
     /// Creates an empty scene with no records and no hit targets.
     pub fn new() -> Self {
-        let mut store = SceneStore::new();
-        store.follow(RecordEvents::LEAVES);
+        // Allocate both `Rc` fields before building the large value fields so
+        // unwind-enabled builds do not stage `store` (~1.5 KiB) or `hits`
+        // (256 B) in stack temporaries and `memcpy` them into `Self`.
+        let holds = SurfaceHolds::default();
+        let diagnostics = Rc::new(RenderDiagnostics::new());
         Self {
             left_nodes: LeftNodes::default(),
-            store,
+            store: SceneStore::new_following(RecordEvents::LEAVES),
             hits: RefCell::default(),
-            holds: SurfaceHolds::default(),
-            diagnostics: Rc::new(RenderDiagnostics::new()),
+            holds,
+            diagnostics,
             layer_moves: 0,
         }
     }

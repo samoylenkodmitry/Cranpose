@@ -311,42 +311,21 @@
             ]);
         });
 
-        function verifiedAssetUrl(path) {
-            if (typeof path !== 'string' || !path.startsWith('assets/')) {
-                throw new Error('The web release manifest is invalid.');
-            }
-            const url = new URL(path, document.baseURI);
-            if (url.origin !== window.location.origin) {
-                throw new Error('The web release manifest points outside this site.');
-            }
-            return url;
-        }
+        // package-web.sh gives the folders of these names their content-addressed
+        // ones. A build without the CPU module has null in place of its entry.
+        const GPU = { script: () => import('./pkg/desktop_app.js'), module: './pkg/desktop_app_bg.wasm' };
+        const CPU = { script: () => import('./pkg/cpu/desktop_app.js'), module: './pkg/cpu/desktop_app_bg.wasm' };
 
-        function verifiedBundlePair(modulePath, wasmPath) {
-            const moduleUrl = verifiedAssetUrl(modulePath);
-            const wasmUrl = verifiedAssetUrl(wasmPath);
-            if (new URL('.', moduleUrl).href !== new URL('.', wasmUrl).href) {
-                throw new Error('The JavaScript and WASM release assets do not match.');
+        async function load(bundle) {
+            try {
+                const [wasm, module] = await Promise.all([bundle.script(), fetch(bundle.module)]);
+                await wasm.default({ module_or_path: module });
+                return wasm;
+            } catch (error) {
+                // A page older than the server's files gives way to the new one here.
+                await window.__cranposeNewerPage?.();
+                throw error;
             }
-            return { moduleUrl, wasmUrl };
-        }
-
-        async function loadBundleManifest() {
-            const manifestUrl = new URL('asset-manifest.json', document.baseURI);
-            manifestUrl.searchParams.set('request', Date.now().toString());
-            const response = await fetch(manifestUrl, { cache: 'no-store' });
-            if (!response.ok) {
-                throw new Error(`Unable to load the web release manifest (${response.status}).`);
-            }
-            const manifest = await response.json();
-            if (manifest.version !== 1) {
-                throw new Error('The web release manifest version is unsupported.');
-            }
-            const gpu = verifiedBundlePair(manifest.module, manifest.wasm);
-            const cpu = manifest.cpu_module && manifest.cpu_wasm
-                ? verifiedBundlePair(manifest.cpu_module, manifest.cpu_wasm)
-                : null;
-            return { moduleUrl: gpu.moduleUrl, wasmUrl: gpu.wasmUrl, cpu };
         }
 
         function formatProbeError(error) {
@@ -384,7 +363,12 @@
         async function probeGpuOnce() {
             let webgpu;
             try {
-                if (navigator.gpu) {
+                // The document's early script asks for the adapter in a first
+                // start on an older Android.
+                const early = await window.__cranposeGpuProbePromise;
+                if (early) {
+                    webgpu = early.webgpu;
+                } else if (navigator.gpu) {
                     const adapter = await navigator.gpu.requestAdapter();
                     webgpu = adapter ? 'ok' : 'null';
                 } else {
@@ -697,34 +681,29 @@
                 updateBootStatus('Loading the interface…');
                 updateAppState('loading_wasm');
                 const gpuProbe = backend === 'auto' ? probeGpuOnce() : null;
-                const bundle = await loadBundleManifest();
-                const probe = (backend === 'auto' && bundle.cpu) ? await gpuProbe : null;
+                const probe = CPU ? await gpuProbe : null;
                 if (gpuProbe && !probe) {
                     window.__cranposeGpuProbePromise = gpuProbe;
                 }
                 const gpuAvailable = probe
                     ? (probe.webgpu === 'ok' || probe.webgl2 === 'ok')
                     : backend !== 'cpu';
-                const preferCpu = Boolean(bundle.cpu && (backend === 'cpu' || (backend === 'auto' && !gpuAvailable)));
-                let moduleUrl = preferCpu ? bundle.cpu.moduleUrl : bundle.moduleUrl;
-                let wasmUrl = preferCpu ? bundle.cpu.wasmUrl : bundle.wasmUrl;
-                let wasm = await import(moduleUrl.href);
-                await wasm.default({ module_or_path: wasmUrl });
+                const preferCpu = Boolean(CPU && !gpuAvailable);
+                let bundle = preferCpu ? CPU : GPU;
+                let wasm = await load(bundle);
 
                 updateBootStatus('Starting Cranpose…');
-                updateAppState('starting_app', { bundle: moduleUrl.pathname });
+                updateAppState('starting_app', { bundle: bundle.module });
                 try {
                     await wasm.run_app(initialTab, initialShaderSection);
                 } catch (error) {
-                    if (!preferCpu && backend === 'auto' && bundle.cpu && error && error.cranposeNoGpu) {
+                    if (!preferCpu && backend === 'auto' && CPU && error && error.cranposeNoGpu) {
                         window.__cranposeGpuFailure = error instanceof Error ? error.message : String(error);
                         document.querySelector('[data-cranpose-startup-error]')?.remove();
                         resetCanvasElement('cranpose-canvas');
-                        moduleUrl = bundle.cpu.moduleUrl;
-                        wasmUrl = bundle.cpu.wasmUrl;
-                        wasm = await import(moduleUrl.href);
-                        await wasm.default({ module_or_path: wasmUrl });
-                        updateAppState('starting_app', { bundle: moduleUrl.pathname });
+                        bundle = CPU;
+                        wasm = await load(bundle);
+                        updateAppState('starting_app', { bundle: bundle.module });
                         await wasm.run_app(initialTab, initialShaderSection);
                     } else {
                         throw error;

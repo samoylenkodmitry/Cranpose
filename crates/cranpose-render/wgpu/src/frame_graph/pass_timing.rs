@@ -6,9 +6,7 @@ use std::{
     },
 };
 
-use web_time::Instant;
-
-use super::WgpuFrameGraphExecutor;
+use super::submit::submit;
 
 const QUERY_CAPACITY: u32 = 512;
 
@@ -251,7 +249,7 @@ impl PassTimer {
                 label: Some("Pass Timing Resolve Encoder"),
             });
             self.resolve_completed_queries(&mut encoder);
-            WgpuFrameGraphExecutor::submit(queue, encoder, None);
+            submit(queue, encoder, None);
             self.map_resolved_queries();
         }
         self.finish_frame();
@@ -468,6 +466,13 @@ impl PassTimer {
     }
 }
 
+// The name under which a GPU tool lists a pass or an encoder of a frame. A
+// release build leaves it out: `wgpu` copies the name twice for each pass, and
+// an Apple GPU and a browser make a string of their own from it.
+pub(crate) fn tool_label(name: Option<&str>) -> Option<&str> {
+    name.filter(|_| cfg!(debug_assertions))
+}
+
 pub(crate) fn begin_timed_render_pass<'encoder>(
     pass_timer: Option<&PassTimer>,
     encoder: &'encoder mut wgpu::CommandEncoder,
@@ -485,6 +490,7 @@ pub(crate) fn begin_timed_render_pass<'encoder>(
         end_of_pass_write_index: Some(end),
     });
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: tool_label(descriptor.label),
         timestamp_writes,
         ..descriptor.clone()
     })
@@ -503,12 +509,13 @@ pub(crate) fn record_empty_render_pass(
         timer.note_untimed_pass();
     }
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: tool_label(descriptor.label),
         timestamp_writes: None,
         ..descriptor.clone()
     }));
 }
 
-pub(super) fn color_attachment(
+pub(crate) fn color_attachment(
     view: &wgpu::TextureView,
     load_op: wgpu::LoadOp<wgpu::Color>,
 ) -> wgpu::RenderPassColorAttachment<'_> {
@@ -531,19 +538,40 @@ pub(crate) fn frame_graph_pass_telemetry_threshold_ms() -> Option<f64> {
 
 #[cold]
 #[inline(never)]
+// The pass label extended with its first color target's size, so passes on
+// the full-screen target rank apart from the same pass on a small layer.
+pub(super) fn sized_label(descriptor: &wgpu::RenderPassDescriptor<'_>) -> String {
+    let label = descriptor.label.unwrap_or("<unlabeled>");
+    match descriptor
+        .color_attachments
+        .first()
+        .and_then(|attachment| attachment.as_ref())
+    {
+        Some(attachment) => {
+            let texture = attachment.view.texture();
+            let load = match attachment.ops.load {
+                wgpu::LoadOp::Load => "load",
+                wgpu::LoadOp::Clear(_) => "clear",
+                wgpu::LoadOp::DontCare(_) => "dontcare",
+            };
+            format!("{label} {}x{} {load}", texture.width(), texture.height())
+        }
+        None => label.to_owned(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn log_frame_graph_pass_timing(
-    start: Instant,
+    start: web_time::Instant,
     threshold_ms: f64,
     label: Option<&'static str>,
-    pass_index: usize,
 ) {
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
     if total_ms < threshold_ms {
         return;
     }
     log::warn!(
-        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} index={} label={}",
-        pass_index,
+        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} label={}",
         label.unwrap_or("<unnamed>")
     );
 }

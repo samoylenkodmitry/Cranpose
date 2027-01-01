@@ -15,145 +15,57 @@ use cranpose_ui_graphics::{
     RoundedCornerShape, Stroke, StrokeJoin,
 };
 
-use crate::{shared_test_support, support, support::round_rect_fill as fill};
+use crate::{
+    support,
+    support::{
+        ablated::{
+            ABLATE, Ablated, FRAME, GPU_STATS, NO_INTERIORS_FIRST, capture_without, layer, page,
+            pixel, rect, turned_under,
+        },
+        round_rect_fill as fill,
+    },
+};
 
-const FRAME: u32 = 200;
-const ABLATE: &str = "CRANPOSE_ABLATE";
-const GPU_STATS: &str = "CRANPOSE_GPU_STATS";
-const NO_INTERIORS_FIRST: &str = "CRANPOSE_NO_INTERIORS_FIRST";
 const RED: Color = Color::from_rgb_u8(220, 40, 40);
 const GREEN: Color = Color::from_rgb_u8(40, 200, 90);
 const BLUE: Color = Color::from_rgb_u8(40, 80, 220);
 
-fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
-
-fn layer(
-    graphics_layer: GraphicsLayer,
-    transform: ProjectiveTransform,
-    children: Vec<RenderNode>,
-) -> RenderNode {
-    RenderNode::Layer(Box::new(shared_test_support::layer_node(
-        rect(0.0, 0.0, FRAME as f32, FRAME as f32),
-        transform,
-        graphics_layer,
-        children,
-    )))
-}
-
-fn page(children: Vec<RenderNode>) -> LayerNode {
-    shared_test_support::layer_node(
-        rect(0.0, 0.0, FRAME as f32, FRAME as f32),
-        ProjectiveTransform::identity(),
-        GraphicsLayer::default(),
-        children,
-    )
-}
-
-// One frame of a scene: its pixels and the shape pixels that it rasterized.
-struct Capture {
-    pixels: Vec<u8>,
-    fill_pixels: u64,
-}
-
-// A scene drawn with the cut and with it left out.
-struct Pair {
-    cut: Capture,
-    whole: Capture,
-}
-
-fn capture(renderer: &mut support::LockedRenderer, graph: &LayerNode, scale: f32) -> Capture {
-    renderer.scene_mut().describe(graph);
-    let frame = renderer
-        .capture_frame_with_scale(FRAME, FRAME, scale)
-        .expect("capture should succeed");
-    let stats = renderer.last_frame_stats().expect("stats");
-    assert!(
-        stats.pipelines_settled(),
-        "every draw took its own pipeline"
-    );
-    Capture {
-        pixels: frame.pixels,
-        fill_pixels: stats.shape_fill_pixels,
-    }
-}
-
-fn pair(renderer: &mut support::LockedRenderer, graph: &LayerNode, scale: f32) -> Pair {
-    let cut = capture(renderer, graph, scale);
-    set_debug_toggle(ABLATE, Some("occlusion_cut"));
-    let whole = capture(renderer, graph, scale);
-    set_debug_toggle(ABLATE, None);
-    Pair { cut, whole }
-}
-
 // `graph` drawn with the cut and without it, first with the depth pre-pass
 // and then without it.
-fn pairs(graph: impl Fn() -> LayerNode) -> Option<[Pair; 2]> {
+fn pairs(graph: impl Fn() -> LayerNode) -> Option<[Ablated; 2]> {
     pairs_at(wgpu::Limits::default(), 1.0, graph)
 }
 
-fn pairs_at(limits: wgpu::Limits, scale: f32, graph: impl Fn() -> LayerNode) -> Option<[Pair; 2]> {
-    let mut renderer = match support::headless_renderer_with_limits(limits) {
-        Ok(renderer) => renderer,
-        Err(err) => {
-            eprintln!("skipping occlusion cut: {err}");
-            return None;
-        }
-    };
-    let graph = graph();
-    set_debug_toggle(GPU_STATS, Some("1"));
-    let with_depth = pair(&mut renderer, &graph, scale);
-    set_debug_toggle(NO_INTERIORS_FIRST, Some("1"));
-    let without_depth = pair(&mut renderer, &graph, scale);
-    set_debug_toggle(NO_INTERIORS_FIRST, None);
-    set_debug_toggle(GPU_STATS, None);
-    // The renderer's lock spans the resets: the toggles are process-wide.
-    drop(renderer);
-    Some([with_depth, without_depth])
-}
-
-fn assert_same_pixels(pair: &Pair) {
-    let differing = support::differing_pixels(FRAME, &pair.cut.pixels, &pair.whole.pixels);
-    assert!(
-        differing.is_empty(),
-        "the cut changed pixels: {}",
-        support::describe_differing(&differing)
-    );
+fn pairs_at(
+    limits: wgpu::Limits,
+    scale: f32,
+    graph: impl Fn() -> LayerNode,
+) -> Option<[Ablated; 2]> {
+    capture_without("occlusion_cut", limits, scale, &graph())
 }
 
 // The cut drew fewer shape pixels and the same picture.
-fn assert_cut(pairs: &[Pair; 2]) {
+fn assert_cut(pairs: &[Ablated; 2]) {
     for pair in pairs {
-        assert_same_pixels(pair);
+        pair.assert_same_pixels();
         assert!(
-            pair.cut.fill_pixels < pair.whole.fill_pixels,
+            pair.whole.stats.shape_fill_pixels < pair.without.stats.shape_fill_pixels,
             "the cut drew {} shape pixels, the whole fills {}",
-            pair.cut.fill_pixels,
-            pair.whole.fill_pixels
+            pair.whole.stats.shape_fill_pixels,
+            pair.without.stats.shape_fill_pixels
         );
     }
 }
 
 // The cut drew every fill whole.
-fn assert_whole(pairs: &[Pair; 2]) {
+fn assert_whole(pairs: &[Ablated; 2]) {
     for pair in pairs {
-        assert_same_pixels(pair);
+        pair.assert_same_pixels();
         assert_eq!(
-            pair.cut.fill_pixels, pair.whole.fill_pixels,
+            pair.whole.stats.shape_fill_pixels, pair.without.stats.shape_fill_pixels,
             "nothing is hidden, so every fill draws whole"
         );
     }
-}
-
-fn pixel(pixels: &[u8], x: usize, y: usize) -> [u8; 3] {
-    let at = (y * FRAME as usize + x) * 4;
-    [pixels[at], pixels[at + 1], pixels[at + 2]]
 }
 
 // Levels nested like the boxes of a deep tree, each a row lower and a
@@ -206,13 +118,13 @@ fn a_translucent_fill_between_the_two_keeps_its_pixels() {
         return;
     };
     assert_cut(&pairs);
-    let veiled = pixel(&pairs[0].cut.pixels, 35, 35);
+    let veiled = pixel(&pairs[0].whole.pixels, 35, 35);
     assert!(
         veiled[0] > 200 && veiled[1] > 100,
         "the veil blends over the red outside the blue: {veiled:?}"
     );
     assert_eq!(
-        pixel(&pairs[0].cut.pixels, 100, 60),
+        pixel(&pairs[0].whole.pixels, 100, 60),
         [40, 80, 220],
         "the opaque fill covers the veil"
     );
@@ -265,7 +177,7 @@ fn an_opaque_fill_under_a_rounded_clip_hides_nothing() {
         return;
     };
     assert_whole(&pairs);
-    let pixels = &pairs[0].cut.pixels;
+    let pixels = &pairs[0].whole.pixels;
     assert_eq!(
         pixel(pixels, 10, 10),
         [40, 80, 220],
@@ -347,7 +259,7 @@ fn an_opaque_fill_reaching_past_its_clip_hides_only_what_the_clip_shows() {
         return;
     };
     assert_cut(&pairs);
-    let pixels = &pairs[1].cut.pixels;
+    let pixels = &pairs[1].whole.pixels;
     assert_eq!(
         pixel(pixels, 100, 100),
         [40, 200, 90],
@@ -384,7 +296,7 @@ fn an_opaque_fill_under_layer_alpha_hides_nothing() {
         return;
     };
     assert_whole(&pairs);
-    let through = pixel(&pairs[0].cut.pixels, 100, 100);
+    let through = pixel(&pairs[0].whole.pixels, 100, 100);
     assert!(
         through[0] > 100 && through[1] > 100,
         "the red shows through the half-transparent green: {through:?}"
@@ -439,7 +351,7 @@ fn a_fill_under_a_later_opaque_one_whole_draws_nothing() {
     };
     assert_cut(&pairs);
     assert_eq!(
-        pixel(&pairs[0].cut.pixels, 100, 100),
+        pixel(&pairs[0].whole.pixels, 100, 100),
         [40, 200, 90],
         "the opaque fill covers the veil under it"
     );
@@ -616,14 +528,6 @@ fn border(area: Rect, radius: f32, width: f32) -> RenderNode {
     )
 }
 
-fn turned_under(degrees: f32, children: Vec<RenderNode>) -> RenderNode {
-    layer(
-        GraphicsLayer::default(),
-        support::turned_about_centre(rect(0.0, 0.0, FRAME as f32, FRAME as f32), degrees),
-        children,
-    )
-}
-
 // Translucent strokes of every join, at fractional positions, over a
 // gradient: a pixel drawn twice or left out by a frame shows.
 fn strokes(side: f32) -> LayerNode {
@@ -732,10 +636,10 @@ fn nested_thin_borders_shade_little_more_than_their_strokes() {
     assert_cut(&pairs);
     for pair in &pairs {
         assert!(
-            pair.cut.fill_pixels * 8 < pair.whole.fill_pixels,
+            pair.whole.stats.shape_fill_pixels * 8 < pair.without.stats.shape_fill_pixels,
             "the frames shade {} pixels, the whole quads {}",
-            pair.cut.fill_pixels,
-            pair.whole.fill_pixels
+            pair.whole.stats.shape_fill_pixels,
+            pair.without.stats.shape_fill_pixels
         );
     }
 }

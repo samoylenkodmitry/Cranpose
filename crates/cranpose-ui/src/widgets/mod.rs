@@ -3,6 +3,7 @@
 pub mod animate_scroll;
 pub mod animated_content;
 pub mod animated_visibility;
+pub mod backdrop_ink;
 pub mod basic_text_field;
 pub mod box_widget;
 pub mod button;
@@ -12,6 +13,7 @@ pub mod clickable_text;
 pub mod column;
 pub mod crossfade;
 pub mod dialog;
+mod field_menu;
 pub mod flex_box;
 pub mod flow;
 pub mod foreach;
@@ -25,6 +27,8 @@ mod laid_caret;
 pub mod layout;
 pub mod lazy_list;
 pub mod linked_text;
+#[cfg(feature = "lottie")]
+pub mod lottie;
 pub mod loupe;
 /// Layout node types that the layout widgets emit.
 pub mod nodes;
@@ -55,6 +59,7 @@ pub use animated_content::{
     SeekableAnimatedContent, SizeTransform,
 };
 pub use animated_visibility::*;
+pub use backdrop_ink::*;
 pub use basic_text_field::*;
 pub use box_widget::*;
 pub use button::*;
@@ -74,6 +79,8 @@ pub use inline_text_content::*;
 pub use layout::*;
 pub use lazy_list::*;
 pub use linked_text::*;
+#[cfg(feature = "lottie")]
+pub use lottie::*;
 pub use loupe::*;
 pub use nodes::*;
 pub use padding_values::*;

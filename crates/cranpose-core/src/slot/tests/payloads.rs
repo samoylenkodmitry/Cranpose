@@ -113,40 +113,6 @@ fn payload_cleanup_with_stale_owner_anchor_does_not_panic() {
 }
 
 #[test]
-fn payload_segment_insert_rejects_out_of_range_offset_without_mutating() {
-    let owner = AnchorId::new(1);
-    let mut groups = vec![GroupRecord {
-        static_key: Key(52_002),
-        ordinal: 0,
-        parent_anchor: AnchorId::INVALID,
-        depth_and_flags: GroupRecord::pack_depth(0),
-        subtree_len: 1,
-        payload_start: 0,
-        payload_len: 1,
-        node_start: 0,
-        node_len_inline: 0,
-        subtree_node_count: 0,
-        generation: 0,
-        anchor: owner,
-        scope: None,
-    }];
-    let mut payloads = vec![17_i32];
-
-    let mut side = crate::slot::GroupSideData::default();
-    crate::slot::segments::insert_group_segment_item::<crate::slot::segments::PayloadSegment, _>(
-        &mut groups,
-        &mut side,
-        &mut payloads,
-        0,
-        usize::MAX,
-        23_i32,
-    );
-
-    assert_eq!(payloads, vec![17_i32]);
-    assert_eq!(groups[0].payload_len, 1);
-}
-
-#[test]
 fn value_payload_insertion_rejects_exhausted_anchor_ids_without_mutating() {
     const GROUP_KEY: u64 = 52_003;
 
@@ -182,95 +148,6 @@ fn value_payload_insertion_rejects_exhausted_anchor_ids_without_mutating() {
 }
 
 #[test]
-fn payload_range_with_mismatched_owner_is_ignored() {
-    const PARENT_KEY: u64 = 52_011;
-    const FIRST_CHILD_KEY: u64 = 52_012;
-    const SECOND_CHILD_KEY: u64 = 52_013;
-
-    let mut harness = SlotHarness::new();
-
-    harness.begin_pass(SlotPassMode::Compose);
-    let (first_slot, second_slot) = harness.session(|session| {
-        begin_unkeyed(session, Key(PARENT_KEY), None);
-
-        begin_unkeyed(session, Key(FIRST_CHILD_KEY), None);
-        let first_slot = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 17_i32,
-        );
-        let first_result = session.finish_group_body();
-        assert!(first_result.detached_children.is_empty());
-        session.end_group();
-
-        begin_unkeyed(session, Key(SECOND_CHILD_KEY), None);
-        let second_slot = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 29_i32,
-        );
-        let second_result = session.finish_group_body();
-        assert!(second_result.detached_children.is_empty());
-        session.end_group();
-
-        let parent_result = session.finish_group_body();
-        assert!(parent_result.detached_children.is_empty());
-        session.end_group();
-
-        (first_slot, second_slot)
-    });
-    harness.finish_pass();
-
-    let first_owner = harness.table.groups[1].anchor;
-    let second_range = harness.table.group_payload_subrange_at(2, 0, 1);
-
-    let removed = harness
-        .table
-        .remove_payload_range(first_owner, second_range);
-
-    assert!(removed.is_empty());
-    assert_eq!(harness.table.total_payload_count(), 2);
-    assert_eq!(*harness.table.read_value::<i32>(first_slot), 17);
-    assert_eq!(*harness.table.read_value::<i32>(second_slot), 29);
-    assert_eq!(harness.table.validate(), Ok(()));
-}
-
-#[test]
-fn payload_range_outside_current_group_segment_is_ignored() {
-    const GROUP_KEY: u64 = 52_014;
-
-    let mut harness = SlotHarness::new();
-    let slot = compose_single_i32_value_slot(&mut harness, Key(GROUP_KEY), 17);
-    let owner = harness.table.groups[0].anchor;
-    let stale_range = crate::slot::GroupPayloadRange::from_range(
-        crate::slot::ranges::GroupItemRange::new(0, crate::slot::PayloadRange::new(0, 2), 0, 2),
-        0,
-    );
-
-    let removed = harness.table.remove_payload_range(owner, stale_range);
-
-    assert!(removed.is_empty());
-    assert_eq!(harness.table.total_payload_count(), 1);
-    assert_eq!(*harness.table.read_value::<i32>(slot), 17);
-    assert_eq!(harness.table.validate(), Ok(()));
-}
-
-#[test]
-fn payload_subrange_with_corrupt_segment_start_is_empty() {
-    const GROUP_KEY: u64 = 52_003;
-
-    let mut harness = SlotHarness::new();
-    let _slot = compose_single_i32_value_slot(&mut harness, Key(GROUP_KEY), 17);
-
-    harness.table.groups[0].payload_start = u32::MAX;
-
-    let range = harness.table.group_payload_subrange_at(0, 0, 1);
-
-    assert!(range.is_empty());
-    assert_eq!(harness.table.total_payload_count(), 1);
-}
-
-#[test]
 fn payload_location_refresh_ignores_corrupt_group_payload_range() {
     const GROUP_KEY: u64 = 52_004;
 
@@ -288,7 +165,7 @@ fn payload_location_refresh_ignores_corrupt_group_payload_range() {
 }
 
 #[test]
-fn appended_value_slots_batch_payload_location_refresh() {
+fn appended_value_slots_activate_immediately_without_suffix_refresh() {
     const GROUP_KEY: u64 = 53;
 
     let mut harness = SlotHarness::new();
@@ -308,6 +185,16 @@ fn appended_value_slots_batch_payload_location_refresh() {
             crate::slot::BRANCH_PATH_ROOT,
             || 30_i32,
         );
+        assert_eq!(
+            *session.table.read_value::<i32>(first),
+            10,
+            "appended slot must be readable immediately before finish_group_body"
+        );
+        assert_eq!(
+            *session.table.read_value::<i32>(third),
+            30,
+            "last appended slot must be readable immediately before finish_group_body"
+        );
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -319,130 +206,12 @@ fn appended_value_slots_batch_payload_location_refresh() {
     assert_eq!(after.active_payload_anchor_count, 3);
     assert_eq!(
         after.mutation.payload_location_refresh_count - before.payload_location_refresh_count,
-        1
+        0,
+        "appending payloads at the end shifts no sibling indices and needs no suffix refresh"
     );
-    assert_eq!(
-        after.mutation.payload_location_refresh_payload_count
-            - before.payload_location_refresh_payload_count,
-        3
-    );
-    assert_eq!(after.mutation.payload_location_refresh_max_span, 3);
     assert_eq!(*harness.table.read_value::<i32>(slots.0), 10);
     assert_eq!(slots.1.with(|value| *value), 20);
     assert_eq!(*harness.table.read_value::<i32>(slots.2), 30);
-}
-
-#[test]
-fn pending_payload_location_refreshes_coalesce_to_lowest_start() {
-    const GROUP_KEY: u64 = 56;
-
-    let mut harness = SlotHarness::new();
-    harness.begin_pass(SlotPassMode::Compose);
-    harness.session(|session| {
-        begin_unkeyed(session, Key(GROUP_KEY), None);
-        let _first = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 10_i32,
-        );
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        session.end_group();
-    });
-    harness.finish_pass();
-
-    harness.begin_pass(SlotPassMode::Compose);
-    let (first, second, third) = harness.session(|session| {
-        let group = begin_unkeyed(session, Key(GROUP_KEY), None);
-        let first = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 0_i32,
-        );
-        assert!(
-            !session.state.has_pending_payload_location_refreshes(),
-            "reusing an existing payload must not request a location refresh"
-        );
-
-        let second = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 20_i32,
-        );
-        assert_eq!(
-            session
-                .state
-                .pending_payload_location_refresh_start(group.anchor),
-            Some(1)
-        );
-
-        let third = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 30_i32,
-        );
-        assert_eq!(
-            session
-                .state
-                .pending_payload_location_refresh_start(group.anchor),
-            Some(1),
-            "multiple payload inserts in one group must coalesce to the lowest dirty index"
-        );
-
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        assert!(
-            !session.state.has_pending_payload_location_refreshes(),
-            "finish_group_body must flush deferred payload location refreshes"
-        );
-        assert_eq!(*session.table.read_value::<i32>(first), 10);
-        assert_eq!(*session.table.read_value::<i32>(second), 20);
-        assert_eq!(*session.table.read_value::<i32>(third), 30);
-        session.end_group();
-        (first, second, third)
-    });
-    harness.finish_pass();
-
-    assert_eq!(*harness.table.read_value::<i32>(first), 10);
-    assert_eq!(*harness.table.read_value::<i32>(second), 20);
-    assert_eq!(*harness.table.read_value::<i32>(third), 30);
-}
-
-#[test]
-fn writer_validation_rejects_pending_payload_location_refreshes() {
-    const GROUP_KEY: u64 = 57;
-
-    let mut harness = SlotHarness::new();
-    harness.begin_pass(SlotPassMode::Compose);
-    let slot = {
-        let mut session = harness
-            .table
-            .write_session(&mut harness.lifecycle, &mut harness.state);
-        begin_unkeyed(&mut session, Key(GROUP_KEY), None);
-        let slot = session.value_slot_with_kind(
-            PayloadKind::Internal,
-            crate::slot::BRANCH_PATH_ROOT,
-            || 42_i32,
-        );
-        assert!(
-            session.state.has_pending_payload_location_refreshes(),
-            "appending a payload should defer the range refresh until a writer boundary"
-        );
-        slot
-    };
-    assert_eq!(
-        harness.state.validate(&harness.table),
-        Err(SlotInvariantError::WriterPendingPayloadLocationRefreshes { count: 1 })
-    );
-
-    harness
-        .state
-        .flush_payload_location_refreshes(&mut harness.table);
-    assert!(!harness.state.has_pending_payload_location_refreshes());
-    assert_eq!(harness.state.validate(&harness.table), Ok(()));
-    harness.finish_pass();
-
-    assert_eq!(*harness.table.read_value::<i32>(slot), 42);
 }
 
 #[test]
@@ -612,7 +381,11 @@ fn read_value_mut_updates_existing_slot_in_place() {
     });
     harness.finish_pass();
 
-    *harness.table.value_at_mut::<i32>(slot, None) = 77;
+    *harness
+        .table
+        .value_at_mut(slot, None)
+        .downcast_mut::<i32>()
+        .expect("an i32 slot") = 77;
 
     assert_eq!(*harness.table.read_value::<i32>(slot), 77);
 }
@@ -891,8 +664,7 @@ fn removed_payload_tail_invalidates_value_slot_handle() {
     harness.finish_pass();
 
     let owner = harness.table.groups[0].anchor;
-    let removed_range = harness.table.group_payload_subrange_at(0, 1, 2);
-    let removed = harness.table.remove_payload_range(owner, removed_range);
+    let removed = harness.table.remove_payload_tail_at_cursor(owner, 1);
     assert_eq!(removed.len(), 1);
 
     assert_eq!(*harness.table.read_value::<i32>(first_slot), 1);

@@ -1,3 +1,4 @@
+mod atlas_glyphs;
 mod scene_probe;
 
 mod annotated_text_baselines;
@@ -6,6 +7,7 @@ mod background_churn;
 mod background_redraws;
 mod byte_blend;
 mod color_glyphs;
+mod compact_scene_storage;
 mod dirty_update_order;
 mod draw_scope_text_raster;
 mod draw_with_content_updates;

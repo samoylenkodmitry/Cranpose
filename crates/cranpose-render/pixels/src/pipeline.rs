@@ -11,6 +11,7 @@ use cranpose_render_common::{
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
     space::scene_of,
+    style_shared::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
@@ -25,7 +26,6 @@ use crate::{
     draw::TextRaster,
     rewrite::Met,
     scene::{Inherited, ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
-    style::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     surface::{SurfacePlacement, scales_and_moves},
 };
 
@@ -200,7 +200,7 @@ fn push_glyphs(
         rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
         snap_anchor: None,
         text: Arc::clone(&node.render_text),
-        layout: node.layout.clone(),
+        layout: node.layout().clone(),
         color: color.srgb_8bit(),
         layer_paint: TextDraw::layer_paint_of(placement.layer),
         text_style: style,
@@ -217,7 +217,7 @@ fn push_decorated_text(
     placement: TextPlacement<'_>,
 ) {
     let (rect, node_layer, text_clip) = (placement.bounds, placement.layer, placement.clip);
-    let (text, text_style, layout) = (&node.render_text, &node.text_style, &node.layout);
+    let (text, text_style, layout) = (&node.render_text, &node.text_style, node.layout());
     let text_rect = placement.text_rect;
     // A line or a box of the text, in layout pixels, where the node draws it.
     let placed = |part: Rect| {
@@ -323,8 +323,6 @@ mod space;
 #[cfg(test)]
 use backdrop_blur::extract_backdrop_blur;
 use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
-#[cfg(test)]
-pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::{push_layer_shadow, push_shadow_passes};

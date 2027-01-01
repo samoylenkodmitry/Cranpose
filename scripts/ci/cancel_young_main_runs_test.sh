@@ -97,8 +97,8 @@ JSON
 }
 board 29
 echo '{"jobs": []}' > "$work_dir/jobs/107"
-started 106 9
-started 105 11
+started 106 3
+started 105 5
 # A queued job has a start time and no runner.
 printf '{"jobs": [{"runner_name": null, "started_at": "%s"}]}\n' "$(minutes_ago 40)" > "$work_dir/jobs/104"
 
@@ -115,9 +115,9 @@ check "a push replaces the older runs that are young or never started" \
     test "$ids" = "104 106 107 "
 check "and succeeds" test "$status" -eq 0
 check "a run past the limit is left to finish, and the log says so" \
-    grep -q "run 105 .* 11 min, .*: left to finish" "$work_dir/err"
+    grep -q "run 105 .* 5 min, .*: left to finish" "$work_dir/err"
 
-cancelled --young-minutes 5
+cancelled --young-minutes 2
 check "the limit is the caller's" test "$ids" = "104 107 "
 
 board 31
@@ -129,7 +129,7 @@ check "the limit of that is the caller's too" test "$ids" = "104 106 107 "
 started 105 25 failure
 cancelled
 check "a run with a failed job yields at any age: that is its verdict" test "$ids" = "105 "
-started 105 11
+started 105 5
 board 29
 
 export YOUNG_RUNS_TEST_CANCEL_STATUS=1

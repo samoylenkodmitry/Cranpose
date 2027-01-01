@@ -52,10 +52,17 @@ class PackagerTest(unittest.TestCase):
             self.invoke()
         self.assertFalse(self.destination.exists())
 
+    def test_invalid_font_path_is_rejected_before_writing(self):
+        self.args += ['--fonts', '&[]); panic!("injected")']
+        with self.assertRaises(SystemExit):
+            self.invoke()
+        self.assertFalse(self.destination.exists())
+
     def test_metadata_supplies_app_identity_without_native_sources(self):
         self.manifest.write_text(self.original + '''
 [package.metadata.cranpose.watchos]
 entry = "ui::Root"
+fonts = "ui::FONTS"
 bundle-id = "org.cranpose.metadata"
 name = "Metadata App"
 ''')
@@ -64,8 +71,20 @@ name = "Metadata App"
             del self.args[offset:offset + 2]
         self.invoke()
         bridge = (self.destination / 'runner/src/lib.rs').read_text()
-        self.assertIn('application::ui::Root', bridge)
+        self.assertIn('density, application::ui::FONTS, application::ui::Root)', bridge)
         self.assertIn('org.cranpose.metadata', bridge)
+
+    def test_the_host_starts_the_services_that_the_build_script_declares(self):
+        call = 'cranpose::watchos::start_services(&application::CAPABILITIES);'
+        for dependency, starts in (
+                ('', False),
+                ('[build-dependencies]\nserde = "1"\n', False),
+                ('[build-dependencies]\ncranpose-capabilities = "0.32"\n', True),
+                ('[build-dependencies]\ndeclared = { package = "cranpose-capabilities", version = "0.32" }\n', True)):
+            self.manifest.write_text(self.original + dependency)
+            self.invoke()
+            bridge = (self.destination / 'runner/src/lib.rs').read_text()
+            self.assertEqual(call in bridge, starts, dependency)
 
     def test_configuration_upgrade_keeps_output_usable(self):
         self.test_preparation_recovers_after_interrupted_dependency_setup()

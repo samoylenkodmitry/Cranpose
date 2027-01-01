@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use cranpose_ui_graphics::{Brush, Color, FxHasher, RenderHash};
+use cranpose_ui_graphics::{Brush, Color, FxHasher, RenderHash, float::is_finite_positive};
 /// The line-height policy lives with the drawing-side text types, because a
 /// [`DrawScope`](cranpose_ui_graphics::DrawScope) has to be able to name it too:
 /// a run drawn through a canvas and a `Text` composable on the same screen must
@@ -154,7 +154,7 @@ pub enum TextDrawStyle {
 
 /// Style of a span of characters: color, font, spacing and decoration. Compose's `SpanStyle`.
 /// A field left unset (`None` or `Unspecified`) keeps the inherited value when styles merge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct SpanStyle {
     /// Text color.
     pub color: Option<Color>,
@@ -193,6 +193,52 @@ pub struct SpanStyle {
     pub platform_style: Option<PlatformSpanStyle>,
     /// Fill or stroke. `None` fills the glyphs.
     pub draw_style: Option<TextDrawStyle>,
+}
+
+impl Clone for SpanStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn clone(&self) -> Self {
+        let Self {
+            color,
+            brush,
+            alpha,
+            font_size,
+            font_weight,
+            font_style,
+            font_synthesis,
+            font_family,
+            font_feature_settings,
+            letter_spacing,
+            baseline_shift,
+            text_geometric_transform,
+            locale_list,
+            background,
+            text_decoration,
+            shadow,
+            platform_style,
+            draw_style,
+        } = self;
+        Self {
+            color: *color,
+            brush: brush.clone(),
+            alpha: *alpha,
+            font_size: *font_size,
+            font_weight: *font_weight,
+            font_style: *font_style,
+            font_synthesis: *font_synthesis,
+            font_family: font_family.clone(),
+            font_feature_settings: font_feature_settings.clone(),
+            letter_spacing: *letter_spacing,
+            baseline_shift: *baseline_shift,
+            text_geometric_transform: *text_geometric_transform,
+            locale_list: locale_list.clone(),
+            background: *background,
+            text_decoration: *text_decoration,
+            shadow: *shadow,
+            platform_style: *platform_style,
+            draw_style: *draw_style,
+        }
+    }
 }
 
 impl Default for SpanStyle {
@@ -268,14 +314,14 @@ impl SpanStyle {
     /// A `default_size` that is not positive and finite counts as
     /// [`cranpose_ui_graphics::DEFAULT_FONT_SIZE`].
     pub fn resolve_font_size(&self, default_size: f32) -> f32 {
-        let fallback = if default_size.is_finite() && default_size > 0.0 {
+        let fallback = if is_finite_positive(default_size) {
             default_size
         } else {
             cranpose_ui_graphics::DEFAULT_FONT_SIZE
         };
         match self.font_size {
-            TextUnit::Sp(value) if value.is_finite() && value > 0.0 => value,
-            TextUnit::Em(value) if value.is_finite() && value > 0.0 => value * fallback,
+            TextUnit::Sp(value) if is_finite_positive(value) => value,
+            TextUnit::Em(value) if is_finite_positive(value) => value * fallback,
             _ => fallback,
         }
     }
@@ -374,7 +420,7 @@ impl ParagraphStyle {
 }
 
 /// Complete style of a text: a [`SpanStyle`] and a [`ParagraphStyle`]. Compose's `TextStyle`.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Debug, Default)]
 pub struct TextStyle {
     /// Settings that apply to characters.
     pub span_style: SpanStyle,
@@ -382,7 +428,206 @@ pub struct TextStyle {
     pub paragraph_style: ParagraphStyle,
 }
 
+impl Clone for TextStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn clone(&self) -> Self {
+        let Self {
+            span_style,
+            paragraph_style,
+        } = self;
+        Self {
+            span_style: span_style.clone(),
+            paragraph_style: paragraph_style.clone(),
+        }
+    }
+}
+
+impl PartialEq for TextStyle {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            span_style,
+            paragraph_style,
+        } = self;
+        *span_style == other.span_style && *paragraph_style == other.paragraph_style
+    }
+}
+
+/// Compact exact key for a plain [`TextStyle`] whose only non-default fields
+/// are foreground color, font size, font weight, font style, line height and
+/// text align.
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlainTextStyleKey {
+    color: Option<Color>,
+    font_size: TextUnit,
+    font_weight: Option<FontWeight>,
+    font_style: Option<FontStyle>,
+    line_height: TextUnit,
+    text_align: TextAlign,
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_non_nan(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || ((a.to_bits() | b.to_bits()) & 0x7fff_ffff) == 0
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_opt_color_non_nan(a: Option<Color>, b: Option<Color>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let diff = (a.0.to_bits() ^ b.0.to_bits())
+                | (a.1.to_bits() ^ b.1.to_bits())
+                | (a.2.to_bits() ^ b.2.to_bits())
+                | (a.3.to_bits() ^ b.3.to_bits());
+            diff == 0 || (diff == 0x8000_0000 && a == b)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn same_text_unit_non_nan(a: TextUnit, b: TextUnit) -> bool {
+    match (a, b) {
+        (TextUnit::Unspecified, TextUnit::Unspecified) => true,
+        (TextUnit::Sp(x), TextUnit::Sp(y)) | (TextUnit::Em(x), TextUnit::Em(y)) => {
+            same_non_nan(x, y)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn color_has_nan(color: Option<Color>) -> bool {
+    color.is_some_and(|c| c.0.is_nan() || c.1.is_nan() || c.2.is_nan() || c.3.is_nan())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn text_unit_has_nan(unit: TextUnit) -> bool {
+    match unit {
+        TextUnit::Sp(v) | TextUnit::Em(v) => v.is_nan(),
+        TextUnit::Unspecified => false,
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+impl PlainTextStyleKey {
+    /// Whether `style` is a plain style with the exact fields of `self`.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlines plain style equality directly into shared_text_style_owned hint hit"
+    )]
+    pub fn matches_style(&self, style: &TextStyle) -> bool {
+        same_opt_color_non_nan(self.color, style.span_style.color)
+            && same_text_unit_non_nan(self.font_size, style.span_style.font_size)
+            && style.span_style.font_weight == self.font_weight
+            && style.span_style.font_style == self.font_style
+            && same_text_unit_non_nan(self.line_height, style.paragraph_style.line_height)
+            && style.paragraph_style.text_align == self.text_align
+            && span_is_plain_for_key(&style.span_style)
+            && paragraph_is_plain_for_key(&style.paragraph_style)
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "inlines plain-field predicate into PlainTextStyleKey::matches_style"
+)]
+fn span_is_plain_for_key(span: &SpanStyle) -> bool {
+    let SpanStyle {
+        color: _,
+        brush,
+        alpha,
+        font_size: _,
+        font_weight: _,
+        font_style: _,
+        font_synthesis,
+        font_family,
+        font_feature_settings,
+        letter_spacing,
+        baseline_shift,
+        text_geometric_transform,
+        locale_list,
+        background,
+        text_decoration,
+        shadow,
+        platform_style,
+        draw_style,
+    } = span;
+    brush.is_none()
+        & alpha.is_none()
+        & font_synthesis.is_none()
+        & font_family.is_none()
+        & font_feature_settings.is_none()
+        & matches!(*letter_spacing, TextUnit::Unspecified)
+        & baseline_shift.is_none()
+        & text_geometric_transform.is_none()
+        & locale_list.is_none()
+        & background.is_none()
+        & text_decoration.is_none()
+        & shadow.is_none()
+        & platform_style.is_none()
+        & draw_style.is_none()
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "inlines plain-field predicate into PlainTextStyleKey::matches_style"
+)]
+fn paragraph_is_plain_for_key(paragraph: &ParagraphStyle) -> bool {
+    let ParagraphStyle {
+        text_align: _,
+        text_direction,
+        line_height: _,
+        text_indent,
+        platform_style,
+        line_height_style,
+        line_break,
+        hyphens,
+        text_motion,
+    } = paragraph;
+    (*text_direction == TextDirection::Unspecified)
+        & text_indent.is_none()
+        & platform_style.is_none()
+        & line_height_style.is_none()
+        & (*line_break == LineBreak::UNSPECIFIED)
+        & (*hyphens == Hyphens::Unspecified)
+        & text_motion.is_none()
+}
+
 impl TextStyle {
+    /// Returns a compact exact comparison key when every field outside
+    /// `(color, font_size, font_weight, font_style, line_height, text_align)`
+    /// is at its default value.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    #[inline]
+    pub fn plain_key(&self) -> Option<PlainTextStyleKey> {
+        let is_plain = !color_has_nan(self.span_style.color)
+            && !text_unit_has_nan(self.span_style.font_size)
+            && !text_unit_has_nan(self.paragraph_style.line_height)
+            && span_is_plain_for_key(&self.span_style)
+            && paragraph_is_plain_for_key(&self.paragraph_style);
+        is_plain.then_some(PlainTextStyleKey {
+            color: self.span_style.color,
+            font_size: self.span_style.font_size,
+            font_weight: self.span_style.font_weight,
+            font_style: self.span_style.font_style,
+            line_height: self.paragraph_style.line_height,
+            text_align: self.paragraph_style.text_align,
+        })
+    }
+
     /// Creates a style from `span_style` and `paragraph_style`.
     pub fn new(span_style: SpanStyle, paragraph_style: ParagraphStyle) -> Self {
         Self {
@@ -453,14 +698,14 @@ impl TextStyle {
     /// as is and a positive `Em` one multiplies the font size. Otherwise the result is
     /// `natural_line_height`, or the font size when that is not positive and finite.
     pub fn resolve_line_height(&self, default_size: f32, natural_line_height: f32) -> f32 {
-        let fallback = if natural_line_height.is_finite() && natural_line_height > 0.0 {
+        let fallback = if is_finite_positive(natural_line_height) {
             natural_line_height
         } else {
             self.resolve_font_size(default_size)
         };
         match self.paragraph_style.line_height {
-            TextUnit::Sp(value) if value.is_finite() && value > 0.0 => value,
-            TextUnit::Em(value) if value.is_finite() && value > 0.0 => {
+            TextUnit::Sp(value) if is_finite_positive(value) => value,
+            TextUnit::Em(value) if is_finite_positive(value) => {
                 value * self.resolve_font_size(default_size)
             }
             _ => fallback,

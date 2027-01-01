@@ -159,7 +159,11 @@ fn slot_write_session_exposes_semantic_operations() {
     });
     harness.finish_pass();
     assert_eq!(*harness.table.read_value::<i32>(slot), 7);
-    *harness.table.value_at_mut::<i32>(slot, None) = 8;
+    *harness
+        .table
+        .value_at_mut(slot, None)
+        .downcast_mut::<i32>()
+        .expect("an i32 slot") = 8;
     harness.table.write_value(slot, 9_i32);
     assert_eq!(*harness.table.read_value::<i32>(slot), 9);
     assert_eq!(harness.table.validate(), Ok(()));
@@ -356,7 +360,7 @@ fn take_all_drops_reserves_only_payload_count() {
     assert_eq!(drops.capacity(), 1);
     assert!(table.groups.is_empty());
     assert_eq!(table.payloads.len(), 0);
-    assert!(table.nodes.is_empty());
+    assert_eq!(table.nodes.len(), 0);
 }
 
 #[test]

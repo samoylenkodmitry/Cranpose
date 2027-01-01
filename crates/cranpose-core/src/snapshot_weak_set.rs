@@ -8,8 +8,10 @@ pub(crate) struct SnapshotWeakSetDebugStats {
     pub capacity: usize,
 }
 
+// The written states whose records wait for a cleanup, in the order of their
+// writes. A state's record chain holds the mark that keeps it in the set once.
 pub(crate) struct SnapshotWeakSet {
-    entries: Vec<(usize, Weak<dyn StateObject>)>,
+    entries: Vec<Weak<dyn StateObject>>,
 }
 
 impl std::fmt::Debug for SnapshotWeakSet {
@@ -27,47 +29,9 @@ impl SnapshotWeakSet {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn add<T: StateObject + 'static>(&mut self, state: &Rc<T>) {
-        let hash = Rc::as_ptr(state) as *const () as usize;
-        let trait_obj: Rc<dyn StateObject> = Rc::<T>::clone(state);
-        let weak = Rc::downgrade(&trait_obj);
-
-        let pos = self.entries.partition_point(|(h, _)| *h < hash);
-
-        let has_live = self.entries[pos..]
-            .iter()
-            .take_while(|(h, _)| *h == hash)
-            .any(|(_, existing)| existing.upgrade().is_some());
-        if has_live {
-            return;
-        }
-
-        self.entries.insert(pos, (hash, weak));
-
-        if self.entries.len() == self.entries.capacity() {
-            self.entries.reserve(self.entries.len());
-        }
-    }
-
-    pub(crate) fn add_trait_object(&mut self, state: &Rc<dyn StateObject>) {
-        let hash = Rc::as_ptr(state) as *const () as usize;
-        let weak = Rc::downgrade(state);
-
-        let pos = self.entries.partition_point(|(h, _)| *h < hash);
-
-        let has_live = self.entries[pos..]
-            .iter()
-            .take_while(|(h, _)| *h == hash)
-            .any(|(_, existing)| existing.upgrade().is_some());
-        if has_live {
-            return;
-        }
-
-        self.entries.insert(pos, (hash, weak));
-
-        if self.entries.len() == self.entries.capacity() {
-            self.entries.reserve(self.entries.len());
+    pub(crate) fn add(&mut self, state: &Rc<dyn StateObject>) {
+        if state.records().mark_awaiting_cleanup() {
+            self.entries.push(Rc::downgrade(state));
         }
     }
 
@@ -75,12 +39,15 @@ impl SnapshotWeakSet {
     where
         F: FnMut(&dyn StateObject) -> bool,
     {
-        self.entries.retain(|(_, weak)| {
-            if let Some(strong) = weak.upgrade() {
-                predicate(&*strong)
-            } else {
-                false
+        self.entries.retain(|entry| {
+            let Some(state) = entry.upgrade() else {
+                return false;
+            };
+            let keep = predicate(&*state);
+            if !keep {
+                state.records().clear_awaiting_cleanup();
             }
+            keep
         });
     }
 
@@ -103,7 +70,7 @@ impl SnapshotWeakSet {
     pub(crate) fn alive_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|(_, weak)| weak.upgrade().is_some())
+            .filter(|entry| entry.upgrade().is_some())
             .count()
     }
 }
@@ -111,6 +78,16 @@ impl SnapshotWeakSet {
 impl Default for SnapshotWeakSet {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// A state may outlive the set, which goes with its thread's last runtime. The
+// next set takes it again.
+impl Drop for SnapshotWeakSet {
+    fn drop(&mut self) {
+        for state in self.entries.iter().filter_map(Weak::upgrade) {
+            state.records().clear_awaiting_cleanup();
+        }
     }
 }
 

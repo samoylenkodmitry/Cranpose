@@ -87,7 +87,7 @@ fn compose_column(modifier: Modifier, spec: ColumnSpec, content: &mut dyn FnMut(
     let mut policy = FlexMeasurePolicy::column(
         spec.vertical_arrangement,
         spec.horizontal_alignment,
-        environment.density.density(),
+        environment.density_px(),
     );
     policy.layout_direction = environment.direction;
     compose_layout_dyn(modifier, &policy, environment, content)

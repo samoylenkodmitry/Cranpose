@@ -1,11 +1,10 @@
-use super::font_scale_from_css;
+use super::font_scale;
 
 #[test]
-fn a_larger_root_font_reads_as_a_scale_and_junk_reads_as_one() {
-    assert_eq!(font_scale_from_css("16px"), 1.0);
-    assert_eq!(font_scale_from_css("20px"), 1.25);
-    assert_eq!(font_scale_from_css(" 24px "), 1.5);
-    assert_eq!(font_scale_from_css(""), 1.0);
-    assert_eq!(font_scale_from_css("large"), 1.0);
-    assert_eq!(font_scale_from_css("0px"), 1.0);
+fn a_larger_root_font_reads_as_a_scale_and_no_size_reads_as_one() {
+    assert_eq!(font_scale(Some(16.0)), 1.0);
+    assert_eq!(font_scale(Some(20.0)), 1.25);
+    assert_eq!(font_scale(Some(24.0)), 1.5);
+    assert_eq!(font_scale(None), 1.0);
+    assert_eq!(font_scale(Some(0.0)), 1.0);
 }

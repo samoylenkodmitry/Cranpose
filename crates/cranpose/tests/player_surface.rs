@@ -21,6 +21,10 @@ const TONES_601_LIMITED: &[u8] = include_bytes!("assets/test_tones_601_limited.h
 const TONES_709_FULL: &[u8] = include_bytes!("assets/test_tones_709_full.h264");
 const TONES_2020_PQ: &[u8] = include_bytes!("assets/test_tones_2020_pq.h265");
 const TONES_2020_HLG: &[u8] = include_bytes!("assets/test_tones_2020_hlg.h265");
+// Two colors of one brightness, which meet between the columns 319 and 320. The two streams hold
+// the same samples and differ in the place that they name for the chroma ones.
+const CHROMA_LEFT: &[u8] = include_bytes!("assets/test_chroma_edge_left.h264");
+const CHROMA_CENTER: &[u8] = include_bytes!("assets/test_chroma_edge_center.h264");
 const BFRAMES_H264: &[u8] = include_bytes!("assets/test_bframes.h264");
 const BFRAMES_H264_PTS: [u64; 12] = [0, 4, 2, 1, 3, 8, 6, 5, 7, 11, 9, 10];
 // The middle of each band, with its color
@@ -172,12 +176,13 @@ fn assert_bars(player: &Player, what: &str) {
     assert_points(player, what, &BARS, 12);
 }
 
-// The clock's box is in the top left corner: dark orange, which a swapped channel or a flipped
-// picture would not show there.
+// The clock's box is in the top left corner: dark reddish-orange, which a swapped channel or a
+// flipped picture would not show there. With exact ITU-T Left chroma siting, frame 31's dark box
+// pixel sits near `[62, 2, 3]` (low green and blue near zero, strong dark red).
 fn assert_clock(player: &Player, what: &str) {
     let [red, green, blue] = player.color(20, 14);
     assert!(
-        red > green && green > blue && red < 160,
+        red > 40 && red < 160 && red > green.saturating_add(30) && red > blue.saturating_add(30),
         "{what}: the top left corner is {:?}",
         [red, green, blue]
     );
@@ -214,6 +219,61 @@ fn a_surface_follows_the_range_and_the_matrix_of_the_stream() {
         // The bands are flat, so only the conversion can move them
         assert_points(&player, what, &TONES, 4);
     }
+}
+
+#[test]
+fn a_surface_puts_the_chroma_samples_where_the_stream_says() {
+    const BLUE: [u8; 3] = [86, 137, 215];
+    const ORANGE: [u8; 3] = [197, 107, 74];
+    for (clip, what, before_edge, after_edge) in [
+        // A sample lies on each even column, so column 319 lies amid two samples
+        (CHROMA_LEFT, "left samples", [142, 122, 145], BLUE),
+        // A sample lies between the two columns that share it
+        (
+            CHROMA_CENTER,
+            "center samples",
+            [170, 115, 109],
+            [114, 129, 180],
+        ),
+    ] {
+        let mut player = Player::new(VideoCodec::H264, clip, ContentScale::FillBounds);
+        player.show_next();
+        assert_points(
+            &player,
+            what,
+            &[
+                ((318, 180), ORANGE),
+                ((319, 180), before_edge),
+                ((320, 180), after_edge),
+                ((321, 180), BLUE),
+            ],
+            4,
+        );
+    }
+}
+
+// VideoToolbox alone decodes 4:4:4.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_surface_keeps_the_color_of_each_column_of_a_444_stream() {
+    const STRIPES: &[u8] = include_bytes!("assets/test_stripes_444.h265");
+    let mut player = Player::new(VideoCodec::Hevc, STRIPES, ContentScale::FillBounds);
+    player.show_next();
+    // Even columns are blue and odd ones orange. A decoder or a surface that takes one color for
+    // two columns shows gray.
+    let blue = [86, 137, 215];
+    let orange = [197, 107, 74];
+    assert_points(
+        &player,
+        "a 4:4:4 stream",
+        &[
+            ((0, 180), blue),
+            ((100, 180), blue),
+            ((101, 180), orange),
+            ((639, 180), orange),
+        ],
+        6,
+    );
 }
 
 #[test]
@@ -694,4 +754,80 @@ fn content_frame_shows_shutter_then_hardware_decoded_player_frames() {
     player.show_next();
     assert!(handle.rendered_first_frame());
     assert_bars(&player, "ContentFrame after first GPU frame");
+}
+
+#[test]
+fn swapping_frames_on_same_gpu_holds_last_picture_without_blank_flash() {
+    let decoder_a = VideoDecoder::new(DecoderConfig::new(
+        VideoCodec::H264,
+        WIDTH,
+        HEIGHT,
+        DecoderOutput::Frames { depth: 6 },
+    ))
+    .expect("decoder A");
+    let decoder_b = VideoDecoder::new(DecoderConfig::new(
+        VideoCodec::Hevc,
+        WIDTH,
+        HEIGHT,
+        DecoderOutput::Frames { depth: 6 },
+    ))
+    .expect("decoder B");
+    let frames_a = decoder_a.frames();
+    let frames_b = decoder_b.frames();
+    let active = Rc::new(RefCell::new(None::<MutableState<DecodedFrames>>));
+    let active_in = Rc::clone(&active);
+
+    let mut view = AppLauncher::new()
+        .create_embedded_view(WIDTH, HEIGHT, 1.0, move || {
+            let current = rememberMutableStateOf(|| frames_a.clone());
+            *active_in.borrow_mut() = Some(current);
+            PlayerSurfaceIntake(
+                current.value(),
+                Modifier::empty().fill_max_size(),
+                ContentScale::FillBounds,
+                |queue, presenter| {
+                    if let Some(frame) = queue.latest_frame() {
+                        let _ = presenter.present(frame, None);
+                    }
+                },
+            );
+        })
+        .expect("GPU embedded component");
+
+    let mut pixels = Vec::new();
+    draw_settled(&mut view, &mut pixels);
+
+    // Present one frame on decoder A.
+    let mut player_a = Player {
+        decoder: decoder_a,
+        view,
+        width: WIDTH,
+        pixels,
+        units: split_access_units(VideoCodec::H264, H264_CLIP),
+        fed: 0,
+    };
+    player_a.show_next();
+    assert_bars(&player_a, "decoder A first picture");
+
+    // Switch to decoder B before B has decoded any frame: the last frame from A must remain
+    // on screen with zero blank/black flash until B delivers its first picture.
+    let state = active.borrow().expect("active state");
+    state.set(frames_b);
+    draw_settled(&mut player_a.view, &mut player_a.pixels);
+    assert_bars(
+        &player_a,
+        "after swapping DecodedFrames before decoder B outputs",
+    );
+
+    // Feed decoder B and verify the surface transitions seamlessly to B's frames.
+    let mut player_b = Player {
+        decoder: decoder_b,
+        view: player_a.view,
+        width: WIDTH,
+        pixels: player_a.pixels,
+        units: split_access_units(VideoCodec::Hevc, HEVC_CLIP),
+        fed: 0,
+    };
+    player_b.show_next();
+    assert_bars(&player_b, "decoder B first picture");
 }

@@ -9,7 +9,8 @@ use crate::{
 #[cfg(test)]
 use alloc::boxed::Box;
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ExpressionError {
     #[error("Used by a statement before it was introduced into the scope by any of the dominating blocks")]
@@ -167,7 +168,8 @@ pub enum ExpressionError {
     DivideByZero,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ConstExpressionError {
     #[error("The expression is not a constant or override expression")]
@@ -186,7 +188,8 @@ pub enum ConstExpressionError {
     Width(#[from] super::r#type::WidthError),
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum LiteralError {
     #[error("Float literal is NaN")]

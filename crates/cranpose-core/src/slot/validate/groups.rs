@@ -1,7 +1,7 @@
 use super::{
     super::{
         GroupKey, GroupRecord, NodeRecord, PayloadRecord, SlotTable, checked_usize_to_u32,
-        segments::SegmentItems,
+        runs::RunEntry,
     },
     SlotInvariantError, SlotTreeContext, anchors,
     nodes::{self, validate_group_nodes},
@@ -18,7 +18,9 @@ pub(super) struct SlotTreeView<'a> {
     pub(super) tree: SlotTreeContext,
     pub(super) groups: &'a [GroupRecord],
     pub(super) group_side: &'a GroupSideData,
-    pub(super) payloads: &'a dyn SegmentItems<Item = PayloadRecord>,
+    // The record at each place of the lists, `None` or a vacant record for a
+    // place that no group owns.
+    pub(super) payloads: Vec<Option<&'a PayloadRecord>>,
     pub(super) nodes: &'a [NodeRecord],
 }
 
@@ -90,33 +92,18 @@ impl SlotTreeView<'_> {
         }
     }
 
-    pub(super) fn payload_start_mismatch(
-        &self,
-        group_index: usize,
-        expected: usize,
-        actual: usize,
-    ) -> SlotInvariantError {
-        SlotInvariantError::PayloadStartMismatch {
-            tree: self.tree,
-            group_index,
-            expected,
-            actual,
-        }
-    }
-
     pub(super) fn payload_out_of_range(
         &self,
         group_index: usize,
         start: usize,
         len: usize,
-        payload_count: usize,
     ) -> SlotInvariantError {
         SlotInvariantError::PayloadOutOfRange {
             tree: self.tree,
             group_index,
             start,
             len,
-            payload_count,
+            payload_count: self.payloads.len(),
         }
     }
 
@@ -132,33 +119,18 @@ impl SlotTreeView<'_> {
         }
     }
 
-    pub(super) fn node_start_mismatch(
-        &self,
-        group_index: usize,
-        expected: usize,
-        actual: usize,
-    ) -> SlotInvariantError {
-        SlotInvariantError::NodeStartMismatch {
-            tree: self.tree,
-            group_index,
-            expected,
-            actual,
-        }
-    }
-
     pub(super) fn node_out_of_range(
         &self,
         group_index: usize,
         start: usize,
         len: usize,
-        node_count: usize,
     ) -> SlotInvariantError {
         SlotInvariantError::NodeOutOfRange {
             tree: self.tree,
             group_index,
             start,
             len,
-            node_count,
+            node_count: self.nodes.len(),
         }
     }
 
@@ -310,8 +282,8 @@ pub(super) fn validate_slot_tree(
     let mut stack: Vec<(AnchorId, usize)> = Vec::new();
     let mut anchor_to_group: HashMap<AnchorId, usize> = HashMap::default();
     let mut node_ids = HashSet::default();
-    let mut expected_payload_start = 0usize;
-    let mut expected_node_start = 0usize;
+    let mut owned_payloads = 0usize;
+    let mut owned_nodes = 0usize;
 
     for (index, group) in view.groups.iter().enumerate() {
         checks.before_group(index, group)?;
@@ -346,30 +318,41 @@ pub(super) fn validate_slot_tree(
 
         checks.after_group_header(index, group)?;
 
-        expected_payload_start =
-            validate_group_payloads(&view, checks, index, group, expected_payload_start)?;
+        owned_payloads += validate_group_payloads(&view, checks, index, group)?;
 
         checks.after_payloads(index, group)?;
 
-        expected_node_start = validate_group_nodes(
-            &view,
-            checks,
-            &mut node_ids,
-            index,
-            group,
-            expected_node_start,
-        )?;
+        owned_nodes += validate_group_nodes(&view, checks, &mut node_ids, index, group)?;
 
         stack.push((group.anchor, subtree_end));
     }
 
-    if expected_payload_start != view.payloads.item_count() {
-        return Err(view.payload_count_mismatch(expected_payload_start, view.payloads.item_count()));
-    }
-    if expected_node_start != view.nodes.len() {
-        return Err(view.node_count_mismatch(expected_node_start, view.nodes.len()));
-    }
+    validate_record_counts(&view, owned_payloads, owned_nodes)?;
+    validate_subtree_counts(&view, &anchor_to_group)
+}
 
+// No two groups own one record: each payload anchor and each node id came
+// once. So equal counts say that every record has its group.
+fn validate_record_counts(
+    view: &SlotTreeView<'_>,
+    owned_payloads: usize,
+    owned_nodes: usize,
+) -> Result<(), SlotInvariantError> {
+    let payload_count = view.payloads.iter().flatten().count();
+    if owned_payloads != payload_count {
+        return Err(view.payload_count_mismatch(owned_payloads, payload_count));
+    }
+    let node_count = view.nodes.iter().filter(|node| !node.is_vacant()).count();
+    if owned_nodes != node_count {
+        return Err(view.node_count_mismatch(owned_nodes, node_count));
+    }
+    Ok(())
+}
+
+fn validate_subtree_counts(
+    view: &SlotTreeView<'_>,
+    anchor_to_group: &HashMap<AnchorId, usize>,
+) -> Result<(), SlotInvariantError> {
     let mut expected_subtree_len = vec![1u32; view.groups.len()];
     let mut expected_subtree_node_count = view
         .groups

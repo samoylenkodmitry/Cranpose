@@ -8,14 +8,14 @@ use cranpose_render_common::{
     graph::ProjectiveTransform,
     layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry, turned_layer_shadow},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
-    style_shared::apply_layer_to_color,
+    style_shared::{apply_layer_to_color, scale_corner_radii},
 };
 use cranpose_ui_graphics::{
     BlendMode, Brush, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect,
     RoundedCornerShape, ShadowPrimitive, ShapeRecorder, Trapezoid,
 };
 
-use super::{loose_shape, style::scale_corner_radii};
+use super::loose_shape;
 use crate::{
     scene::{
         LayerRoundedClip, Placement, RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor,
@@ -133,9 +133,9 @@ fn filled_box(primitive: &DrawPrimitive) -> Option<(Rect, &Brush, CornerRadii)> 
     }
 }
 
-// A fill of `rect` and of `reach` around it, its brush laid out in `rect`
-// alone. The blur of an inner shadow then finds the fill whole wherever the
-// shadow shows, and only the cut-out's edge ramps.
+// A fill of `rect` and of `reach` around it, painted as `rect` alone is. The
+// blur of an inner shadow then finds the fill whole wherever the shadow shows,
+// and only the cut-out's edge ramps.
 fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
     let around = Rect {
         x: rect.x - reach,
@@ -143,17 +143,15 @@ fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
         width: rect.width + 2.0 * reach,
         height: rect.height + 2.0 * reach,
     };
-    let brush = brush.clone();
     if matches!(brush, Brush::Solid(_)) {
         return DrawPrimitive::Rect {
             rect: around,
-            brush,
+            brush: brush.clone(),
             stroke: None,
         };
     }
     DrawPrimitive::Trapezoid {
-        rect,
-        brush,
+        brush: brush.in_scope(rect).resolved(),
         trapezoid: Trapezoid {
             left: around.x,
             right: around.x + around.width,

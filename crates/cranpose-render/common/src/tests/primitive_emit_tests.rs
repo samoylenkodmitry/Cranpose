@@ -2,6 +2,13 @@ use cranpose_ui_graphics::{Brush, Color, CornerRadii};
 
 use super::*;
 
+fn arc_of(params: &ShapeDrawParams) -> ArcGeometry {
+    let ShapeOutline::Arc(arc) = params.outline else {
+        panic!("an arc draws an arc: {:?}", params.outline);
+    };
+    arc
+}
+
 #[test]
 fn resolve_clip_keeps_a_clip_that_meets_nothing() {
     let list = Rect {
@@ -67,7 +74,44 @@ fn draw_shape_params_for_primitive_returns_transformed_rect_shape() {
             height: 5.0,
         }
     );
-    assert!(shape.shape.is_none());
+    assert_eq!(shape.outline, ShapeOutline::Fill(None));
+}
+
+#[test]
+fn a_round_rect_takes_the_smaller_axis_scale_for_its_corners() {
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 80.0,
+        height: 40.0,
+    };
+    let shape = draw_shape_params_for_primitive(
+        &DrawPrimitive::RoundRect {
+            rect: bounds,
+            brush: Brush::solid(Color::BLACK),
+            radii: CornerRadii::uniform(10.0),
+            stroke: None,
+        },
+        bounds,
+        &GraphicsLayer {
+            scale_x: 2.0,
+            scale_y: 0.5,
+            ..Default::default()
+        },
+        None,
+        BlendMode::SrcOver,
+    )
+    .expect("round rect shape");
+
+    let radii = shape.outline.rounded().expect("rounded shape").radii();
+    for radius in [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ] {
+        assert!((radius - 5.0).abs() < 1e-6, "{radii:?}");
+    }
 }
 
 #[test]
@@ -98,7 +142,7 @@ fn draw_shape_params_for_primitive_resolves_blended_round_rect() {
     .expect("round rect shape");
 
     assert_eq!(shape.blend_mode, BlendMode::SrcOver);
-    assert!(shape.shape.is_some());
+    assert!(shape.outline.rounded().is_some());
 }
 
 #[test]
@@ -165,11 +209,12 @@ fn stroked_rect_inflates_the_quad_by_half_the_width() {
     )
     .expect("stroked rect");
 
-    let stroke = params.stroke.expect("stroke must survive lowering");
-    assert_eq!(stroke.width, 6.0);
-    assert_eq!(stroke.join, StrokeJoin::Bevel);
     assert_eq!(
-        params.local_rect,
+        params.outline,
+        ShapeOutline::Stroke(None, Stroke::new(6.0).with_join(StrokeJoin::Bevel))
+    );
+    assert_eq!(
+        params.rect,
         Rect {
             x: 12.0,
             y: 22.0,
@@ -177,8 +222,6 @@ fn stroked_rect_inflates_the_quad_by_half_the_width() {
             height: 36.0,
         }
     );
-    assert_eq!(params.rect, params.local_rect);
-    assert!(params.arc.is_none());
 }
 
 #[test]
@@ -211,9 +254,9 @@ fn stroke_width_and_inflation_follow_the_layer_scale() {
     )
     .expect("stroked rect");
 
-    assert_eq!(params.stroke.expect("stroke").width, 8.0);
+    assert_eq!(params.outline, ShapeOutline::Stroke(None, Stroke::new(8.0)));
     assert_eq!(
-        params.local_rect,
+        params.rect,
         Rect {
             x: -4.0,
             y: -4.0,
@@ -273,15 +316,13 @@ fn arc_lowers_to_a_band_translated_into_layer_space() {
     )
     .expect("arc");
 
-    let arc = params.arc.expect("arc geometry must survive lowering");
+    let arc = arc_of(&params);
     assert_eq!(arc.center, Point::new(60.0, 70.0));
     assert_eq!(arc.inner_radius, 6.0);
     assert_eq!(arc.outer_radius, 12.0);
     assert_eq!(arc.cap, StrokeCap::Butt, "a filled sector has flat ends");
     assert!(approx(arc.sweep_angle, FRAC_PI_2));
-    assert!(params.stroke.is_none());
-    assert!(params.shape.is_none());
-    assert_eq!(params.local_rect, arc_rect.translate(10.0, 20.0));
+    assert_eq!(params.rect, arc_rect.translate(10.0, 20.0));
 }
 
 #[test]
@@ -312,14 +353,10 @@ fn stroked_arc_lowers_to_the_band_around_the_radius() {
     )
     .expect("stroked arc");
 
-    let arc = params.arc.expect("arc geometry");
+    let arc = arc_of(&params);
     assert_eq!(arc.inner_radius, 16.0);
     assert_eq!(arc.outer_radius, 24.0);
     assert_eq!(arc.cap, StrokeCap::Round);
-    assert!(
-        params.stroke.is_none(),
-        "an arc carries its width in the band radii, not in `stroke`"
-    );
 }
 
 #[test]
@@ -357,12 +394,12 @@ fn arc_radii_and_center_follow_the_layer_transform() {
     )
     .expect("arc");
 
-    let arc = params.arc.expect("arc geometry");
+    let arc = arc_of(&params);
     assert_eq!(arc.center, Point::new(30.0, 30.0));
     assert_eq!(arc.inner_radius, 12.0);
     assert_eq!(arc.outer_radius, 30.0);
     assert_eq!(
-        params.local_rect,
+        params.rect,
         Rect {
             x: 0.0,
             y: 0.0,
@@ -427,9 +464,7 @@ fn fills_still_lower_without_stroke_or_arc() {
         BlendMode::SrcOver,
     )
     .expect("round rect");
-    assert!(params.stroke.is_none());
-    assert!(params.arc.is_none());
-    assert!(params.shape.is_some());
+    assert!(matches!(params.outline, ShapeOutline::Fill(Some(_))));
 }
 
 use std::rc::Rc as StdRc;
@@ -719,7 +754,9 @@ fn a_line_lands_at_its_layer_placed_ends_with_its_width_scaled() {
     let params =
         draw_shape_params_for_primitive(&line, layer_bounds(), &layer, None, BlendMode::SrcOver)
             .expect("a visible line");
-    let line = params.line.expect("the line's geometry");
+    let ShapeOutline::Line(line) = params.outline else {
+        panic!("a line draws a line: {:?}", params.outline);
+    };
     let expected_start =
         apply_layer_affine_to_point(Point::new(15.0, 30.0), layer_bounds(), &layer);
     let expected_end = apply_layer_affine_to_point(Point::new(35.0, 30.0), layer_bounds(), &layer);
@@ -730,7 +767,6 @@ fn a_line_lands_at_its_layer_placed_ends_with_its_width_scaled() {
         "the width scales with the layer"
     );
     assert_eq!(line.cap, StrokeCap::Round);
-    assert!(params.arc.is_none() && params.stroke.is_none());
     assert!(
         params.rect.x <= line.start.x - line.half_width
             && params.rect.x + params.rect.width >= line.end.x + line.half_width,

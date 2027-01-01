@@ -20,10 +20,12 @@ use super::{
     lazy_list_layout_info::{LazyListItemInfo, LazyListLayoutInfo, continuous_snap_anchor_offset},
     pending_scroll::PendingScroll,
 };
-use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop};
+use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop, SettlePolicy};
 
+mod layout_stats;
 mod scroll_position;
 
+pub use layout_stats::LazyLayoutStats;
 pub use scroll_position::LazyListScrollPosition;
 
 const ITEM_SIZE_CACHE_CAPACITY: usize = 8192;
@@ -36,24 +38,6 @@ pub(crate) struct LazyListMeasureStateSnapshot {
     pub(crate) window_scroll_delta: f32,
     pub(crate) pending_scroll_to: Option<(usize, f32)>,
     pub(crate) average_item_size: f32,
-}
-
-/// Statistics about lazy layout item lifecycle.
-///
-/// Used for testing and debugging virtualization behavior.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LazyLayoutStats {
-    /// Number of items currently composed and visible.
-    pub items_in_use: usize,
-
-    /// Number of items in the recycle pool (available for reuse).
-    pub items_in_pool: usize,
-
-    /// Total number of items that have been composed.
-    pub total_composed: usize,
-
-    /// Number of items that were reused instead of newly composed.
-    pub reuse_count: usize,
 }
 
 /// State object for lazy list scroll position tracking.
@@ -111,15 +95,9 @@ struct CachedItemSize {
     last_used: u64,
 }
 
-/// Non-reactive internal state for LazyListState.
-/// Where a scroll that the user let go of comes to rest: given the rest
-/// offset the release would reach, within the first visible item, and the
-/// release velocity, the offset to settle at instead.
-pub type LazySettlePolicy = Rc<dyn Fn(f32, f32) -> f32>;
-
 struct LazyListStateInner {
     pending_scroll: PendingScroll,
-    settle_policy: Option<LazySettlePolicy>,
+    settle_policy: Option<SettlePolicy>,
     /// The scroll that moves the list now and how to stop it.
     running_scroll: RunningScroll,
     /// Whether the scroll modifier's drag, fling or settle moves the list.
@@ -428,13 +406,13 @@ impl LazyListState {
 
     /// Installs, or clears, where a drag or a fling the user let go of comes
     /// to rest: a pager settles on its pages.
-    pub fn set_settle_policy(&self, policy: Option<LazySettlePolicy>) {
+    pub fn set_settle_policy(&self, policy: Option<SettlePolicy>) {
         self.inner
             .try_with(|cell| cell.borrow_mut().settle_policy = policy);
     }
 
     /// The installed settle policy, if any.
-    pub fn settle_policy(&self) -> Option<LazySettlePolicy> {
+    pub fn settle_policy(&self) -> Option<SettlePolicy> {
         self.inner
             .try_with(|cell| cell.borrow().settle_policy.clone())
             .flatten()
@@ -814,6 +792,12 @@ impl LazyListState {
     /// Returns the current nearest range for optimized key lookup.
     pub fn nearest_range(&self) -> std::ops::Range<usize> {
         self.scroll_position.nearest_range()
+    }
+
+    /// Returns the index of the first visible item, unobserved, and the
+    /// [nearest range](Self::nearest_range) around it.
+    pub fn first_item_and_nearest_range(&self) -> (usize, std::ops::Range<usize>) {
+        self.scroll_position.first_item_and_nearest_range()
     }
 
     pub(crate) fn update_scroll_position(

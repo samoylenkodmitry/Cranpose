@@ -1,7 +1,8 @@
 use crate::arena::Handle;
 use crate::proc::TypeResolution;
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ComposeError {
     #[error("Composing of type {0:?} can't be done")]

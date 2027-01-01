@@ -18,6 +18,7 @@ use crate::{
     present::{ConfigureSurfaceError, Presentation},
     resource::ResourceType,
     resource_log,
+    short_sort::sort_short,
     weak_vec::WeakVec,
     DOWNLEVEL_WARNING_MESSAGE,
 };
@@ -546,8 +547,9 @@ impl Instance {
         };
 
         fn sort(adapters: &mut [hal::DynExposedAdapter], prefer_integrated_gpu: bool) {
-            adapters
-                .sort_by_key(|adapter| get_order(adapter.info.device_type, prefer_integrated_gpu));
+            sort_short(adapters, |adapter| {
+                get_order(adapter.info.device_type, prefer_integrated_gpu)
+            });
         }
 
         fn get_order(device_type: wgt::DeviceType, prefer_integrated_gpu: bool) -> u8 {
@@ -794,9 +796,7 @@ impl Surface {
         profiling::scope!("Surface::get_capabilities");
         let mut hal_caps = self.get_hal_capabilities(adapter)?;
 
-        hal_caps
-            .formats
-            .sort_by_key(|fc| !fc.format.has_srgb_suffix());
+        sort_short(&mut hal_caps.formats, |fc| !fc.format.has_srgb_suffix());
 
         let usages = crate::conv::map_texture_usage_from_hal(hal_caps.usage);
 

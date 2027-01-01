@@ -25,7 +25,7 @@ use super::player_ffmpeg::{
     probe_codec_props, read_opt_channels, read_opt_u32, read_stream_metadata,
     rotation_from_degrees, video_codec_from_name,
 };
-use crate::player_stream::HttpRangeReader;
+use crate::player_stream::RangeReader;
 
 #[derive(Clone)]
 pub(crate) struct VideoTrackInfo {
@@ -60,14 +60,8 @@ pub(crate) struct DecodedAudio {
 }
 
 enum CustomIo {
-    Memory {
-        bytes: Arc<[u8]>,
-        pos: usize,
-    },
-    Http {
-        reader: Box<HttpRangeReader>,
-        pos: u64,
-    },
+    Memory { bytes: Arc<[u8]>, pos: usize },
+    Ranges { reader: RangeReader, pos: u64 },
 }
 
 struct AvioBacking {
@@ -111,7 +105,7 @@ unsafe extern "C" fn custom_avio_read(opaque: *mut c_void, buf: *mut u8, buf_siz
             *pos += count;
             count
         }
-        CustomIo::Http { reader, pos } => match reader.read_at(*pos, dst) {
+        CustomIo::Ranges { reader, pos } => match reader.read_at(*pos, dst) {
             Ok(0) => return AVERROR_EOF,
             Ok(n) => {
                 *pos = pos.saturating_add(n as u64);
@@ -132,7 +126,7 @@ unsafe extern "C" fn custom_avio_seek(opaque: *mut c_void, offset: i64, whence: 
     if (whence & AVSEEK_SIZE) != 0 {
         return match io {
             CustomIo::Memory { bytes, .. } => i64::try_from(bytes.len()).unwrap_or(-1),
-            CustomIo::Http { reader, .. } => reader
+            CustomIo::Ranges { reader, .. } => reader
                 .size()
                 .and_then(|n| i64::try_from(n).ok())
                 .unwrap_or(-1),
@@ -154,7 +148,7 @@ unsafe extern "C" fn custom_avio_seek(opaque: *mut c_void, offset: i64, whence: 
             *pos = usize::try_from(target).unwrap_or(bytes.len());
             i64::try_from(*pos).unwrap_or(-1)
         }
-        CustomIo::Http { reader, pos } => {
+        CustomIo::Ranges { reader, pos } => {
             let base = match origin {
                 libc::SEEK_SET => 0_i128,
                 libc::SEEK_CUR => i128::from(*pos),
@@ -232,11 +226,8 @@ impl Demuxer {
         Self::from_custom_io(CustomIo::Memory { bytes, pos: 0 })
     }
 
-    pub(crate) fn from_http(reader: HttpRangeReader) -> Result<Self, String> {
-        Self::from_custom_io(CustomIo::Http {
-            reader: Box::new(reader),
-            pos: 0,
-        })
+    pub(crate) fn from_ranges(reader: RangeReader) -> Result<Self, String> {
+        Self::from_custom_io(CustomIo::Ranges { reader, pos: 0 })
     }
 
     fn from_custom_io(io: CustomIo) -> Result<Self, String> {

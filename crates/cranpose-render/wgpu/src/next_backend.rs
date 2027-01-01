@@ -176,12 +176,11 @@ impl WgpuRenderer {
             _ => None,
         };
         let handle = self.spawn_present_thread(
-            target,
+            move || Some((target, observer)),
             epoch,
             shared_images,
             crate::gpu_target::StartupWorkers::Defer,
-            waker,
-            (clock, observer),
+            (waker, clock),
         )?;
         self.next = Next::Thread {
             handle,
@@ -317,6 +316,7 @@ impl WgpuRenderer {
             return Err(surface);
         };
         let surface_epoch = self.take_over(PresentBackend::Threaded(handle), epoch);
+        forget_pictures(&surface);
         if let PresentBackend::Threaded(handle) = &self.backend {
             handle.send_control(PresentControl::AdoptSurface {
                 surface,
@@ -359,7 +359,10 @@ impl WgpuRenderer {
             return InlineAdoption::Waiting;
         };
         self.take_over(PresentBackend::Sync(presenter), epoch);
-        returned.map_or(InlineAdoption::Surfaceless, InlineAdoption::Adopted)
+        returned.map_or(InlineAdoption::Surfaceless, |surface| {
+            forget_pictures(&surface);
+            InlineAdoption::Adopted(surface)
+        })
     }
 
     /// Drops the backend prepared to take the frames over, without waiting
@@ -424,6 +427,13 @@ pub(crate) fn join_retired(retired: impl IntoIterator<Item = std::thread::JoinHa
             log::error!("[present-runtime] a retired present thread panicked");
         }
     }
+}
+
+// The renderer that takes `surface` over follows none of the pictures that
+// its images hold, so it draws each of them whole. A surface that forgets
+// them copies the first picture of that renderer into the other images.
+fn forget_pictures(surface: &wgpu::Surface<'_>) {
+    surface.forget_presented_images();
 }
 
 // Drops `presenter` and hands the last share of its compiler's workers to a

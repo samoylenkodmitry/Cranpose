@@ -1,6 +1,7 @@
 use cranpose_ui_graphics::{
     BAND_MARGIN, BAND_MAX_STEP, FRAGMENT_KIND_ARC, Point, QUAD_VERTICES, RecordTables, ShapeRecord,
-    ShapeRecordBody, StrokeCap, arc_trig, band_padded_range, record_fragment_kind, strip_vertices,
+    ShapeRecordBody, StrokeCap, arc_trig, band_padded_range, record_fragment_kind, slices_of,
+    strip_vertices,
 };
 
 pub(crate) fn device_shape_edges(
@@ -230,6 +231,10 @@ impl ShapeFill {
         record.fragment_kind() as usize * 2 + usize::from(record.is_gradient())
     }
 
+    fn body_class(body: &ShapeRecordBody) -> usize {
+        record_fragment_kind(body.flags) as usize * 2 + usize::from(body.brush != 0)
+    }
+
     /// Counts one record drawn in a segment of `class_segments` strip
     /// segments, or as a quad on the uniform floor: the pixels of its
     /// strip when it is banded and bands draw, of its quad otherwise, and
@@ -254,6 +259,30 @@ impl ShapeFill {
         self.vertices += u64::from(class_segments.map_or(QUAD_VERTICES, strip_vertices));
     }
 
+    // Counts the record at `index` of `tables` as [`Self::add_record`] does, a
+    // path slice by slice.
+    pub(crate) fn add_recorded(
+        &mut self,
+        tables: &RecordTables,
+        index: usize,
+        (offset, scale): (Point, f32),
+        class_segments: Option<u32>,
+    ) {
+        let shapes = &tables.shapes;
+        let body = &shapes.bodies()[index];
+        if !body.is_path() {
+            let record = shapes.get(index).expect("recorded shape index");
+            self.add_record(&record, offset, scale, class_segments);
+            return;
+        }
+        for slice in slices_of(&shapes.sides()[body.path_sides()]) {
+            let bounds = slice.bounds();
+            self.pixels[Self::body_class(body)] +=
+                f64::from(bounds.width * scale) * f64::from(bounds.height * scale);
+            self.vertices += u64::from(class_segments.map_or(QUAD_VERTICES, strip_vertices));
+        }
+    }
+
     pub(crate) fn of_draws(
         tables: &RecordTables,
         offset: Point,
@@ -262,13 +291,8 @@ impl ShapeFill {
     ) -> Self {
         let mut fill = Self::default();
         for (records, class_segments) in draws {
-            for record in tables
-                .shapes
-                .iter()
-                .skip(records.start as usize)
-                .take(records.len())
-            {
-                fill.add_record(&record, offset, scale, class_segments);
+            for index in records {
+                fill.add_recorded(tables, index as usize, (offset, scale), class_segments);
             }
         }
         fill
@@ -277,8 +301,7 @@ impl ShapeFill {
     // Takes back `pixels` of the solid fill or stroke `body` that a frame
     // leaves out, which its record no longer rasterizes.
     pub(crate) fn hide(&mut self, body: &ShapeRecordBody, pixels: f64) {
-        let class = record_fragment_kind(body.flags) as usize * 2 + usize::from(body.brush != 0);
-        self.pixels[class] -= pixels;
+        self.pixels[Self::body_class(body)] -= pixels;
     }
 
     pub(crate) fn total(&self) -> f64 {

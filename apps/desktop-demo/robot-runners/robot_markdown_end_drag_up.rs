@@ -260,13 +260,6 @@ fn reverse_drag_moves_content(
 
     println!("reverse_start bottom_probe_y={previous_probe_y:?} sig={previous_sig}");
 
-    if parse_bool_env("CRANPOSE_HEADLESS", true) {
-        eprintln!(
-            "NOTE: skipping reverse gesture in headless mode due intermittent input deadlock"
-        );
-        return true;
-    }
-
     for attempt in 1..=reverse_attempts {
         println!("reverse_attempt_start={attempt}");
         let _ = robot.mouse_up();

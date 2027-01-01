@@ -10,7 +10,7 @@ use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, remembe
 use cranpose_testing::robot::TestRenderer;
 use cranpose_ui::{
     AnimateScroll, Box, BoxSpec, Column, ColumnSpec, HorizontalPager, LazyColumn, LazyColumnSpec,
-    Modifier, PagerSpec, PagerState, ScrollState, composable, rememberPagerState,
+    Modifier, PagerSpec, PagerState, ScrollState, SettlePolicy, composable, rememberPagerState,
     round_scaling_list::CentreAnchor,
     widgets::wear::{
         WearScalingLazyColumn, WearScalingLazyColumnSpec, WearScalingListState,
@@ -55,10 +55,11 @@ impl Scroller {
 
     // Every release goes to `target`.
     fn settle_at(self, target: f32) {
+        let policy = Some(SettlePolicy::new(move |_, _| target));
         match self {
-            Self::List(list) => list.set_settle_policy(Some(Rc::new(move |_, _| target))),
-            Self::Pager(pager) => Self::List(pager.lazy_list_state()).settle_at(target),
-            Self::Column(scroll) => scroll.set_settle_policy(Some(Rc::new(move |_, _| target))),
+            Self::List(list) => list.set_settle_policy(policy),
+            Self::Pager(pager) => pager.lazy_list_state().set_settle_policy(policy),
+            Self::Column(scroll) => scroll.set_settle_policy(policy),
             Self::Wear(_) => {}
         }
     }

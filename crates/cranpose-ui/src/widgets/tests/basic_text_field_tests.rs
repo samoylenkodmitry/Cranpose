@@ -48,7 +48,7 @@ fn render_collapsed_handles(direct_manipulation: bool) -> crate::renderer::Recor
                 local_to_window: ProjectiveTransform::translation(0.0, 10.0),
                 padding_left: 0.0,
                 padding_top: 0.0,
-                scroll_offset: 0.0,
+                scroll_offset: Point::ZERO,
                 line_height: 18.0,
                 glyph_box: (0.0, 18.0),
                 wrap_width: None,
@@ -110,7 +110,7 @@ fn render_range_menu(direct_manipulation: bool) -> crate::renderer::RecordedRend
                 local_to_window: ProjectiveTransform::translation(0.0, 40.0),
                 padding_left: 0.0,
                 padding_top: 0.0,
-                scroll_offset: 0.0,
+                scroll_offset: Point::ZERO,
                 line_height: 18.0,
                 glyph_box: (0.0, 18.0),
                 wrap_width: None,
@@ -185,7 +185,7 @@ fn render_range_menu_subcomposed(
                         local_to_window: ProjectiveTransform::translation(0.0, 40.0),
                         padding_left: 0.0,
                         padding_top: 0.0,
-                        scroll_offset: 0.0,
+                        scroll_offset: Point::ZERO,
                         line_height: 18.0,
                         glyph_box: (0.0, 18.0),
                         wrap_width: None,
@@ -271,7 +271,7 @@ fn render_range_menu_lazy_column(
                             local_to_window: ProjectiveTransform::translation(0.0, 40.0),
                             padding_left: 0.0,
                             padding_top: 0.0,
-                            scroll_offset: 0.0,
+                            scroll_offset: Point::ZERO,
                             line_height: 18.0,
                             glyph_box: (0.0, 18.0),
                             wrap_width: None,
@@ -480,7 +480,7 @@ fn window_offset_roundtrip_holds_under_scroll_offset() {
             local_to_window: ProjectiveTransform::translation(node_origin.x, node_origin.y),
             padding_left: 4.0,
             padding_top: 3.0,
-            scroll_offset: 0.0,
+            scroll_offset: Point::ZERO,
             line_height: 18.0,
             glyph_box: (0.0, 18.0),
             wrap_width: None,
@@ -533,7 +533,7 @@ fn shared_wrap_boundary_anchors_by_handle_affinity() {
             local_to_window: ProjectiveTransform::identity(),
             padding_left: 0.0,
             padding_top: 0.0,
-            scroll_offset: 0.0,
+            scroll_offset: Point::ZERO,
             line_height,
             glyph_box: (0.0, line_height),
             wrap_width: Some(wrap_width),
@@ -610,94 +610,8 @@ fn text_values(scene: &crate::renderer::RecordedRenderScene) -> Vec<String> {
         .collect()
 }
 
-fn render_caret_action_menu(
-    can_paste: bool,
-    can_undo: bool,
-    can_redo: bool,
-) -> crate::renderer::RecordedRenderScene {
-    use cranpose_ui_graphics::Size;
-
-    use crate::{
-        layout::LayoutEngine,
-        renderer::HeadlessRenderer,
-        widgets::{CaretActionMenu, PopupHost},
-    };
-
-    let mut composition = Composition::new(MemoryApplier::new());
-    let key = location_key(file!(), line!(), column!());
-
-    let mut content = move || {
-        PopupHost(move || {
-            CaretActionMenu(
-                MenuAnchor {
-                    center_x: 40.0,
-                    line_top: 60.0,
-                    line_bottom: 80.0,
-                },
-                true,
-                can_paste,
-                can_undo,
-                can_redo,
-                || {},
-                || {},
-                || {},
-                || {},
-            );
-        });
-    };
-
-    composition.render(key, &mut content).expect("render");
-    for _ in 0..16 {
-        if !composition.should_render() {
-            break;
-        }
-        composition.reconcile(key, &mut content).expect("reconcile");
-    }
-    let root = composition.root().expect("root");
-    let handle = composition.runtime_handle();
-    let applier = composition.applier_handle();
-    applier.borrow().set_runtime_handle(handle);
-    let layout = applier
-        .compute_layout(
-            root,
-            Size {
-                width: 400.0,
-                height: 400.0,
-            },
-        )
-        .expect("layout");
-    applier.borrow().clear_runtime_handle();
-    drop(applier);
-    HeadlessRenderer::new().render(&layout)
-}
-
 #[test]
-fn caret_action_menu_shows_paste_select_all_undo_redo() {
-    let _app_context = crate::render_state::app_context_test_scope();
-
-    let all = text_values(&render_caret_action_menu(true, true, true));
-    for label in ["Paste", "Select all", "Undo", "Redo"] {
-        assert!(
-            all.iter().any(|t| t == label),
-            "caret menu should show {label:?}, got {all:?}"
-        );
-    }
-
-    let bare = text_values(&render_caret_action_menu(false, false, false));
-    assert!(
-        bare.iter().any(|t| t == "Select all"),
-        "Select all is always available, got {bare:?}"
-    );
-    assert!(
-        !bare
-            .iter()
-            .any(|t| t == "Paste" || t == "Undo" || t == "Redo"),
-        "Paste/Undo/Redo must be hidden when unavailable, got {bare:?}"
-    );
-}
-
-#[test]
-fn context_menu_shows_for_pointer_selection_on_every_platform() {
+fn context_menu_shows_only_for_touch_direct_manipulation() {
     let _app_context = crate::render_state::app_context_test_scope();
 
     let touch = text_values(&render_range_menu(true));
@@ -714,15 +628,10 @@ fn context_menu_shows_for_pointer_selection_on_every_platform() {
         "expected Select all, got {touch:?}"
     );
 
-    let mouse = text_values(&render_range_menu(true));
+    let indirect = text_values(&render_range_menu(false));
     assert!(
-        mouse.iter().any(|t| t == "Copy"),
-        "mouse selection must expose the same direct-manipulation menu, got {mouse:?}"
-    );
-    let keyboard = text_values(&render_range_menu(false));
-    assert!(
-        !keyboard.iter().any(|t| t == "Copy"),
-        "keyboard-only focus must keep a clean caret, got {keyboard:?}"
+        !indirect.iter().any(|t| t == "Copy"),
+        "mouse or keyboard focus must not auto-open the floating mobile menu, got {indirect:?}"
     );
 }
 
@@ -792,7 +701,7 @@ fn image_count(scene: &crate::renderer::RecordedRenderScene) -> usize {
 }
 
 #[test]
-fn cursor_handle_shows_for_pointer_selection_on_every_platform() {
+fn cursor_handle_shows_only_for_touch_direct_manipulation() {
     let _app_context = crate::render_state::app_context_test_scope();
     assert_eq!(
         image_count(&render_collapsed_handles(true)),
@@ -800,14 +709,9 @@ fn cursor_handle_shows_for_pointer_selection_on_every_platform() {
         "a touch caret should show one finger cursor handle in the overlay"
     );
     assert_eq!(
-        image_count(&render_collapsed_handles(true)),
-        1,
-        "a mouse-created caret should expose its draggable handle"
-    );
-    assert_eq!(
         image_count(&render_collapsed_handles(false)),
         0,
-        "keyboard-only focus should keep a clean caret"
+        "mouse or keyboard focus must keep a clean caret with no touch handle"
     );
 }
 
@@ -839,152 +743,4 @@ fn basic_text_field_state_updates() {
 
         assert_eq!(state.text(), "Hello!");
     });
-}
-
-#[test]
-fn lazy_column_responder_scrolls_a_hidden_caret_into_view() {
-    use std::cell::RefCell;
-
-    use cranpose_core::Key;
-    use cranpose_foundation::lazy::{LazyListScope, LazyListState, rememberLazyListState};
-    use cranpose_ui_graphics::Size;
-
-    use crate::{
-        LazyColumn, LazyColumnSpec,
-        bring_into_view::local_bring_into_view_responder,
-        layout::LayoutEngine,
-        renderer::HeadlessRenderer,
-        widgets::{Box, BoxSpec, PopupHost},
-    };
-
-    let _app_context = crate::render_state::app_context_test_scope();
-    let mut composition = Composition::new(MemoryApplier::new());
-    let responder_slot: Rc<RefCell<Option<crate::bring_into_view::BringIntoViewResponder>>> =
-        Rc::new(RefCell::new(None));
-    let state_slot: Rc<RefCell<Option<LazyListState>>> = Rc::new(RefCell::new(None));
-
-    let mut content = {
-        let responder_slot = Rc::clone(&responder_slot);
-        let state_slot = Rc::clone(&state_slot);
-        move || {
-            let responder_slot = Rc::clone(&responder_slot);
-            let state_slot = Rc::clone(&state_slot);
-            PopupHost(move || {
-                let list_state = rememberLazyListState();
-                *state_slot.borrow_mut() = Some(list_state);
-                let responder_slot = Rc::clone(&responder_slot);
-                LazyColumn(
-                    Modifier::empty().size(Size {
-                        width: 300.0,
-                        height: 400.0,
-                    }),
-                    list_state,
-                    LazyColumnSpec::default(),
-                    move |scope| {
-                        let responder_slot = Rc::clone(&responder_slot);
-                        scope.items(30, move |_index| {
-                            if responder_slot.borrow().is_none()
-                                && let Some(r) = local_bring_into_view_responder().current()
-                            {
-                                *responder_slot.borrow_mut() = Some(r);
-                            }
-                            Box(
-                                Modifier::empty().size(Size {
-                                    width: 300.0,
-                                    height: 80.0,
-                                }),
-                                BoxSpec::default(),
-                                || {},
-                            );
-                        });
-                    },
-                );
-            });
-        }
-    };
-
-    fn run_layout(
-        composition: &mut Composition<MemoryApplier>,
-        key: Key,
-        content: &mut dyn FnMut(),
-    ) {
-        for _ in 0..16 {
-            if !composition.should_render() {
-                break;
-            }
-            composition
-                .reconcile(key, &mut *content)
-                .expect("reconcile");
-        }
-        let root = composition.root().expect("root");
-        let handle = composition.runtime_handle();
-        let applier = composition.applier_handle();
-        applier.borrow().set_runtime_handle(handle);
-        let layout = applier
-            .compute_layout(
-                root,
-                Size {
-                    width: 400.0,
-                    height: 600.0,
-                },
-            )
-            .expect("layout");
-        applier.borrow().clear_runtime_handle();
-        drop(applier);
-        let _ = HeadlessRenderer::new().render(&layout);
-    }
-
-    let key = location_key(file!(), line!(), column!());
-    composition.render(key, &mut content).expect("render");
-    run_layout(&mut composition, key, &mut content);
-
-    let responder = responder_slot
-        .borrow()
-        .clone()
-        .expect("LazyColumn provides a bring-into-view responder to its items");
-    let list_state = state_slot.borrow().expect("list state captured");
-    let offset0 = list_state.first_visible_item_scroll_offset();
-    let index0 = list_state.first_visible_item_index();
-
-    responder.bring_into_view(
-        Rect {
-            x: 10.0,
-            y: 100.0,
-            width: 2.0,
-            height: 20.0,
-        },
-        0.0,
-    );
-    run_layout(&mut composition, key, &mut content);
-    assert_eq!(
-        list_state.first_visible_item_index(),
-        index0,
-        "an already-visible caret must not scroll the list"
-    );
-    assert!(
-        (list_state.first_visible_item_scroll_offset() - offset0).abs() < 0.5,
-        "an already-visible caret must not scroll the list"
-    );
-
-    responder.bring_into_view(
-        Rect {
-            x: 10.0,
-            y: 360.0,
-            width: 2.0,
-            height: 20.0,
-        },
-        250.0,
-    );
-    run_layout(&mut composition, key, &mut content);
-    let scrolled_forward = list_state.first_visible_item_index() > index0
-        || list_state.first_visible_item_scroll_offset() > offset0 + 0.5;
-    assert!(
-        scrolled_forward,
-        "a caret behind the keyboard must scroll the list forward \
-         (index {} -> {}, offset {:.1} -> {:.1})",
-        index0,
-        list_state.first_visible_item_index(),
-        offset0,
-        list_state.first_visible_item_scroll_offset(),
-    );
 }

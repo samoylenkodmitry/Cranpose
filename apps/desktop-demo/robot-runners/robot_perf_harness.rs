@@ -1218,14 +1218,14 @@ pub(crate) fn main() {
                         );
                     } else if growth < ALERT_GROWTH_KB {
                         println!(
-                            "⚠ Memory: baseline {} MB | peak {} MB | growth {} MB (needs attention)",
+                            "Memory: baseline {} MB | peak {} MB | growth {} MB (needs attention)",
                             baseline / 1024,
                             peak_rss_kb / 1024,
                             growth_mb
                         );
                     } else if growth < max_growth_kb {
                         eprintln!(
-                            "⚠️  WARNING: Memory growth {} MB is high (baseline {} MB, peak {} MB)",
+                            "WARNING: Memory growth {} MB is high (baseline {} MB, peak {} MB)",
                             growth_mb,
                             baseline / 1024,
                             peak_rss_kb / 1024

@@ -223,7 +223,7 @@ impl Scroller {
                 offset: Rc::new(Cell::new(0.0)),
             }),
         );
-        stack.children.extend_from_slice(children);
+        Node::update_children(&mut stack, children);
         let stack = mounted(&mut self.applier, stack);
         for &child in children {
             self.applier
@@ -245,9 +245,7 @@ impl Scroller {
                 .with_node::<LayoutNode, _>(child, |row| row.set_parent_for_bubbling(root))?;
         }
         self.applier.with_node::<LayoutNode, _>(root, |root| {
-            root.children.clear();
-            root.children.extend_from_slice(children);
-            root.mark_needs_measure();
+            Node::update_children(root, children);
         })
     }
 
@@ -1001,8 +999,8 @@ fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), Node
             fresh.full.children[0].details()
         );
         assert_eq!(
-            updated.full.children[0].actions.len(),
-            fresh.full.children[0].actions.len()
+            updated.full.children[0].clickable,
+            fresh.full.children[0].clickable
         );
         assert_eq!(
             updated.full.children[0].description,

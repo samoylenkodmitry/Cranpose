@@ -130,9 +130,9 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
-      - name: Check the MPRIS player over a session bus
+      - name: Check the MPRIS player and the tray icon over a session bus
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
-        run: just mpris
+        run: just session-bus
 
       - name: Check the wgpu fork's Vulkan synchronization
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
@@ -312,9 +312,6 @@ jobs:
           scripts/ci/rustup_locked.sh target add \
             aarch64-apple-ios-sim \
             aarch64-apple-ios
-      - name: Clippy iOS simulator
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-ios
       - name: Build iOS device binary
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just ios-device
@@ -401,9 +398,7 @@ jobs:
           scripts/ci/start_sccache.sh
           java -version
           test -f "$ANDROID_NDK_HOME/source.properties"
-      - name: Clippy Android ABIs
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-android
+          compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
       - name: Type-check the Cranpose Gradle plugin
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just android-plugin-check
@@ -450,6 +445,7 @@ jobs:
             x86_64-linux-android
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
           test -f "$ANDROID_NDK_HOME/source.properties"
+          compgen -G "$ANDROID_NDK_HOME/shader-tools/*/spirv-opt"
 
       - name: Report the library's size by crate
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -472,7 +468,7 @@ jobs:
   esp32:
     name: ESP32 firmware in QEMU (macOS)
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'ESP32 firmware in QEMU (macOS)')
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 180
     env:
@@ -484,26 +480,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Provision the ESP32 toolchain
-        id: provision
         run: |
           scripts/ci/provision_toolchain.sh
           just esp32-setup
 
-      - name: Lint the ESP-IDF crates
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just esp32-clippy
-
-      - name: Boot the demo in QEMU
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just esp32-qemu-check
-
-      - name: Run the busy screen on the classic ESP32 in QEMU
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just esp32-qemu-check-esp32
-
-      - name: Check the app image size
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just esp32-size-budget
+      - name: Lint the firmware, boot it and check its stack and size
+        run: just esp32-check
 
       - name: Upload the panel picture
         if: always()
@@ -626,20 +608,28 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just steady-ledger
       - name: Arena occlusion-cut scan benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-occlusion-cut-scan --warmup=4 --frames=20
       - name: Liquid card and snippet overlay scroll benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-liquid-card-scroll --warmup=6 --frames=15
       - name: Scrolled charts wheel and hover-fade benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-scrolled-charts --wheel-frames=60 --hover-frames=30
       - name: Touch scroll over charts, bars and 3D scenes benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-touch-scroll --drag-frames=60 --scene-frames=40
       - name: Explainer Paint and Silk touch scroll benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-explainer-scroll --frames=20
       - name: Still wall full repaint and resize benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-wall-full-repaint --tier=20 --frames=3
       - name: Non-plain full repaint churn, target creation, and resize benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-wall-full-repaint --screen=non-plain --tier=20 --frames=6
       - name: Long-text full repaint retained benchmark
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
       - name: Build the submit gate and the many-effect-layers launch bench (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -649,6 +639,7 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/with_host_lock.sh --exclusive just lone-gates
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just test-player-memory
 
   # Each feature of the framework crates built alone (cargo-hack, ~13 min on

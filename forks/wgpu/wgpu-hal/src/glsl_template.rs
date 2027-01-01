@@ -4,8 +4,11 @@
 //! only the code they keep, as [`crate::auxil::prune`] would: no naga runs
 //! when the pipeline is made.
 
+extern crate std;
+
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use core::fmt::Write as _;
+use std::sync::OnceLock;
 
 use hashbrown::HashMap;
 
@@ -27,6 +30,11 @@ pub struct GlslMacro {
     pub name: &'static str,
     pub kind: GlslMacroKind,
 }
+
+/// Hears the vertex and the fragment GLSL of each program that the GL backend
+/// links with a stage from naga: a program of the app's own shader, as the
+/// built-in ones take templates. A recording run of a page sets it.
+pub static OWN_PROGRAMS: OnceLock<fn(&str, &str)> = OnceLock::new();
 
 /// A uniform or storage block, by the name the template gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,15 +73,15 @@ pub struct GlslTemplate {
 }
 
 impl GlslTemplate {
-    /// The template's GLSL for a pipeline whose constants are `constants`:
+    /// The template's GLSL for a pipeline with the constants that `constant` gives:
     /// its directives worked out here, so the browser gets only the code the
     /// constants keep, with each constant the code reads defined after the
     /// `#version` line. Errors on a value a macro cannot hold and on a
     /// directive the template should not have.
-    pub fn expand(&self, constants: &naga::back::PipelineConstants) -> Result<String, String> {
+    pub fn expand(&self, constant: &dyn Fn(&str) -> Option<f64>) -> Result<String, String> {
         let mut macros = Macros::default();
         for item in self.macros {
-            if let Some(&value) = constants.get(item.constant) {
+            if let Some(value) = constant(item.constant) {
                 macros.define(item.name, Cow::Owned(macro_value(item, value)?));
             }
         }

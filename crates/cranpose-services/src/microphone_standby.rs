@@ -47,7 +47,8 @@ pub trait MicrophoneStandby: Send + Sync {
     fn set_notice(&self, notice: &StandbyNotice);
 }
 
-static PLATFORM: ServiceRegistry<dyn MicrophoneStandby> = ServiceRegistry::new();
+static PLATFORM: ServiceRegistry<dyn MicrophoneStandby> =
+    ServiceRegistry::declared("Use::microphone_standby()");
 static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 static STOPPED: ServiceRegistry<dyn Fn() + Send + Sync> = ServiceRegistry::new();
 

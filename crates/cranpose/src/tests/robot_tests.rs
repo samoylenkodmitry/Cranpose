@@ -3,15 +3,14 @@ use std::rc::Rc;
 use cranpose_core::NodeId;
 use cranpose_ui::{
     LayoutBox, LayoutNodeData, LayoutNodeKind, ModifierNodeSlices, Point, Rect, ResolvedModifiers,
-    SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsRole,
+    SemanticsNode, SemanticsRole,
 };
 
 use super::{
     HashMap, SemanticQueryResult, SemanticRect, SemanticTextMatchKind, bounds_from_layout_box,
     find_button_in_semantics_tree, find_text_in_semantics_tree, panic_payload_message,
     robot_wait_for_idle_animation_loop_only, semantic_element_from_semantics_node,
-    semantics_node_clickable, semantics_node_text, semantics_text_matches,
-    subtree_contains_matching_text,
+    semantics_node_text, semantics_text_matches, subtree_contains_matching_text,
 };
 
 #[cfg(feature = "renderer-wgpu")]
@@ -104,9 +103,7 @@ fn find_button_in_trees(
     query: &str,
     match_kind: SemanticTextMatchKind,
 ) -> Option<SemanticQueryResult> {
-    if semantics_node_clickable(sem_node)
-        && subtree_contains_matching_text(sem_node, query, match_kind)
-    {
+    if sem_node.clickable && subtree_contains_matching_text(sem_node, query, match_kind) {
         return Some(SemanticQueryResult {
             node_id: layout_box.node_id,
             bounds: bounds_from_layout_box(layout_box),
@@ -154,16 +151,10 @@ fn sample_semantics_node(
     description: Option<&str>,
     children: Vec<SemanticsNode>,
 ) -> SemanticsNode {
-    let mut actions = Vec::new();
-    if clickable {
-        actions.push(SemanticsAction::Click {
-            handler: SemanticsCallback::new(node_id),
-        });
-    }
     SemanticsNode {
         node_id,
         role,
-        actions,
+        clickable,
         children,
         description: description.map(str::to_string),
         ..SemanticsNode::default()

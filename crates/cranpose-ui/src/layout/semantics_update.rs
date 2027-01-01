@@ -6,11 +6,11 @@ use cranpose_foundation::{SemanticsReach, SemanticsSources};
 use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
-    GeometryRect, LayoutNode, LayoutState, MeasuredNode, PlacedChildren, Point, SemanticsAction,
-    SemanticsCallback, SemanticsConfiguration, SemanticsDetails, SemanticsNode, SemanticsPlacement,
-    SemanticsRole, SemanticsTree, SemanticsWidgetRole, Size, SubcomposeLayoutNode,
-    borrowed_tree::BorrowedTree, layout_node_data::apply_parent_transform, modal_takes_space,
-    role_from_modifier_slices, top_modal_path,
+    GeometryRect, LayoutNode, LayoutState, MeasuredNode, PlacedChildren, Point,
+    SemanticsConfiguration, SemanticsDetails, SemanticsNode, SemanticsPlacement, SemanticsRole,
+    SemanticsTree, SemanticsWidgetRole, Size, SubcomposeLayoutNode, borrowed_tree::BorrowedTree,
+    layout_node_data::apply_parent_transform, modal_takes_space, role_from_modifier_slices,
+    top_modal_path,
 };
 
 pub(super) struct SemanticsNodeHeader {
@@ -33,7 +33,6 @@ pub(super) fn write_semantics_node_in_place(
     if !header.keep_children {
         node.children.clear();
     }
-    node.actions.clear();
     node.focusable = focusable;
     node.focused =
         focusable && crate::focus_dispatch::active_focus_target() == Some(header.node_id);
@@ -43,11 +42,7 @@ pub(super) fn write_semantics_node_in_place(
             if config.role == Some(SemanticsWidgetRole::Button) {
                 role = SemanticsRole::Button;
             }
-            if config.is_activatable() {
-                node.actions.push(SemanticsAction::Click {
-                    handler: SemanticsCallback::new(header.node_id),
-                });
-            }
+            node.clickable = config.is_activatable();
             let on_click_label = config.on_click_label.take().or_else(|| {
                 config
                     .on_click
@@ -56,14 +51,12 @@ pub(super) fn write_semantics_node_in_place(
             });
             node.widget_role = config.role;
             node.description = config.content_description.take();
-            node.on_click = config.on_click.take();
             node.selected = config.selected;
             node.toggled = config.toggled;
             node.enabled = config.enabled;
             node.hidden = config.hidden;
             node.merge_descendants = config.merge_descendants;
             node.traversal_index = config.traversal_index;
-            node.text = config.text.take();
             SemanticsDetails::write_from_configuration(
                 &mut node.details,
                 config,
@@ -75,16 +68,15 @@ pub(super) fn write_semantics_node_in_place(
             );
         }
         None => {
+            node.clickable = false;
             node.widget_role = None;
             node.description = None;
-            node.on_click = None;
             node.selected = None;
             node.toggled = None;
             node.enabled = true;
             node.hidden = false;
             node.merge_descendants = false;
             node.traversal_index = 0.0;
-            node.text = None;
             node.details = None;
         }
     }
@@ -634,7 +626,7 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             if !fresh {
                 layout.clear_needs_semantics();
             }
-            layout.children.extend_into(child_stack);
+            layout.extend_children_into(child_stack);
             visited.reach = reach;
             visited.state = state;
             true
@@ -748,8 +740,8 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             let known = taken.is_some();
             let mut child = taken.unwrap_or_default();
             if self.child(child_id, peek, frame, &mut child, known)? {
-                if children.capacity() == 0 {
-                    children.reserve_exact((end - index).min(4));
+                if children.len() == children.capacity() {
+                    children.reserve_exact(end - index);
                 }
                 children.push(child);
             }
@@ -757,6 +749,8 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
         if in_place {
             children.truncate(kept);
         }
+        // A list that placed few of its children keeps no room for the others.
+        children.shrink_to(2 * children.len());
         self.child_stack.truncate(first_child);
         Ok(())
     }

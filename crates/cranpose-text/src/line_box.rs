@@ -27,7 +27,7 @@
 //! style that asks for no line height gets the font's own ascent + descent, as
 //! Compose's does, so a single line of it is exactly as tall as its font.
 
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 
 use crate::{
     line_text::LineEdges,
@@ -179,12 +179,8 @@ impl LinePixels {
 }
 
 // Device pixels per layout pixel, `1.0` for a grid that names none.
-fn pixel_grid(grid: f32) -> f32 {
-    if grid.is_finite() && grid > 0.0 {
-        grid
-    } else {
-        1.0
-    }
+pub(crate) fn pixel_grid(grid: f32) -> f32 {
+    if is_finite_positive(grid) { grid } else { 1.0 }
 }
 
 // What a line box follows from: the line height rules a paragraph's style
@@ -235,7 +231,7 @@ impl LineBoxInputs {
 
     // Out of line: the layouter takes most line boxes from `LastLineBox`.
     #[inline(never)]
-    fn pixels(self) -> LinePixels {
+    pub(crate) fn pixels(self) -> LinePixels {
         aosp_line_pixels(self.style, self.extent, self.asked, self.padding, self.grid)
     }
 
@@ -257,24 +253,35 @@ impl LineBoxInputs {
     }
 }
 
-// The line box last made, kept for the next line of the same font and
-// style: most lines of a paragraph, and the line of a text laid out again
-// each frame, as a number that changes, need no rounding of their own.
+// The two line boxes last made (MRU at index 0), kept for the next line of
+// the same font and style: most lines of a paragraph, alternating label/value
+// text sizes on a grid, and text laid out again each frame need no rounding of
+// their own.
 #[derive(Default)]
-pub(crate) struct LastLineBox(Option<(LineBoxInputs, LinePixels)>);
+pub(crate) struct LastLineBox([Option<(LineBoxInputs, LinePixels)>; 2]);
 
 impl LastLineBox {
     // The box of the line of `inputs` at `edges`. A line after the first
     // takes the box of the line before it, unless each line of the text is
     // worked out for itself.
     pub(crate) fn of(&mut self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
-        if let Some((kept, pixels)) = &self.0
-            && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
+        let each = edges.first || inputs.for_each_line();
+        if let Some((kept, pixels)) = &self.0[0]
+            && (kept.same(&inputs) || !each)
         {
             return *pixels;
         }
+        if each
+            && let Some((kept, pixels)) = &self.0[1]
+            && kept.same(&inputs)
+        {
+            let pixels = *pixels;
+            self.0.swap(0, 1);
+            return pixels;
+        }
         let pixels = inputs.pixels();
-        self.0 = Some((inputs, pixels));
+        self.0[1] = self.0[0];
+        self.0[0] = Some((inputs, pixels));
         pixels
     }
 }
@@ -287,7 +294,7 @@ fn font_padding_asked(style: &ParagraphStyle) -> bool {
 }
 
 fn font_padding(style: &ParagraphStyle, extent: FontExtent) -> f32 {
-    if font_padding_asked(style) && extent.line_gap.is_finite() && extent.line_gap > 0.0 {
+    if font_padding_asked(style) && is_finite_positive(extent.line_gap) {
         extent.line_gap
     } else {
         0.0

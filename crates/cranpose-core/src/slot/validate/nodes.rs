@@ -1,5 +1,5 @@
 use super::{
-    super::{GroupRecord, NodeLifecycle, NodeRecord},
+    super::{GroupRecord, NodeLifecycle, NodeRecord, runs::RunEntry},
     SlotInvariantError,
     groups::{SlotTreeChecks, SlotTreeView},
 };
@@ -11,21 +11,22 @@ pub(super) fn validate_group_nodes(
     node_ids: &mut HashSet<NodeId>,
     group_index: usize,
     group: &GroupRecord,
-    expected_node_start: usize,
 ) -> Result<usize, SlotInvariantError> {
     let node_start = group.node_start as usize;
-    if node_start != expected_node_start {
-        return Err(view.node_start_mismatch(group_index, expected_node_start, node_start));
-    }
-
     let node_len = view.group_side.node_len(group) as usize;
-    let node_end = node_start.saturating_add(node_len);
-    if node_end > view.nodes.len() {
-        return Err(view.node_out_of_range(group_index, node_start, node_len, view.nodes.len()));
+    if node_len == 0 {
+        return Ok(0);
     }
+    let Some(nodes) = view
+        .nodes
+        .get(node_start..node_start.saturating_add(node_len))
+        .filter(|nodes| !nodes.iter().any(|node| node.is_vacant()))
+    else {
+        return Err(view.node_out_of_range(group_index, node_start, node_len));
+    };
 
     let mut previous_child_groups_before = 0;
-    for node in &view.nodes[node_start..node_end] {
+    for node in nodes {
         if !node_ids.insert(node.id()) {
             return Err(view.duplicate_node_id(node.id()));
         }
@@ -37,7 +38,7 @@ pub(super) fn validate_group_nodes(
         checks.validate_node(group_index, group, node)?;
     }
 
-    Ok(node_end)
+    Ok(node_len)
 }
 
 pub(super) fn validate_active_node_lifecycle(node: &NodeRecord) -> Result<(), SlotInvariantError> {

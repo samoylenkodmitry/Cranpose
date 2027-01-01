@@ -24,6 +24,7 @@ enum class Scenario(val title: String) {
     Deep("Compose · deep"),
     DeepLayer("Compose · deep + layers"),
     Charts("Compose · charts"),
+    Flings("Compose · flings"),
     Workspace("Compose · trading workspace"),
 
     // Both apps title it alike: the two pictures are compared.
@@ -32,6 +33,7 @@ enum class Scenario(val title: String) {
     companion object {
         fun fromName(name: String?): Scenario = when (name) {
             "charts" -> Charts
+            "flings" -> Flings
             "ticker" -> Ticker
             "particles" -> Particles
             "layers" -> Layers
@@ -60,6 +62,7 @@ data class Launch(
     val depth: Int,
     val chips: Int,
     val charts: ChartsLoad,
+    val flings: FlingLoad,
     val workspace: WorkspaceMode,
     val gauntlet: GauntletLoad,
     val still: Boolean = false,
@@ -90,6 +93,12 @@ class MainActivity : ComponentActivity() {
             charts = ChartsLoad(
                 charts = intent.getIntExtra("charts", 12),
                 points = intent.getIntExtra("points", 100).coerceAtLeast(2),
+            ),
+            flings = FlingLoad(
+                kind = FlingKind.fromName(intent.getStringExtra("mode")),
+                speed = intent.getFloatExtra("speed", 6000f),
+                columns = intent.getIntExtra("fcols", 4).coerceAtLeast(1),
+                rows = intent.getIntExtra("rows", 4),
             ),
             workspace = WorkspaceMode.fromName(intent.getStringExtra("mode")),
             gauntlet = GauntletLoad(
@@ -127,6 +136,7 @@ fun PerfCompareApp(launch: Launch) {
             Scenario.Deep, Scenario.DeepLayer ->
                 DeepScreen(launch.scenario == Scenario.DeepLayer, launch.depth, launch.chips)
             Scenario.Charts -> ChartsScreen(launch.charts)
+            Scenario.Flings -> FlingsScreen(launch.flings)
             Scenario.Workspace -> WorkspaceFrame(launch.workspace, launch.still)
             Scenario.Gauntlet -> GauntletScreen(launch.gauntlet)
         }

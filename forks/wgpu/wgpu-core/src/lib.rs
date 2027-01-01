@@ -67,8 +67,12 @@ extern crate std;
 extern crate wgpu_hal as hal;
 extern crate wgpu_types as wgt;
 
-#[macro_use]
-mod error_debug;
+macro_rules_attribute::attribute_alias! {
+    // The table of a boxed error holds its `Debug`. See `naga::error_debug`.
+    #[apply(error_debug!)] =
+        #[cfg_attr(debug_assertions, derive(Debug))]
+        #[cfg_attr(not(debug_assertions), macro_rules_attribute::macro_rules_derive(naga::error_name))];
+}
 
 mod as_hal;
 pub mod binding_model;
@@ -89,6 +93,7 @@ pub mod present;
 pub mod ray_tracing;
 pub mod ray_tracing_pipeline;
 pub mod resource;
+mod short_sort;
 mod snatch;
 pub mod storage;
 mod timestamp_normalization;
@@ -171,9 +176,12 @@ const DOWNLEVEL_ERROR_MESSAGE: &str = concat!(
 macro_rules! api_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
+// A release build formats no call of the API: the texts and the `Debug` code of
+// the descriptors take 11 KB of a web page's download. `api_log_info` brings
+// the lines back at the level Info.
 #[cfg(not(feature = "api_log_info"))]
 macro_rules! api_log {
-    ($($arg:tt)+) => (log::trace!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::trace!($($arg)+) })
 }
 
 #[cfg(feature = "api_log_info")]
@@ -182,7 +190,7 @@ macro_rules! api_log_debug {
 }
 #[cfg(not(feature = "api_log_info"))]
 macro_rules! api_log_debug {
-    ($($arg:tt)+) => (log::debug!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::debug!($($arg)+) })
 }
 
 pub(crate) use api_log;
@@ -192,9 +200,10 @@ pub(crate) use api_log_debug;
 macro_rules! resource_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
+// `resource_log_info` brings the lines back in a release build.
 #[cfg(not(feature = "resource_log_info"))]
 macro_rules! resource_log {
-    ($($arg:tt)+) => (log::trace!($($arg)+))
+    ($($arg:tt)+) => (if cfg!(debug_assertions) { log::trace!($($arg)+) })
 }
 pub(crate) use resource_log;
 

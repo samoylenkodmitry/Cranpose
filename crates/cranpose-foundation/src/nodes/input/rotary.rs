@@ -43,6 +43,8 @@
 //! handed straight to a scroll container's "scroll by N pixels" API with the
 //! same meaning a wheel/touch scroll delta would have.
 
+use cranpose_ui_graphics::float::is_finite_positive;
+
 /// Android's default vertical scroll factor expressed in density-independent
 /// pixels.
 ///
@@ -167,7 +169,7 @@ impl RotaryStepAccumulator {
     /// Creates an accumulator for the given amount of travel per step.
     pub fn new(pixels_per_step: f32) -> Self {
         assert!(
-            pixels_per_step.is_finite() && pixels_per_step > 0.0,
+            is_finite_positive(pixels_per_step),
             "rotary step size must be finite and positive"
         );
         Self {

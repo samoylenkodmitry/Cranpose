@@ -1,0 +1,89 @@
+// Intrinsic size queries on layout nodes, through their modifier chains and
+// measure policies without measuring or placing them.
+
+use std::rc::Rc;
+
+use cranpose_core::{NodeError, NodeId};
+use cranpose_ui_layout::{HeldIntrinsic, Measurables};
+
+use super::{
+    LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs,
+    coordinator_chain::CoordinatorFrame,
+    layout_child_measurable::ChildMeasurableList,
+    layout_child_measure_state::{ChildPass, DeferredParentDataDrop},
+};
+use crate::widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts};
+
+#[inline]
+fn runtime_state_intrinsic_range(
+    runtime_state: &LayoutRuntimeState,
+    chain: &ModifierChainInputs,
+    children: Measurables<'_>,
+    kind: IntrinsicKind,
+) -> HeldIntrinsic {
+    let policy = runtime_state.measure_policy();
+    if !chain.uses_chain {
+        policy.intrinsic_range(children, kind)
+    } else {
+        let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let frame = CoordinatorFrame::new_local(policy, &scope, children);
+        runtime_state
+            .coordinator_chain
+            .intrinsic_range(&frame, kind)
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "intrinsic queries live in their own module"
+)]
+impl LayoutBuilderState {
+    // The intrinsic size and valid cross-axis range `kind` names of a synced
+    // layout node directly from its `LayoutParts`, without borrowing
+    // `MemoryApplier`, acquiring placement pools, or opening an alignment-line
+    // chain.
+    pub(super) fn layout_parts_intrinsic_range(
+        self: &Rc<Self>,
+        parts: &LayoutParts,
+        kind: IntrinsicKind,
+    ) -> Result<HeldIntrinsic, NodeError> {
+        let runtime_state = parts.runtime_state().borrow();
+        let chain = runtime_state.coordinator_chain.cached_inputs();
+        let child_states = runtime_state.child_states();
+        let has_children = !child_states.is_empty();
+        let _child_errors = has_children.then(|| self.child_error.enter());
+        let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Intrinsics);
+        let children = child_list.measurables(&chain);
+        let held = runtime_state_intrinsic_range(&runtime_state, &chain, children, kind);
+        drop(runtime_state);
+        if has_children && let Some(err) = self.child_error.take() {
+            return Err(err);
+        }
+        Ok(held)
+    }
+
+    // The intrinsic size and valid cross-axis range `kind` names of a layout
+    // node, through its modifier chain and measure policy, as Compose computes
+    // it: no measure, no placement, and the node's measurement cache stays as
+    // it was. `None` when the node is not a layout node.
+    pub(super) fn layout_node_intrinsic_range(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        kind: IntrinsicKind,
+    ) -> Result<Option<HeldIntrinsic>, NodeError> {
+        let Ok(applier) = self.applier.try_borrow() else {
+            return Ok(None);
+        };
+        let Some(node) = applier.typed_ref::<LayoutNode>(node_id) else {
+            return Ok(None);
+        };
+        let parts = Rc::clone(node.layout_parts());
+        let mut dropped_parent_data = DeferredParentDataDrop::default();
+        if !parts.cache().is_direct_ready() {
+            self.sync_dirty_node(&applier, node_id, node, &mut dropped_parent_data);
+        }
+        drop(applier);
+        dropped_parent_data.finish();
+        self.layout_parts_intrinsic_range(&parts, kind).map(Some)
+    }
+}

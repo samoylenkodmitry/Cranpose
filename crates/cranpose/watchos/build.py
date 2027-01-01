@@ -31,7 +31,17 @@ def write(path, content):
         path.write_text(content)
 
 
-def rust_bridge(entry, application_id):
+def declares_services(manifest):
+    """Whether the build script of the application declares its services."""
+    return any(name == 'cranpose-capabilities'
+               or isinstance(dependency, dict) and dependency.get('package') == 'cranpose-capabilities'
+               for name, dependency in manifest.get('build-dependencies', {}).items())
+
+
+def rust_bridge(entry, fonts, application_id, declares):
+    # An application without the macro stops the compiler at this line, which names it.
+    services = ('cranpose::watchos::start_services(&application::CAPABILITIES); '
+                '// from `cranpose::app_capabilities!()` at the root of the application') if declares else ''
     return '''pub struct Application(cranpose::watchos::Application);
 
 impl Application {
@@ -104,7 +114,8 @@ unsafe extern "C" {
 
 pub fn create_application(width: u32, height: u32, density: f32) -> Result<Box<Application>, Box<dyn std::error::Error>> {
     cranpose::host::set_application_id(''' + json.dumps(application_id) + ''')?;
-    let mut application = cranpose::watchos::Application::new(width, height, density, application::''' + entry + ''')?;
+    ''' + services + '''
+    let mut application = cranpose::watchos::Application::new(width, height, density, ''' + fonts + ''', application::''' + entry + ''')?;
     // SAFETY: CPWakeHost takes no arguments and only posts to the main queue.
     application.set_frame_waker(|| unsafe { CPWakeHost() });
     Ok(Box::new(Application(application)))
@@ -157,6 +168,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--entry', help='Public composable path relative to the app crate, e.g. ui::OrbitApp')
+    parser.add_argument('--fonts', help='Public path of the fonts of the app, a slice of font files, relative to the '
+                        'app crate, e.g. ui::FONTS; without it text draws in the default font')
     parser.add_argument('--bundle-id')
     parser.add_argument('--name')
     parser.add_argument('--companion', help='Bundle id of the iPhone app that carries this watch app; '
@@ -174,9 +187,10 @@ def main():
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     app_manifest = args.manifest.resolve()
-    app = tomllib.loads(app_manifest.read_text())['package']
+    app_toml = tomllib.loads(app_manifest.read_text())
+    app = app_toml['package']
     metadata = app.get('metadata', {}).get('cranpose', {}).get('watchos', {})
-    for field in ('entry', 'bundle_id', 'name', 'companion', 'icon', 'features'):
+    for field in ('entry', 'fonts', 'bundle_id', 'name', 'companion', 'icon', 'features'):
         if getattr(args, field) is None:
             setattr(args, field, metadata.get(field.replace('_', '-')))
     args.name = args.name or app['name']
@@ -195,8 +209,11 @@ def main():
         parser.error('package.metadata.cranpose.watchos.info-plist must be a table')
     if not args.entry or not args.bundle_id:
         parser.error('entry and bundle-id are required as flags or package.metadata.cranpose.watchos fields')
-    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*(::[A-Za-z_][A-Za-z_0-9]*)*', args.entry):
+    rust_path = r'[A-Za-z_][A-Za-z_0-9]*(::[A-Za-z_][A-Za-z_0-9]*)*'
+    if not re.fullmatch(rust_path, args.entry):
         parser.error('--entry must be a Rust function path')
+    if args.fonts and not re.fullmatch(rust_path, args.fonts):
+        parser.error('--fonts must be a Rust path')
     if not re.fullmatch(r'[A-Za-z0-9]+([.-][A-Za-z0-9]+)+', args.bundle_id):
         parser.error('invalid bundle identifier')
     if args.companion and not args.bundle_id.startswith(args.companion + '.'):
@@ -261,7 +278,8 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 ''' + patches
-    write(runner / 'src/lib.rs', rust_bridge(args.entry, args.bundle_id))
+    fonts = f'application::{args.fonts}' if args.fonts else '&[]'
+    write(runner / 'src/lib.rs', rust_bridge(args.entry, fonts, args.bundle_id, declares_services(app_toml)))
     app_lock = next((parent / 'Cargo.lock' for parent in app_manifest.parents
                      if (parent / 'Cargo.lock').is_file()), None)
     prepare_manifest(parser, runner, manifest, app_lock)
@@ -310,7 +328,8 @@ panic = "abort"
     run(['xcrun', '--sdk', sdk_name, 'swiftc', '-target', apple_target,
          '-sdk', sdk, '-O', '-parse-as-library', '-import-objc-header', root / 'Host.h',
          root / 'Host.swift', native_object, root / f'target/{target}/release/libcranpose_watchos_runner.a',
-         '-lc++', *native_libs.read_text().split(),
+         # The static library holds the whole framework.
+         '-Xlinker', '-dead_strip', '-lc++', *native_libs.read_text().split(),
          '-o', bundle / 'CranposeWatch'], env=env)
     # A companion's version must match the iPhone app's, which an app keeps
     # equal to its package version.

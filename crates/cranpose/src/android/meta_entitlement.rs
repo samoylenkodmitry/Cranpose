@@ -5,10 +5,11 @@
 
 use jni::{jni_sig, jni_str, objects::JValue};
 
-use super::jni::call_cranpose_class;
+use super::jni::{CachedClass, call_cranpose_class};
 pub use super::meta_entitlement_wire::MetaEntitlement;
 
-const ENTITLEMENT_CLASS: &str = "dev/cranpose/android/CranposeMetaEntitlement";
+static ENTITLEMENT_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeMetaEntitlement");
 
 /// Starts the check for the process: the Platform SDK initializes with the app id of the
 /// manifest's `com.meta.horizon.platform.ovr.OCULUS_APP_ID`. Then it tells whether the viewer is
@@ -19,7 +20,7 @@ const ENTITLEMENT_CLASS: &str = "dev/cranpose/android/CranposeMetaEntitlement";
 /// The application must end when the answer is [`MetaEntitlement::NotEntitled`], as Meta's rules
 /// for store apps need, or limit itself, as Meta's guide allows.
 pub fn begin_meta_entitlement(app: &android_activity::AndroidApp) -> bool {
-    let started = call_cranpose_class(app, ENTITLEMENT_CLASS, |env, activity, class| {
+    let started = call_cranpose_class(app, &ENTITLEMENT_CLASS, |env, activity, class| {
         env.call_static_method(
             class,
             jni_str!("cranposeMetaEntitlementBegin"),
@@ -42,7 +43,7 @@ pub fn begin_meta_entitlement(app: &android_activity::AndroidApp) -> bool {
 
 /// Where the check stands.
 pub fn meta_entitlement(app: &android_activity::AndroidApp) -> MetaEntitlement {
-    let state = call_cranpose_class(app, ENTITLEMENT_CLASS, |env, _, class| {
+    let state = call_cranpose_class(app, &ENTITLEMENT_CLASS, |env, _, class| {
         env.call_static_method(
             class,
             jni_str!("cranposeMetaEntitlementState"),
@@ -57,7 +58,7 @@ pub fn meta_entitlement(app: &android_activity::AndroidApp) -> MetaEntitlement {
 /// Why the check ended as it did, for a log. It is empty while the check runs and when the
 /// application's build carries no `CranposeMetaEntitlement`.
 pub fn meta_entitlement_detail(app: &android_activity::AndroidApp) -> String {
-    call_cranpose_class(app, ENTITLEMENT_CLASS, |env, _, class| {
+    call_cranpose_class(app, &ENTITLEMENT_CLASS, |env, _, class| {
         let text = env
             .call_static_method(
                 class,

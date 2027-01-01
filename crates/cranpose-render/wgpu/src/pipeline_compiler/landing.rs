@@ -9,11 +9,16 @@ const LANDING_LANDED: u8 = 2;
 // Awaiting, with no build left: a panic ended the one the frame waits for.
 const LANDING_NONE_LEFT: u8 = 3;
 
+// The bits of `Landing::holds`: what the scene keeps out of a frame, and
+// whether the frame being drawn missed a pipeline.
 const HOLD_NONE: u8 = 0;
 const HOLD_SLOTS: u8 = 1;
 const HOLD_EFFECTS: u8 = 2;
+const HOLD_SCENE: u8 = HOLD_SLOTS | HOLD_EFFECTS;
+const FRAME_MISSED: u8 = 4;
 
 use super::BarrierUpdate;
+use crate::pending_pipelines::PendingPipeline;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BarrierRelease {
@@ -22,9 +27,10 @@ enum BarrierRelease {
 }
 
 struct SceneSwapBarrier {
-    deps: Vec<crate::pending_pipelines::PendingPipeline>,
-    // The sorted unique `PendingPipeline::held_slot` of `deps`, held back
-    // until every pipeline in the scene's batch is ready.
+    deps: Vec<PendingPipeline>,
+    // The sorted unique `PendingPipeline::held_slot` of `deps`, but for those
+    // that the frame drew after all, held back until every pipeline in the
+    // scene's batch is ready.
     held_slots: Vec<usize>,
     live_epoch: u64,
 }
@@ -33,17 +39,19 @@ impl SceneSwapBarrier {
     fn is_satisfied(&self) -> bool {
         self.deps.is_empty()
             || self.deps.iter().any(|dep| dep.cancelled(self.live_epoch))
-            || self
-                .deps
-                .iter()
-                .all(crate::pending_pipelines::PendingPipeline::pipeline_landed)
+            || self.deps.iter().all(PendingPipeline::pipeline_landed)
     }
 
     fn has_landed(&self) -> bool {
-        self.deps
-            .iter()
-            .any(crate::pending_pipelines::PendingPipeline::pipeline_landed)
+        self.deps.iter().any(PendingPipeline::pipeline_landed)
     }
+}
+
+// A slot that the frame being drawn missed. A pipeline can land inside the
+// frame, and a later draw of the frame takes it.
+struct MissedSlot {
+    slot: usize,
+    taken: bool,
 }
 
 // Tells a renderer that drew a placeholder when a pipeline lands, so it
@@ -57,7 +65,8 @@ pub(crate) struct Landing {
     // Single-atomic state machine (IDLE -> AWAITING or NONE_LEFT -> LANDED -> IDLE) so
     // clearing an await cannot race with a concurrent completion setting landed.
     state: AtomicU8,
-    hold_mode: AtomicU8,
+    holds: AtomicU8,
+    missed: Mutex<Vec<MissedSlot>>,
     barrier_active: AtomicBool,
     frozen_built: AtomicU64,
     barrier_releases: AtomicU64,
@@ -124,29 +133,78 @@ impl Landing {
             held_slots: fixed_effect_slots,
             live_epoch: 0,
         });
-        self.hold_mode.store(HOLD_EFFECTS, Ordering::SeqCst);
+        self.hold_scene(HOLD_EFFECTS);
+    }
+
+    // Replaces what the scene holds, and keeps the mark of the frame.
+    fn hold_scene(&self, holds: u8) {
+        self.holds
+            .update(Ordering::SeqCst, Ordering::Acquire, |held| {
+                (held & FRAME_MISSED) | holds
+            });
+    }
+
+    fn missed(&self) -> MutexGuard<'_, Vec<MissedSlot>> {
+        self.missed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Notes that the frame left a draw out for each of `deps`.
+    pub(crate) fn note_missed(&self, deps: &[PendingPipeline]) {
+        {
+            let mut missed = self.missed();
+            for slot in deps.iter().filter_map(PendingPipeline::held_slot) {
+                match missed.iter_mut().find(|miss| miss.slot == slot) {
+                    Some(miss) => miss.taken = false,
+                    None => missed.push(MissedSlot { slot, taken: false }),
+                }
+            }
+            if !missed.is_empty() {
+                self.holds.fetch_or(FRAME_MISSED, Ordering::SeqCst);
+            }
+        }
+        #[cfg(feature = "test-support")]
+        super::CompileHoldPoint::LeftOut.wait();
+    }
+
+    pub(crate) fn start_frame(&self) {
+        if self.holds.load(Ordering::Acquire) & FRAME_MISSED != 0 {
+            self.missed().clear();
+            self.holds.fetch_and(!FRAME_MISSED, Ordering::SeqCst);
+        }
     }
 
     pub(crate) fn holding_effects(&self) -> bool {
-        self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
+        self.holds.load(Ordering::Acquire) & HOLD_EFFECTS != 0
     }
 
     #[inline]
     pub(crate) fn holds_slots(&self) -> bool {
-        self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+        self.holds.load(Ordering::Acquire) != HOLD_NONE
     }
 
+    // Whether the scene's barrier holds the slot back. A draw asks this right
+    // before it takes a pipeline, and notes the slot as missed when it finds
+    // none.
     pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
-        match self.hold_mode.load(Ordering::Acquire) {
-            HOLD_NONE => false,
-            HOLD_SLOTS | HOLD_EFFECTS => self
+        let holds = self.holds.load(Ordering::Acquire);
+        if holds & HOLD_SCENE != 0
+            && self
                 .barrier
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
-                .is_some_and(|b| b.held_slots.binary_search(&slot_addr).is_ok()),
-            _ => false,
+                .is_some_and(|b| b.held_slots.binary_search(&slot_addr).is_ok())
+        {
+            return true;
         }
+        if holds & FRAME_MISSED != 0
+            && let Some(miss) = self.missed().iter_mut().find(|miss| miss.slot == slot_addr)
+        {
+            miss.taken = true;
+        }
+        false
     }
 
     // Lets no landing wake the host or age kept pixels until every compiling
@@ -155,7 +213,7 @@ impl Landing {
     // that stood in take their own pipeline in the first frame that finds it.
     pub(crate) fn await_barrier(
         &self,
-        mut deps: Vec<crate::pending_pipelines::PendingPipeline>,
+        mut deps: Vec<PendingPipeline>,
         live_epoch: u64,
         since: u64,
         update: BarrierUpdate,
@@ -177,10 +235,17 @@ impl Landing {
             }
             deps = merged;
         }
-        let mut held_slots: Vec<usize> = deps
-            .iter()
-            .filter_map(crate::pending_pipelines::PendingPipeline::held_slot)
-            .collect();
+        // What the frame drew stays on the screen while the rest compiles.
+        let mut held_slots: Vec<usize> = {
+            let missed = self.missed();
+            let drawn = |slot: usize| missed.iter().any(|miss| miss.taken && miss.slot == slot);
+            deps.iter()
+                .filter_map(|dep| {
+                    dep.held_slot()
+                        .filter(|slot| !(dep.pipeline_landed() && drawn(*slot)))
+                })
+                .collect()
+        };
         held_slots.sort_unstable();
         held_slots.dedup();
         let next_hold = if held_slots.is_empty() {
@@ -201,7 +266,7 @@ impl Landing {
             self.frozen_built.store(since, Ordering::Release);
         }
         *guard = Some(barrier);
-        self.hold_mode.store(next_hold, Ordering::SeqCst);
+        self.hold_scene(next_hold);
         self.barrier_active.store(true, Ordering::SeqCst);
         self.state.store(LANDING_AWAITING, Ordering::SeqCst);
         // Re-check after publishing `barrier_active` and `LANDING_AWAITING`
@@ -240,7 +305,7 @@ impl Landing {
 
     fn release(&self, mut barrier: MutexGuard<'_, Option<SceneSwapBarrier>>) {
         *barrier = None;
-        self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+        self.hold_scene(HOLD_NONE);
         self.barrier_releases.fetch_add(1, Ordering::SeqCst);
         self.barrier_active.store(false, Ordering::SeqCst);
     }
@@ -268,13 +333,13 @@ impl Landing {
 
     fn clear_barrier_only(&self) {
         if self.barrier_active.load(Ordering::Acquire)
-            || self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+            || self.holds.load(Ordering::Acquire) & HOLD_SCENE != 0
         {
             *self
                 .barrier
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+            self.hold_scene(HOLD_NONE);
             self.barrier_active.store(false, Ordering::SeqCst);
         }
     }

@@ -27,4 +27,4 @@ path = "src/lib.rs"
 cranpose = { workspace = true, features = ["renderer-wgpu", "web"] }
 getrandom = { version = "0.4.4", features = ["wasm_js"] }
 wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4.80"
+wasm-bindgen-futures = "0.4.81"

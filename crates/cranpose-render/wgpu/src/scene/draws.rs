@@ -4,11 +4,14 @@ use std::{ops::Range, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
-    graph::DrawCommandId, layer_shadow::ShadowRRect, scene_store::ShapeRef,
+    graph::DrawCommandId,
+    layer_shadow::ShadowRRect,
+    scene_store::{RecordedShapes, SolidFill},
 };
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, CommandRecording, GraphicsLayer, ImageBitmap, ImageSampling,
-    Rect, RenderEffect, ShapeRecorder,
+    RecordSegment, Rect, RenderEffect, ShapeRecord, ShapeRecordBody, ShapeRecordCurve,
+    ShapeRecorder,
 };
 
 use super::{ClipRounding, Placement, SnapAnchor, TextDraw};
@@ -81,19 +84,19 @@ impl RunDraw {
 
     // A run of the shapes of a shape item, in the chunk the store shares
     // among its shape items; `None` for an item that draws nothing.
-    pub(crate) fn of_shapes(
-        shape: ShapeRef<'_>,
-        placement: impl FnOnce() -> Placement,
-    ) -> Option<Self> {
-        let shapes = shape.recorded()?;
-        Some(Self::with_bounds_and_records(
+    pub(crate) fn of_recorded(
+        print: u64,
+        shapes: RecordedShapes<'_>,
+        placement: Placement,
+    ) -> Self {
+        Self::with_bounds_and_records(
             Arc::clone(shapes.recorder),
-            RunKey::Print(shape.print()),
+            RunKey::Print(print),
             shapes.segments,
             shapes.count,
             Some(shapes.coverage),
-            placement(),
-        ))
+            placement,
+        )
     }
 
     fn with_bounds_and_records(
@@ -144,9 +147,7 @@ impl RunDraw {
         self.recorder.tables()
     }
 
-    pub(crate) fn segment_records(
-        &self,
-    ) -> impl Iterator<Item = &cranpose_ui_graphics::RecordSegment> {
+    pub(crate) fn segment_records(&self) -> impl Iterator<Item = &RecordSegment> {
         self.tables().segments[self.segments.start as usize..self.segments.end as usize]
             .iter()
             .filter(|segment| segment.lane == cranpose_ui_graphics::RecordLane::Shapes)
@@ -156,6 +157,28 @@ impl RunDraw {
         self.records
     }
 
+    // What the run weighs among others: its records, and each side of a slice
+    // of its path fills as one more.
+    #[inline]
+    pub(crate) fn weight(&self) -> usize {
+        let sides = if self.tables().shapes.sides().is_empty() {
+            0
+        } else {
+            self.path_sides()
+        };
+        self.records as usize + sides
+    }
+
+    // Out of the callers' way: few runs hold paths.
+    #[inline(never)]
+    fn path_sides(&self) -> usize {
+        let shapes = &self.tables().shapes;
+        self.segment_records()
+            .filter(|segment| segment.holds_paths())
+            .map(|segment| shapes.sides_of(segment.range()).len())
+            .sum()
+    }
+
     // Whether every record of the run is a rect or a rounded rect, filled or
     // stroked: no line, path slice or arc.
     pub(crate) fn holds_only_rects(&self) -> bool {
@@ -163,6 +186,79 @@ impl RunDraw {
             | (1 << cranpose_ui_graphics::FRAGMENT_KIND_STROKE);
         self.segment_records()
             .all(|segment| segment.kinds & !RECTS == 0)
+    }
+}
+
+// One compact solid rect or uniform rounded-rect fill drawn under one placement,
+// avoiding an `Arc<ShapeRecorder>` allocation and 120 B `RunDraw`.
+#[derive(Clone)]
+pub(crate) struct SolidFillDraw {
+    pub fill: SolidFill,
+    pub placement: Placement,
+}
+
+const _: () = assert!(
+    size_of::<SolidFillDraw>() <= 80,
+    "SolidFillDraw stays at most 80 B"
+);
+
+impl SolidFillDraw {
+    #[inline]
+    pub(crate) fn bounds(&self) -> Rect {
+        self.placement.translated_bounds(self.fill.rect())
+    }
+
+    #[inline]
+    pub(crate) fn gpu_shape(&self) -> (ShapeRecordBody, ShapeRecordCurve) {
+        ShapeRecorder::solid_background_shape(
+            self.fill.rect(),
+            self.fill.radii(),
+            self.fill.color(),
+        )
+    }
+
+    #[inline(never)]
+    pub(crate) fn gpu_record(&self) -> (ShapeRecordBody, ShapeRecordCurve, RecordSegment) {
+        ShapeRecorder::solid_background_record(
+            self.fill.rect(),
+            self.fill.radii(),
+            self.fill.color(),
+        )
+    }
+
+    #[inline(never)]
+    pub(crate) fn occludes(&self) -> bool {
+        ShapeRecorder::solid_background_occludes(
+            self.fill.width(),
+            self.fill.height(),
+            self.fill.radii(),
+            self.fill.color(),
+        )
+    }
+
+    #[inline]
+    pub(crate) fn shape_record_from(
+        body: &ShapeRecordBody,
+        curve: &ShapeRecordCurve,
+    ) -> ShapeRecord {
+        ShapeRecord {
+            rect: body.rect,
+            radii: curve.radii,
+            color: body.color,
+            stroke_width: body.stroke_width,
+            flags: body.flags,
+            brush: 0,
+            reserved: 0,
+            arc: [0.0; 4],
+            arc_band: [0.0; 4],
+            arc_normalized: curve.arc_normalized,
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn shape_record(&self) -> ShapeRecord {
+        let (body, curve) = self.gpu_shape();
+        Self::shape_record_from(&body, &curve)
     }
 }
 
@@ -191,6 +287,16 @@ pub(crate) enum DrawOpKind {
     Shadow(DrawIndex),
     RRectShadow(DrawIndex),
     RetainedChunk(DrawIndex),
+    SolidFill(DrawIndex),
+}
+
+impl DrawOpKind {
+    pub(crate) fn is_image_or_shadow(self) -> bool {
+        matches!(
+            self,
+            Self::Image(_) | Self::Shadow(_) | Self::RRectShadow(_)
+        )
+    }
 }
 
 const DRAW_OP_INDEX_BITS: u32 = 29;
@@ -201,6 +307,7 @@ pub(crate) const DRAW_OP_TAG_TEXT: u32 = 2;
 pub(crate) const DRAW_OP_TAG_SHADOW: u32 = 3;
 pub(crate) const DRAW_OP_TAG_RRECT_SHADOW: u32 = 4;
 pub(crate) const DRAW_OP_TAG_RETAINED_CHUNK: u32 = 5;
+pub(crate) const DRAW_OP_TAG_SOLID_FILL: u32 = 6;
 
 #[cold]
 #[inline(never)]
@@ -244,6 +351,7 @@ impl DrawOp {
             DrawOpKind::Shadow(i) => (DRAW_OP_TAG_SHADOW, i.raw() as usize),
             DrawOpKind::RRectShadow(i) => (DRAW_OP_TAG_RRECT_SHADOW, i.raw() as usize),
             DrawOpKind::RetainedChunk(i) => (DRAW_OP_TAG_RETAINED_CHUNK, i.raw() as usize),
+            DrawOpKind::SolidFill(i) => (DRAW_OP_TAG_SOLID_FILL, i.raw() as usize),
         };
         Self::from_parts(z_index, tag, index)
     }
@@ -262,7 +370,8 @@ impl DrawOp {
             DRAW_OP_TAG_TEXT => DrawOpKind::Text(index),
             DRAW_OP_TAG_SHADOW => DrawOpKind::Shadow(index),
             DRAW_OP_TAG_RRECT_SHADOW => DrawOpKind::RRectShadow(index),
-            _ => DrawOpKind::RetainedChunk(index),
+            DRAW_OP_TAG_RETAINED_CHUNK => DrawOpKind::RetainedChunk(index),
+            _ => DrawOpKind::SolidFill(index),
         }
     }
 }

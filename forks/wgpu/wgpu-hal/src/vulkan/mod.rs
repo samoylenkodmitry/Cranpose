@@ -59,6 +59,7 @@ use arrayvec::ArrayVec;
 use ash::{ext, khr, vk};
 use bytemuck::{Pod, Zeroable};
 use hashbrown::HashSet;
+use smallvec::SmallVec;
 use wgpu_sync::{Mutex, RwLock};
 
 use naga::FastHashMap;
@@ -67,7 +68,7 @@ use wgt::InternalCounter;
 use semaphore_list::SemaphoreList;
 
 pub use memory::MemoryAllocation;
-use memory::MemoryAllocators;
+use memory::MemoryAllocator;
 
 use crate::vulkan::semaphore_list::{SemaphoreListMode, SemaphoreType};
 
@@ -207,10 +208,6 @@ pub struct InstanceShared {
     #[cfg(windows)]
     dxgi_instance: Option<swapchain::DxgiInstance>,
 
-    /// The drivers the instance loaded itself, unloaded after it is destroyed.
-    #[cfg(target_os = "linux")]
-    direct_drivers: Option<direct_drivers::DirectDrivers>,
-
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
     drop_guard: Option<crate::DropGuard>,
@@ -232,8 +229,6 @@ impl fmt::Debug for InstanceShared {
             swapchain_kind,
             #[cfg(windows)]
                 dxgi_instance: _,
-            #[cfg(target_os = "linux")]
-                direct_drivers: _,
             drop_guard: _,
         } = self;
         f.debug_struct("InstanceShared")
@@ -947,27 +942,14 @@ impl Drop for DeviceShared {
     }
 }
 
-/// The share of the allocator's smallest memory block from which a buffer or
-/// texture takes a dedicated allocation instead of a range of a shared block.
-///
-/// Resources of other lifetimes stay scattered through a shared block, so its
-/// free space splits into small ranges: on a Mali-G76 with 4 MiB host blocks,
-/// a block with 2.9 MiB free held no free 512 KiB range. Each larger buffer
-/// that a frame ring or a glyph arena grew to then took a new block, and the
-/// GL memory the process reports keeps every block it ever had.
-const DEDICATED_ALLOCATION_BLOCK_SHARE: u64 = 8;
-
 #[expect(
     missing_debug_implementations,
     reason = "needs work to not be disastrously verbose"
 )]
 pub struct Device {
-    mem_allocator: MemoryAllocators,
+    mem_allocator: MemoryAllocator,
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,
-    /// Resources whose memory takes at least this many bytes get dedicated
-    /// allocations; see [`DEDICATED_ALLOCATION_BLOCK_SHARE`].
-    dedicated_allocation_bytes: u64,
     naga_options: naga::back::spv::Options<'static>,
     #[cfg(feature = "renderdoc")]
     render_doc: crate::auxil::renderdoc::RenderDoc,
@@ -1175,8 +1157,8 @@ impl Queue {
     fn submission(
         &self,
         command_buffers: &[&CommandBuffer],
-    ) -> Result<Vec<vk::CommandBuffer>, crate::DeviceError> {
-        let mut raw = Vec::with_capacity(command_buffers.len() + 1);
+    ) -> Result<SmallVec<[vk::CommandBuffer; 8]>, crate::DeviceError> {
+        let mut raw = SmallVec::with_capacity(command_buffers.len() + 1);
         let mut unwidened_before = false;
         for cmd in command_buffers {
             if !cmd.texture_stages_widened {
@@ -1657,6 +1639,9 @@ pub struct CommandEncoder {
     /// These are all in the Vulkan "initial" state.
     free: Vec<vk::CommandBuffer>,
 
+    /// The command buffers that `raw` holds, in use or not.
+    allocated: u32,
+
     /// A pool of discarded command buffers.
     ///
     /// These could be in any Vulkan state except "pending".
@@ -2006,7 +1991,7 @@ impl crate::Queue for Queue {
         let locked_swapchain_semaphores = surface_textures
             .iter()
             .map(|st| st.metadata.get_semaphore_guard())
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 2]>>();
 
         for mut semaphores in locked_swapchain_semaphores {
             semaphores.set_used_fence_value(signal_value);

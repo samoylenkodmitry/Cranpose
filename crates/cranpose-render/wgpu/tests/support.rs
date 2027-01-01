@@ -3,12 +3,16 @@
 use std::sync::PoisonError;
 
 use cranpose_ui_graphics::DrawPlacement;
+#[path = "support/ablated.rs"]
+pub(crate) mod ablated;
 #[path = "support/device.rs"]
 pub(crate) mod device;
 #[path = "support/heavy_page.rs"]
 pub(crate) mod heavy_page;
 #[path = "support/page_pair.rs"]
 pub(crate) mod page_pair;
+#[path = "support/striped_glass.rs"]
+pub(crate) mod striped_glass;
 
 use std::{
     ops::{Deref, DerefMut},
@@ -364,6 +368,11 @@ pub(crate) fn browser_renderer_compiling_in_background() -> Result<LockedRendere
     Ok(with_app_context(renderer, Some(lock)))
 }
 
+pub(crate) fn browser_renderer() -> Result<LockedRenderer, String> {
+    let (lock, renderer) = browser_renderer_parts_for(wgpu::TextureFormat::Bgra8UnormSrgb)?;
+    Ok(with_app_context(renderer, Some(lock)))
+}
+
 pub(crate) fn browser_renderer_parts_for(
     format: wgpu::TextureFormat,
 ) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
@@ -477,6 +486,21 @@ pub(crate) fn headless_renderer_unencoded() -> Result<LockedRenderer, String> {
 pub(crate) fn headless_renderer_parts() -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
     let lock = lock_gpu_test();
     let renderer = create_headless_renderer()?;
+    Ok((lock, renderer))
+}
+
+pub(crate) fn headless_renderer_parts_without_storage()
+-> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
+    let lock = lock_gpu_test();
+    let renderer = create_headless_renderer_configured(
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 0,
+            ..wgpu::Limits::default()
+        },
+        wgpu::Backends::all(),
+        device::Pipelines::Inline,
+    )?;
     Ok((lock, renderer))
 }
 
@@ -769,7 +793,37 @@ pub(crate) fn app_shell_for(
     display_format: wgpu::TextureFormat,
     configure: impl FnOnce(&mut WgpuRenderer),
 ) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
-    let (lock, mut renderer) = match headless_renderer_parts_with_display_format(display_format) {
+    let parts = headless_renderer_parts_with_display_format(display_format);
+    app_shell_on(parts, (page, width, height), configure)
+}
+
+// The shell of `page` on a device with no more than `limits`.
+pub(crate) fn app_shell_with_limits(
+    page: fn(),
+    width: u32,
+    height: u32,
+    limits: wgpu::Limits,
+) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
+    let lock = lock_gpu_test();
+    let renderer = create_headless_renderer_configured(
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        limits,
+        wgpu::Backends::all(),
+        device::Pipelines::Inline,
+    );
+    app_shell_on(
+        renderer.map(|renderer| (lock, renderer)),
+        (page, width, height),
+        |_| {},
+    )
+}
+
+fn app_shell_on(
+    parts: Result<(MutexGuard<'static, ()>, WgpuRenderer), String>,
+    (page, width, height): (fn(), u32, u32),
+    configure: impl FnOnce(&mut WgpuRenderer),
+) -> Option<(MutexGuard<'static, ()>, AppShell<WgpuRenderer>)> {
+    let (lock, mut renderer) = match parts {
         Ok(parts) => parts,
         Err(err) => {
             eprintln!("skipping (headless WGPU init failed): {err}");
@@ -1335,7 +1389,7 @@ pub(crate) fn settle<T>(mut frame: impl FnMut() -> (RenderStatsSnapshot, T)) -> 
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "specialization did not finish"
+            "specialization did not finish: {stats:?}"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1478,8 +1532,18 @@ pub fn FramePage(width: u32, height: u32, background: Color, content: impl Fn() 
 }
 
 pub(crate) fn text_node(node_id: usize, text: &str, rect: Rect, font_size: f32) -> RenderNode {
+    text_node_in(Color::WHITE, node_id, text, rect, font_size)
+}
+
+pub(crate) fn text_node_in(
+    color: Color,
+    node_id: usize,
+    text: &str,
+    rect: Rect,
+    font_size: f32,
+) -> RenderNode {
     let style = cranpose_ui::text::TextStyle::from_span_style(cranpose_ui::text::SpanStyle {
-        color: Some(Color::WHITE),
+        color: Some(color),
         font_size: cranpose_ui::text::TextUnit::Sp(font_size),
         ..Default::default()
     });
@@ -1591,11 +1655,12 @@ pub(crate) fn drop_shadow(rect: Rect, color: Color, blur_radius: f32) -> RenderN
     )
 }
 
+// `rect` under a brush whose points count from its corner.
 pub(crate) fn brush_rect(rect: Rect, brush: Brush) -> RenderNode {
     draw_node(
         DrawPrimitive::Rect {
             rect,
-            brush,
+            brush: brush.over(rect),
             stroke: None,
         },
         None,
@@ -1705,36 +1770,36 @@ pub(crate) fn record_solid_scene(scope: &mut DrawScopeDefault) {
 
 pub(crate) fn record_mixed_scene(scope: &mut DrawScopeDefault) {
     record_solid_scene(scope);
-    scope.draw_rect_at(
-        Rect {
-            x: 4.0,
-            y: 120.0,
-            width: 8.0,
-            height: 8.0,
-        },
-        Brush::linear_gradient(vec![Color(1.0, 0.0, 0.0, 0.0), Color(0.0, 1.0, 0.0, 0.0)]),
+    let clear = Rect {
+        x: 4.0,
+        y: 120.0,
+        width: 8.0,
+        height: 8.0,
+    };
+    let fading = Brush::linear_gradient(vec![Color(1.0, 0.0, 0.0, 0.0), Color(0.0, 1.0, 0.0, 0.0)]);
+    scope.draw_rect_at(clear, fading.over(clear));
+    let lit = Rect {
+        x: 150.0,
+        y: 40.0,
+        width: 90.0,
+        height: 60.0,
+    };
+    let light = Brush::radial_gradient(
+        vec![Color(0.9, 0.2, 0.2, 1.0), Color(0.1, 0.1, 0.6, 0.2)],
+        Point::new(195.0, 70.0),
+        50.0,
     );
-    scope.draw_rect_at(
-        Rect {
-            x: 150.0,
-            y: 40.0,
-            width: 90.0,
-            height: 60.0,
-        },
-        Brush::radial_gradient(
-            vec![Color(0.9, 0.2, 0.2, 1.0), Color(0.1, 0.1, 0.6, 0.2)],
-            Point::new(195.0, 70.0),
-            50.0,
-        ),
-    );
+    scope.draw_rect_at(lit, light.over(lit));
+    let framed = Rect {
+        x: 60.0,
+        y: 150.0,
+        width: 120.0,
+        height: 50.0,
+    };
+    let ramp = Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.9, 0.9, 0.1, 1.0)]);
     scope.draw_rect_at_stroked(
-        Rect {
-            x: 60.0,
-            y: 150.0,
-            width: 120.0,
-            height: 50.0,
-        },
-        Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.9, 0.9, 0.1, 1.0)]),
+        framed,
+        ramp.over(cranpose_ui_graphics::inflate_rect(framed, 2.0)),
         cranpose_ui_graphics::Stroke {
             width: 4.0,
             ..Default::default()

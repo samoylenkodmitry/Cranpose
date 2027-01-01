@@ -101,7 +101,8 @@ pub trait MediaCaptures: Send + Sync {
 /// Shared handle to a [`MediaCaptures`] backend.
 pub type MediaCapturesRef = Arc<dyn MediaCaptures>;
 
-static PLATFORM_MEDIA_CAPTURES: ServiceRegistry<dyn MediaCaptures> = ServiceRegistry::new();
+static PLATFORM_MEDIA_CAPTURES: ServiceRegistry<dyn MediaCaptures> =
+    ServiceRegistry::declared("Use::media_captures(\"...\")");
 static PERMISSION_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// Installs the platform [`MediaCaptures`] backend.

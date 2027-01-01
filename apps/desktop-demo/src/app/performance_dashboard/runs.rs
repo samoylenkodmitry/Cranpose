@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+// `FIRST_FRAME_READER_VERSION` of the benchmark's `browser.py` from which an
+// Android app's first frame is its first present with content.
+const CONTENT_FIRST_FRAME_READER: u32 = 5;
+
 /// `index.json` on the perf-data branch.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PerfIndex {
@@ -72,16 +76,25 @@ pub struct PerfProtocol {
     #[serde(default)]
     pub update_reader: Option<u32>,
     // What a leg's first frame reads: `FIRST_FRAME_READER_VERSION` of the
-    // benchmark's `browser.py` (3 = a page's first picture of the app; 2 = on
-    // Linux, the first present with more than one color; before them, the
-    // app's own first-frame line).
+    // benchmark's `browser.py` (5 = on Android, an app's first present with
+    // content; 3 = a page's first picture of the app; 2 = on Linux, the first
+    // present with more than one color; before them, the app's own first-frame
+    // line).
     #[serde(default)]
     pub first_frame_reader: Option<u32>,
+    // How the harness sent a page's files: `PAGE_FILES` of the benchmark's
+    // `browser.py`. A run without it sent them as they are on the disk.
+    #[serde(default)]
+    pub page_files: Option<String>,
     // How an Android run puts its presents on the clock of the start command
     // (2 = by the phone's two clocks read at one moment; before it, by its
     // latency polls).
     #[serde(default)]
     pub present_clock: Option<u32>,
+    // Whether an Android device wrote back to its flash what it held in
+    // memory before each start.
+    #[serde(default)]
+    pub written_back: bool,
     // Graphics driver logged by MangoHud and Linux DRM fdinfo.
     #[serde(default)]
     pub driver: Option<String>,
@@ -384,6 +397,14 @@ pub struct PerfStart {
     // Subjects whose legs of the start all stayed disturbed.
     #[serde(default)]
     pub disturbed: Vec<String>,
+    // Whether an accessibility service was bound in each subject's legs, in a
+    // start whose legs did not all have the same state.
+    #[serde(default)]
+    pub accessibility: BTreeMap<String, AccessibilityLegs>,
+    // How many milliseconds apart a subject's watched starts put its first
+    // content, where they did not agree on its place.
+    #[serde(default)]
+    pub first_frame_spread_ms: BTreeMap<String, f64>,
     // Attempt counts for subjects that recovered on a retry after a disturbed leg.
     #[serde(default)]
     pub attempts: BTreeMap<String, u32>,
@@ -403,6 +424,15 @@ pub struct PerfStart {
     pub present_mode: BTreeMap<String, String>,
 }
 
+// In which of a subject's legs an accessibility service was bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessibilityLegs {
+    Bound,
+    Unbound,
+    Both,
+}
+
 /// The starts a run measures of every subject in each round, each with its
 /// title: its first start after its install, its data cleared as the install
 /// leaves it, and its second start.
@@ -420,6 +450,29 @@ pub(super) struct MeasuredSummary {
 }
 
 impl PerfRun {
+    // Whether an installed app's first frame is its first present with
+    // content. An older run on a phone counted an empty present too.
+    pub(super) fn counts_from_content(&self) -> bool {
+        self.protocol.first_frame_reader.unwrap_or(1) >= CONTENT_FIRST_FRAME_READER
+    }
+
+    // The labels of the subjects whose first content came at another place in
+    // each watched start, each with the most milliseconds between two of them.
+    pub(super) fn unsteady_first_frames(&self) -> Vec<(&str, f64)> {
+        let mut most: BTreeMap<&str, f64> = BTreeMap::new();
+        for scenario in self.scenarios.values() {
+            for (name, spread) in scenario
+                .starts
+                .values()
+                .flat_map(|start| &start.first_frame_spread_ms)
+            {
+                let known = most.entry(self.label_of(name)).or_default();
+                *known = known.max(*spread);
+            }
+        }
+        most.into_iter().collect()
+    }
+
     /// The day the run started, as its start time writes it.
     pub(super) fn date(&self) -> &str {
         self.started_at.get(..10).unwrap_or(&self.started_at)

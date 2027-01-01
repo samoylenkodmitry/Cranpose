@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     AnchorId, Key,
-    slot::{PayloadAnchor, PayloadKind, PayloadType, segments::SegmentItems},
+    slot::{PayloadAnchor, PayloadKind, PayloadType},
 };
 
 fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
@@ -23,8 +23,10 @@ fn one_payload_table() -> (SlotTable, AnchorId, PayloadAnchor) {
         anchor: owner,
         scope: None,
     });
-    table.payloads.insert_item(
-        table.payloads.len(),
+    table.payloads.insert(
+        0,
+        0,
+        0,
         PayloadRecord::new(
             payload_anchor,
             PayloadType::of::<i32>(),

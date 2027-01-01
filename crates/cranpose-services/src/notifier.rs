@@ -28,7 +28,8 @@ pub struct NotifyRequest {
     /// without ongoing notifications post a normal one).
     pub ongoing: bool,
     /// The link the app is opened with when the user taps the notification;
-    /// it arrives through [`crate::rememberOpenedLinks`].
+    /// it arrives through [`crate::rememberOpenedLinks`]. Without a link a tap
+    /// only opens the app.
     pub deeplink: Option<String>,
 }
 
@@ -60,9 +61,21 @@ impl NotifyRequest {
 /// Posts local notifications. Installed by the platform backend; the default is
 /// a no-op.
 pub trait Notifier: Send + Sync {
+    /// Whether the host provides local notifications. A host may support
+    /// alerts before the person grants permission to show them.
+    fn supported(&self) -> bool {
+        true
+    }
     /// Request permission to show notifications (idempotent; safe to call more
-    /// than once).
+    /// than once). Android asks only while the app has an activity: a process
+    /// that the system started for a service posts, and cannot ask.
     fn request_permission(&self);
+    /// Whether a notification posted now may reach the person: `false` until
+    /// they allow it where the system asks them, and where the platform has no
+    /// notifications. A desktop system asks nobody, so the answer there is
+    /// `true`. On iOS it is the one the system gave at the launch, at the last
+    /// return to the foreground or to the last request.
+    fn allowed(&self) -> bool;
     /// Post (or replace, by id) a local notification.
     fn notify(&self, request: NotifyRequest);
     /// Remove a delivered or pending notification by id.
@@ -87,7 +100,14 @@ struct NoopNotifier;
     not(target_os = "ios")
 )))]
 impl Notifier for NoopNotifier {
+    fn supported(&self) -> bool {
+        false
+    }
+
     fn request_permission(&self) {}
+    fn allowed(&self) -> bool {
+        false
+    }
     fn notify(&self, _request: NotifyRequest) {}
     fn cancel(&self, _id: &str) {}
 }
@@ -125,8 +145,16 @@ fn registered_notifier() -> NotifierRef {
 }
 
 impl Notifier for PlatformNotifier {
+    fn supported(&self) -> bool {
+        registered_notifier().supported()
+    }
+
     fn request_permission(&self) {
         registered_notifier().request_permission();
+    }
+
+    fn allowed(&self) -> bool {
+        registered_notifier().allowed()
     }
 
     fn notify(&self, request: NotifyRequest) {
@@ -141,11 +169,13 @@ impl Notifier for PlatformNotifier {
 /// Installs a platform notifier, replacing any previous one.
 pub fn set_platform_notifier(notifier: NotifierRef) {
     PLATFORM_NOTIFIER.set(notifier);
+    publish_notification_permission();
 }
 
 /// Removes any registered platform notifier (tests and teardown).
 pub fn clear_platform_notifier() {
     PLATFORM_NOTIFIER.clear();
+    publish_notification_permission();
 }
 
 /// Returns the notifier that forwards to the installed platform notifier. Without one, it uses
@@ -237,6 +267,10 @@ $n.Item(1).AppendChild($t.CreateTextNode([string]$env:TOAST_BODY)) > $null; \
     impl Notifier for DesktopNotifier {
         fn request_permission(&self) {}
 
+        fn allowed(&self) -> bool {
+            true
+        }
+
         fn notify(&self, request: NotifyRequest) {
             spawn_silent(notify_command(&request));
         }
@@ -270,6 +304,49 @@ pub fn local_notifier() -> CompositionLocal<NotifierRef> {
         |locals| &locals.notifier,
         || compositionLocalOfWithPolicy(default_notifier, Arc::ptr_eq),
     )
+}
+
+static PERMISSION_CHANGES: crate::inbox::Inbox<()> =
+    crate::inbox::Inbox::new("notification permission");
+
+/// Tells live compositions to read the notification permission again. Platform
+/// hosts call this after the system answers a request or changes its decision.
+pub fn publish_notification_permission() {
+    PERMISSION_CHANGES.notify_observers(());
+}
+
+#[derive(Clone)]
+struct NotifierKey(NotifierRef);
+
+impl PartialEq for NotifierKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Whether the notifier in this composition may deliver alerts. This reads
+/// the permission when the host resumes and after a system response. Only
+/// [`Notifier::request_permission`] asks the person for access.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn rememberNotificationsAllowed() -> cranpose_core::State<bool> {
+    let notifier = local_notifier().current();
+    let allowed = cranpose_core::rememberMutableStateOf(|| notifier.allowed());
+    let key = (
+        NotifierKey(Arc::clone(&notifier)),
+        crate::rememberLifecycleState().get(),
+    );
+    let updates = cranpose_core::rememberEventStream(key.clone(), move |sender| {
+        let subscription = PERMISSION_CHANGES.observe({
+            let sender = sender.clone();
+            move |()| sender.send(())
+        });
+        // Cover the interval between composition and subscription.
+        sender.send(());
+        subscription
+    });
+    cranpose_core::CollectEvents(updates, key, move |()| allowed.set(notifier.allowed()));
+    allowed.as_state()
 }
 
 /// Provides the platform notifier to `content` through [`local_notifier`].

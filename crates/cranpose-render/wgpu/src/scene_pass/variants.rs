@@ -27,6 +27,10 @@ pub(crate) enum ShadedVariant {
     Glow,
     // The glowing surfaces in a portal's space, added inside its window.
     PortalGlow,
+    // The surfaces of `Plain` that hide all that lies behind them.
+    PlainOpaque,
+    // The surfaces of `Shadowed` that hide all that lies behind them.
+    ShadowedOpaque,
 }
 
 impl ShadedVariant {
@@ -35,13 +39,24 @@ impl ShadedVariant {
     // shader builds; a glowing one draws nothing until then.
     pub(crate) fn lit(self) -> ScenePipeline {
         match self {
-            Self::Plain => ScenePipeline::Plain,
-            Self::Shadowed => ScenePipeline::Shadowed,
+            Self::Plain | Self::PlainOpaque => ScenePipeline::Plain,
+            Self::Shadowed | Self::ShadowedOpaque => ScenePipeline::Shadowed,
             Self::ShadowedSoft => ScenePipeline::ShadowedSoft,
             Self::ShadowedSoftMasked => ScenePipeline::ShadowedSoftMasked,
             Self::Portal => ScenePipeline::Portal,
             Self::Glow => ScenePipeline::Glow,
             Self::PortalGlow => ScenePipeline::PortalGlow,
+        }
+    }
+
+    // The variant that draws the same for a surface that hides all that lies
+    // behind it, without a blend or a discard: a tile GPU then shades none of
+    // its pixels that a nearer surface covers.
+    pub(crate) fn opaque(self) -> Option<Self> {
+        match self {
+            Self::Plain => Some(Self::PlainOpaque),
+            Self::Shadowed => Some(Self::ShadowedOpaque),
+            _ => None,
         }
     }
 
@@ -58,11 +73,18 @@ impl ShadedVariant {
             Self::ShadowedSoft => "mesh_shaded_shadowed_soft_fs",
             Self::ShadowedSoftMasked => "mesh_shaded_shadowed_soft_masked_fs",
             Self::Portal | Self::PortalGlow => "mesh_shaded_portal_fs",
+            Self::PlainOpaque => "mesh_shaded_opaque_fs",
+            Self::ShadowedOpaque => "mesh_shaded_shadowed_opaque_fs",
         };
+        let lit = self.lit().spec(samples);
         PipelineSpec {
             label: "Scene Shaded Surface Pipeline",
             entry_points: ("mesh_shaded_vs", fragment),
-            ..self.lit().spec(samples)
+            color: match self {
+                Self::PlainOpaque | Self::ShadowedOpaque => Some(Blend::Replace),
+                _ => lit.color,
+            },
+            ..lit
         }
     }
 }

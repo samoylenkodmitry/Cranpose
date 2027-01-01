@@ -2,6 +2,8 @@
 // on each language's chip sets the sheet's words in that language, Arabic
 // laid out from the right; the size slider, dragged to its end, sets the
 // type larger. A picture after each step.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::{path::Path, time::Duration};
 

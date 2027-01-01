@@ -3,12 +3,9 @@ package dev.cranpose.android;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.NativeActivity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.graphics.Rect;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -23,6 +20,10 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.view.DragAndDropPermissions;
+import android.view.DragEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowManager;
 import android.window.BackEvent;
@@ -98,19 +99,18 @@ public class CranposeActivity extends NativeActivity {
     /** A step of a predictive back gesture; {@code edge} is a {@link BackEvent} edge. */
     private static native void nativeOnBackGesture(int kind, float progress, int edge);
     private static native void nativeOnIncomingContent(String name, String mimeType, String uri);
+    private static native void nativeOnDragHover(int kind, float xPx, float yPx, int kindMask);
+    private static native void nativeOnDrop(
+            float xPx, float yPx, String text, String html, String encodedUris);
+    private static native void nativeOnOutgoingDragEnded(boolean accepted);
+    private DragAndDropPermissions cranposeDropPermissions;
+    private boolean cranposeOutgoingDragActive;
+    private boolean cranposeDragHovers;
     private static native void nativeOnTrimMemory(int level);
-    private static native void nativeOnCameraFrame(byte[] nv12, int width, int height,
-            int rotationDegrees, long sequence);
-    private static native void nativeOnCameraFrameDropped();
-    private static native void nativeOnCameraState(int kind, String detail);
-    private static native void nativeOnCameraStill(byte[] jpeg, String error);
-    private static native void nativeOnCameraLenses(String list, String active);
     private static native void nativeOnPermissionsResult(String results);
-    /**
-     * An activity result this activity did not ask for itself: a service's,
-     * such as the confirm-credential screen of the device unlock.
-     */
-    private static native void nativeOnActivityResult(int requestCode, int resultCode);
+    private static native void nativeOnScreenshotCaptured();
+    private static native void nativeOnPlayerDisplayModeChanged(int mode);
+    private Object cranposeScreenCaptureCallback;
 
     /** Callback registered by an optional declared service that needs the result Intent. */
     public interface ServiceActivityResultHandler {
@@ -129,49 +129,6 @@ public class CranposeActivity extends NativeActivity {
             SERVICE_ACTIVITY_RESULTS.put(requestCode, handler);
         }
     }
-
-    /** One preview frame, in the format the sensor produced. */
-    static void onCameraFrame(
-            byte[] nv12, int width, int height, int rotationDegrees, long sequence) {
-        nativeOnCameraFrame(nv12, width, height, rotationDegrees, sequence);
-    }
-
-    /** A frame the device produced while the previous one was still in flight. */
-    static void onCameraFrameDropped() {
-        nativeOnCameraFrameDropped();
-    }
-
-    /** The session is producing frames from {@code device}. */
-    static void onCameraRunning(String device) {
-        nativeOnCameraState(CAMERA_RUNNING, device);
-    }
-
-    /** The session could not open, or ended on its own. */
-    static void onCameraFailed(String detail) {
-        nativeOnCameraState(CAMERA_FAILED, detail == null ? "" : detail);
-    }
-
-    /** The session stopped and the device was released. */
-    static void onCameraStopped() {
-        nativeOnCameraState(CAMERA_STOPPED, "");
-    }
-
-    /** A still, or the reason there is none. */
-    static void onCameraStill(byte[] jpeg, String error) {
-        nativeOnCameraStill(jpeg, error == null ? "" : error);
-    }
-
-    /**
-     * The devices the application may pick between, one {@code id|facing|name}
-     * per line, and the id of the one in use.
-     */
-    static void onCameraLenses(String list, String active) {
-        nativeOnCameraLenses(list == null ? "" : list, active == null ? "" : active);
-    }
-
-    private static final int CAMERA_RUNNING = 1;
-    private static final int CAMERA_STOPPED = 2;
-    private static final int CAMERA_FAILED = 3;
 
     private static native void nativeOnMediaAudioFocus(int focus);
     private static native void nativeOnMediaCommand(int command, long positionMs);
@@ -194,7 +151,129 @@ public class CranposeActivity extends NativeActivity {
             }
         });
     }
+    public void cranposeSetScreenCaptureProtected(boolean enabled) {
+        runOnUiThread(() -> {
+            if (enabled) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        });
+    }
     public void cranposeMoveToBackground() { moveTaskToBack(true); }
+
+    private static final int DISPLAY_MODE_NORMAL = 0;
+    private static final int DISPLAY_MODE_FULLSCREEN = 1;
+    private static final int DISPLAY_MODE_PICTURE_IN_PICTURE = 2;
+    private static final String ANDROID_XML_NS = "http://schemas.android.com/apk/res/android";
+    private Boolean cachedManifestSupportsPip;
+
+    /** Reports whether this device and manifest allow Picture-in-Picture mode. */
+    public boolean cranposeSupportsPictureInPicture() {
+        if (Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        if (!getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false;
+        }
+        if (cachedManifestSupportsPip == null) {
+            cachedManifestSupportsPip = manifestDeclaresPictureInPicture();
+        }
+        return cachedManifestSupportsPip;
+    }
+
+    private boolean manifestDeclaresPictureInPicture() {
+        String fullClass = getComponentName().getClassName();
+        String localClass = getLocalClassName();
+        String simpleSuffix = "." + getClass().getSimpleName();
+        try (android.content.res.XmlResourceParser parser =
+                getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            int event = parser.getEventType();
+            while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (event == org.xmlpull.v1.XmlPullParser.START_TAG
+                        && "activity".equals(parser.getName())) {
+                    String name = parser.getAttributeValue(ANDROID_XML_NS, "name");
+                    if (name != null
+                            && (name.equals(fullClass)
+                                    || name.equals(localClass)
+                                    || name.endsWith(simpleSuffix))) {
+                        return parser.getAttributeBooleanValue(
+                                ANDROID_XML_NS, "supportsPictureInPicture", false);
+                    }
+                }
+                event = parser.next();
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    /** Transitions system chrome or enters Picture-in-Picture for player display modes. */
+    public boolean cranposeRequestPlayerDisplayMode(int mode) {
+        if (mode == DISPLAY_MODE_PICTURE_IN_PICTURE) {
+            if (Build.VERSION.SDK_INT < 26 || !cranposeSupportsPictureInPicture()) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    android.app.PictureInPictureParams params =
+                            new android.app.PictureInPictureParams.Builder()
+                                    .setAspectRatio(new android.util.Rational(16, 9))
+                                    .build();
+                    enterPictureInPictureMode(params);
+                } catch (Exception error) {
+                    android.util.Log.w("cranpose", "enterPictureInPictureMode failed", error);
+                    nativeOnPlayerDisplayModeChanged(DISPLAY_MODE_NORMAL);
+                }
+            });
+            return true;
+        }
+        if (mode == DISPLAY_MODE_FULLSCREEN || mode == DISPLAY_MODE_NORMAL) {
+            final boolean immersive = mode == DISPLAY_MODE_FULLSCREEN;
+            runOnUiThread(() -> applyPlayerFullscreen(immersive));
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyPlayerFullscreen(boolean immersive) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller == null) {
+                return;
+            }
+            if (immersive) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else {
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int mask = View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            decor.setSystemUiVisibility(immersive ? (flags | mask) : (flags & ~mask));
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean isInPictureInPictureMode, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        try {
+            nativeOnPlayerDisplayModeChanged(
+                    isInPictureInPictureMode
+                            ? DISPLAY_MODE_PICTURE_IN_PICTURE
+                            : DISPLAY_MODE_NORMAL);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
 
     // The bar appearance flags the theme gave this window, restored for
     // SystemBarIcons::FollowSystem; read before the first change.
@@ -328,6 +407,8 @@ public class CranposeActivity extends NativeActivity {
     private boolean cranposeBackgroundActive;
     private boolean cranposePaused;
     private boolean cranposeEverResumed;
+    private final CranposeFirstComposition cranposeFirstComposition =
+            new CranposeFirstComposition(this::runOnUiThread);
     private final Handler cranposeBackgroundServiceHandler = new Handler(Looper.getMainLooper());
     private final Runnable cranposeBackgroundServiceAsk = this::startCranposeBackgroundService;
 
@@ -408,7 +489,7 @@ public class CranposeActivity extends NativeActivity {
         }
     }
 
-    /** Asks for a still; it arrives through {@link #onCameraStill}. */
+    /** Asks for a still; it arrives through {@link CranposeCamera#onCameraStill}. */
     public void cranposeCameraRequestStill() {
         runOnUiThread(() -> cranposeCamera().takeStill());
     }
@@ -1214,6 +1295,12 @@ public class CranposeActivity extends NativeActivity {
                 AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(host);
                 info.setClassName(CranposeActivity.class.getName());
                 info.setPackageName(host.getContext().getPackageName());
+                int[] corner = new int[2];
+                host.getLocationOnScreen(corner);
+                info.setBoundsInScreen(new Rect(corner[0], corner[1],
+                        corner[0] + host.getWidth(), corner[1] + host.getHeight()));
+                info.setEnabled(host.isEnabled());
+                info.setVisibleToUser(host.isShown());
                 for (CranposeAccessibilityElement element : elements) {
                     if (element.scrollParent < 0) info.addChild(host, element.id);
                 }
@@ -2265,8 +2352,6 @@ public class CranposeActivity extends NativeActivity {
             return;
         }
         if ((requestCode & 0xFFFF0000) != REQUEST_BASE) {
-            // Rust routes it to the service that asked, if one did.
-            nativeOnActivityResult(requestCode, resultCode);
             return;
         }
         final long token = pendingToken;
@@ -2591,10 +2676,6 @@ public class CranposeActivity extends NativeActivity {
     // native* methods push events back into the cdylib.
     // ------------------------------------------------------------------
 
-    /** Cranpose's single notification channel. */
-    private static final String NOTIFY_CHANNEL = "cranpose";
-    /** Launch-intent extra carrying a notification deep-link payload. */
-    private static final String EXTRA_DEEPLINK = "cranpose_deeplink";
     private static final int REQ_NOTIFY_PERMISSION = 0x0C9B;
 
     /** Bytes staged for an in-flight ACTION_CREATE_DOCUMENT save. */
@@ -2606,6 +2687,15 @@ public class CranposeActivity extends NativeActivity {
 
     /** System-bar/cutout insets changed (physical px). */
     private static native void nativeOnInsetsChanged(int left, int top, int right, int bottom);
+
+    /** The border of the window's surface around the window's frame (physical px). */
+    private static native void nativeOnSurfaceBorder(int left, int top);
+
+    /** The size of the window's frame (physical px), where the system tells no border. */
+    private static native void nativeOnSurfaceFrame(int width, int height);
+
+    /** Opens the surface of the window while the native loop composes the first frame. */
+    private static native void nativeOpenSurface(Surface surface);
 
     /**
      * A link the application was opened with: the deep link of a tapped notification, or
@@ -2706,6 +2796,7 @@ public class CranposeActivity extends NativeActivity {
         installTrimMemoryHook();
         focusNativeContentView();
         installInsetsListener();
+        installDragAndDropListener();
         trackAccessibilityState();
         reportAccessibilityOptions();
         registerNetworkCallback();
@@ -2850,6 +2941,7 @@ public class CranposeActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        unregisterCranposeScreenCaptureCallback();
         cranposeWebViews.setVisible(false);
         cranposePaused = true;
         if (cranposeBackgroundActive) {
@@ -2858,19 +2950,49 @@ public class CranposeActivity extends NativeActivity {
         if (cranposeCamera != null) {
             cranposeCamera.stop();
         }
-        super.onPause();
+        cranposeFirstComposition.awaitLoop(super::onPause);
     }
 
     @Override
     protected void onResume() {
+        if (!cranposeEverResumed) {
+            cranposeFirstComposition.expectWindowOf(this);
+        }
         super.onResume();
         cranposeWebViews.setVisible(true);
         reportAccessibilityOptions();
         cranposePaused = false;
         cranposeEverResumed = true;
         resumeCranposeCamera();
+        registerCranposeScreenCaptureCallback();
         cranposeBackgroundServiceHandler.removeCallbacks(cranposeBackgroundServiceAsk);
         CranposeBackgroundService.stop(this);
+    }
+
+    private void registerCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback != null) {
+            return;
+        }
+        try {
+            Activity.ScreenCaptureCallback callback =
+                    () -> nativeOnScreenshotCaptured();
+            registerScreenCaptureCallback(getMainExecutor(), callback);
+            cranposeScreenCaptureCallback = callback;
+        } catch (SecurityException ignored) {
+            // App manifest does not declare DETECT_SCREEN_CAPTURE.
+        }
+    }
+
+    private void unregisterCranposeScreenCaptureCallback() {
+        if (Build.VERSION.SDK_INT < 34 || cranposeScreenCaptureCallback == null) {
+            return;
+        }
+        try {
+            unregisterScreenCaptureCallback(
+                    (Activity.ScreenCaptureCallback) cranposeScreenCaptureCallback);
+        } catch (IllegalStateException | SecurityException ignored) {
+        }
+        cranposeScreenCaptureCallback = null;
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean cranposeTrimHookInstalled =
@@ -2936,12 +3058,13 @@ public class CranposeActivity extends NativeActivity {
                 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             resumeCranposeCamera();
         } else {
-            onCameraFailed("Camera permission is denied. Allow Camera in this app's Android settings.");
+            CranposeCamera.onCameraFailed("Camera permission is denied. Allow Camera in this app's Android settings.");
         }
     }
 
     @Override
     protected void onDestroy() {
+        releaseDropPermissions();
         cranposeWebViews.close();
         cranposeBackgroundServiceHandler.removeCallbacks(cranposeBackgroundServiceAsk);
         CranposeBackgroundService.stop(this);
@@ -2981,9 +3104,9 @@ public class CranposeActivity extends NativeActivity {
         if (intent == null) {
             return;
         }
-        String deeplink = intent.getStringExtra(EXTRA_DEEPLINK);
+        String deeplink = intent.getStringExtra(CranposeNotifications.EXTRA_DEEPLINK);
         if (deeplink != null && !deeplink.isEmpty()) {
-            intent.removeExtra(EXTRA_DEEPLINK);
+            intent.removeExtra(CranposeNotifications.EXTRA_DEEPLINK);
             nativeOnOpenedLink(deeplink);
         }
     }
@@ -3081,6 +3204,215 @@ public class CranposeActivity extends NativeActivity {
     private static String escapeLaunchArgument(String value) {
         return value.replace("%", "%25").replace("\t", "%09")
                 .replace("\n", "%0A").replace("\r", "%0D");
+    }
+
+    /** The native loop asks: see {@link CranposeFirstComposition#begin}. */
+    long cranposeBeginFirstComposition() {
+        return cranposeFirstComposition.begin();
+    }
+
+    /** The native loop has composed the first frame. */
+    void cranposeEndFirstComposition() {
+        cranposeFirstComposition.end();
+    }
+
+    @Override
+    public void onInputQueueCreated(android.view.InputQueue queue) {
+        cranposeFirstComposition.holdBack(() -> super.onInputQueueCreated(queue));
+    }
+
+    @Override
+    public void onInputQueueDestroyed(android.view.InputQueue queue) {
+        cranposeFirstComposition.awaitLoop(() -> super.onInputQueueDestroyed(queue));
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        tellSurfaceBorder(holder);
+        if (cranposeFirstComposition.holdBack(() -> super.surfaceCreated(holder))) {
+            nativeOpenSurface(holder.getSurface());
+        }
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        tellSurfaceBorder(holder);
+        cranposeFirstComposition.holdBack(
+                () -> super.surfaceChanged(holder, format, width, height));
+    }
+
+    @Override
+    public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        cranposeFirstComposition.holdBack(() -> super.surfaceRedrawNeeded(holder));
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        cranposeFirstComposition.awaitLoop(() -> super.surfaceDestroyed(holder));
+    }
+
+    /**
+     * Tells the native side how to move a touch, which is relative to the frame of
+     * the window, into the surface. A free window has a border around its frame.
+     *
+     * <p>Runs before the surface itself is told, so the border is there when the
+     * native side handles the surface. Both locations of a view leave out the same
+     * scroll, so their difference is the border alone.
+     */
+    private void tellSurfaceBorder(SurfaceHolder holder) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            View decor = getWindow().getDecorView();
+            int[] inSurface = new int[2];
+            int[] inWindow = new int[2];
+            decor.getLocationInSurface(inSurface);
+            decor.getLocationInWindow(inWindow);
+            nativeOnSurfaceBorder(inSurface[0] - inWindow[0], inSurface[1] - inWindow[1]);
+        } else {
+            Rect frame = holder.getSurfaceFrame();
+            nativeOnSurfaceFrame(frame.width(), frame.height());
+        }
+    }
+
+    private void releaseDropPermissions() {
+        if (cranposeDropPermissions != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            cranposeDropPermissions.release();
+            cranposeDropPermissions = null;
+        }
+    }
+
+    private int dragKindMask(ClipDescription desc) {
+        if (desc == null) {
+            return 0;
+        }
+        int mask = 0;
+        int count = desc.getMimeTypeCount();
+        for (int i = 0; i < count; i++) {
+            String mime = desc.getMimeType(i);
+            if (mime == null) {
+                continue;
+            }
+            if (ClipDescription.MIMETYPE_TEXT_PLAIN.equals(mime)) {
+                mask |= 1 << 1;
+            } else if (ClipDescription.MIMETYPE_TEXT_HTML.equals(mime)) {
+                mask |= 1 << 2;
+            } else if (ClipDescription.MIMETYPE_TEXT_URILIST.equals(mime)) {
+                mask |= 1 << 3;
+            } else if (mime.startsWith("image/")) {
+                mask |= (1 << 0) | (1 << 4);
+            } else {
+                mask |= 1 << 0;
+            }
+        }
+        return mask;
+    }
+
+    private void installDragAndDropListener() {
+        View content = findViewById(android.R.id.content);
+        if (content == null) {
+            content = getWindow().getDecorView();
+        }
+        if (content == null) {
+            return;
+        }
+        content.setOnDragListener((view, event) -> {
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED:
+                    return event.getClipDescription() != null;
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    cranposeDragHovers = true;
+                    nativeOnDragHover(0, 0f, 0f, dragKindMask(event.getClipDescription()));
+                    return true;
+                case DragEvent.ACTION_DRAG_LOCATION:
+                    nativeOnDragHover(
+                            1, event.getX(), event.getY(), dragKindMask(event.getClipDescription()));
+                    return true;
+                case DragEvent.ACTION_DRAG_EXITED:
+                    endDragHover();
+                    return true;
+                case DragEvent.ACTION_DROP: {
+                    cranposeDragHovers = false;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        releaseDropPermissions();
+                        cranposeDropPermissions = requestDragAndDropPermissions(event);
+                    }
+                    String[] payload = extractClipPayload(event.getClipData(), "dropped");
+                    nativeOnDrop(event.getX(), event.getY(), payload[0], payload[1], payload[2]);
+                    return true;
+                }
+                case DragEvent.ACTION_DRAG_ENDED:
+                    if (cranposeOutgoingDragActive) {
+                        cranposeOutgoingDragActive = false;
+                        nativeOnOutgoingDragEnded(event.getResult());
+                    }
+                    endDragHover();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+    }
+
+    /** Reports the end of a hover once: the system sends ACTION_DRAG_ENDED after
+     * a drop and to windows that the drag never entered. */
+    private void endDragHover() {
+        if (cranposeDragHovers) {
+            cranposeDragHovers = false;
+            nativeOnDragHover(2, 0f, 0f, 0);
+        }
+    }
+
+    /** Starts an outgoing Android system drag operation carrying text, HTML, or a URI. */
+    public boolean cranposeStartDragAndDrop(String text, String html, String uri) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        if (uri != null && !uri.isEmpty()) {
+            Uri dragged = Uri.parse(uri);
+            if ("file".equalsIgnoreCase(dragged.getScheme())) {
+                startFileDrag(dragged.getPath());
+            } else {
+                startSystemDrag(ClipData.newRawUri("Cranpose", dragged));
+            }
+        } else if (html != null && !html.isEmpty()) {
+            startSystemDrag(ClipData.newHtmlText("Cranpose", text == null ? "" : text, html));
+        } else if (text != null && !text.isEmpty()) {
+            startSystemDrag(ClipData.newPlainText("Cranpose", text));
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /** Drags the file at {@code path} as a {@code content://} URI of
+     * {@link CranposeShareProvider}: Android throws at a {@code file://} URI that
+     * leaves the application. */
+    private void startFileDrag(final String path) {
+        new Thread(() -> {
+            try {
+                java.io.File source = new java.io.File(String.valueOf(path));
+                Uri uri = stageForSharing(
+                        source.getName(), new java.io.FileInputStream(source));
+                startSystemDrag(ClipData.newUri(getContentResolver(), "Cranpose", uri));
+            } catch (IOException error) {
+                android.util.Log.w("cranpose", "dragged file could not be read", error);
+                nativeOnOutgoingDragEnded(false);
+            }
+        }).start();
+    }
+
+    private void startSystemDrag(final ClipData clip) {
+        final int flags = View.DRAG_FLAG_GLOBAL | View.DRAG_FLAG_GLOBAL_URI_READ;
+        runOnUiThread(() -> {
+            View content = findViewById(android.R.id.content);
+            if (content == null) {
+                content = getWindow().getDecorView();
+            }
+            cranposeOutgoingDragActive = content.startDragAndDrop(
+                    clip, new View.DragShadowBuilder(content), null, flags);
+            if (!cranposeOutgoingDragActive) {
+                nativeOnOutgoingDragEnded(false);
+            }
+        });
     }
 
     private void installInsetsListener() {
@@ -3355,20 +3687,197 @@ public class CranposeActivity extends NativeActivity {
         return result[0];
     }
 
+    private String[] extractClipPayload(ClipData clip, String fallbackName) {
+        StringBuilder text = new StringBuilder();
+        StringBuilder html = new StringBuilder();
+        StringBuilder uris = new StringBuilder();
+        if (clip != null) {
+            int count = clip.getItemCount();
+            for (int i = 0; i < count; i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item == null) {
+                    continue;
+                }
+                Uri uri = item.getUri();
+                if (uri != null) {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime == null) {
+                        mime = "";
+                    }
+                    String name = "content".equalsIgnoreCase(uri.getScheme())
+                            ? sanitize(displayName(uri, fallbackName))
+                            : sanitize(uri.getLastPathSegment() == null
+                                    ? fallbackName
+                                    : uri.getLastPathSegment());
+                    uris.append(uri.toString().replace('\t', ' ').replace('\n', ' '))
+                            .append('\t')
+                            .append(name.replace('\t', ' ').replace('\n', ' '))
+                            .append('\t')
+                            .append(mime.replace('\t', ' ').replace('\n', ' '))
+                            .append('\n');
+                }
+                CharSequence itemText = item.getText();
+                if (itemText != null && itemText.length() > 0) {
+                    if (text.length() > 0) {
+                        text.append('\n');
+                    }
+                    text.append(itemText);
+                }
+                String itemHtml = item.getHtmlText();
+                if (itemHtml != null && !itemHtml.isEmpty() && html.length() == 0) {
+                    html.append(itemHtml);
+                }
+            }
+        }
+        return new String[] { text.toString(), html.toString(), uris.toString() };
+    }
+
+    /** Reads text, HTML, and content URIs from the system clipboard as a 3-element
+     * array {@code [text, html, encodedUris]}. Called from Rust over JNI. */
+    public String[] cranposeClipboardGetRich() {
+        final String[][] result = { new String[] { "", "", "" } };
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null && clipboard.hasPrimaryClip()) {
+                    ClipData clip = clipboard.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        String[] extracted = extractClipPayload(clip, "pasted");
+                        if (extracted[0].isEmpty()
+                                && extracted[1].isEmpty()
+                                && extracted[2].isEmpty()) {
+                            CharSequence coerced =
+                                    clip.getItemAt(0).coerceToText(CranposeActivity.this);
+                            if (coerced != null) {
+                                extracted[0] = coerced.toString();
+                            }
+                        }
+                        result[0] = extracted;
+                    }
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return result[0];
+    }
+
+    /** Writes plain text, HTML, or a staged local file to the system clipboard. */
+    public boolean cranposeClipboardSetRich(
+            final String text, final String html, final String filePath) {
+        final boolean hasFile = filePath != null && !filePath.isEmpty();
+        final boolean hasHtml = html != null && !html.isEmpty();
+        final boolean hasText = text != null && !text.isEmpty();
+        if (!hasFile && !hasHtml && !hasText) {
+            return false;
+        }
+        if (hasFile) {
+            try {
+                java.io.File source = new java.io.File(filePath);
+                Uri uri = stageForSharing(
+                        source.getName(), new java.io.FileInputStream(source));
+                runOnUiThread(() -> {
+                    ClipboardManager clipboard =
+                            (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(
+                                ClipData.newUri(getContentResolver(), "cranpose", uri));
+                    }
+                });
+                return true;
+            } catch (IOException error) {
+                android.util.Log.w("cranpose", "clipboard file write failed", error);
+                return false;
+            }
+        }
+        runOnUiThread(() -> {
+            ClipboardManager clipboard =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                ClipData clip = hasHtml
+                        ? ClipData.newHtmlText("cranpose", hasText ? text : "", html)
+                        : ClipData.newPlainText("cranpose", text);
+                clipboard.setPrimaryClip(clip);
+            }
+        });
+        return true;
+    }
+
+    /** Encodes RGBA8 pixels to PNG and writes the staged URI to the system clipboard. */
+    public boolean cranposeClipboardSetRgba(
+            final int width, final int height, final byte[] rgba) {
+        if (width <= 0 || height <= 0 || rgba == null || rgba.length != width * height * 4) {
+            return false;
+        }
+        try {
+            int count = width * height;
+            int[] argb = new int[count];
+            for (int i = 0; i < count; i++) {
+                int base = i * 4;
+                int r = rgba[base] & 0xFF;
+                int g = rgba[base + 1] & 0xFF;
+                int b = rgba[base + 2] & 0xFF;
+                int a = rgba[base + 3] & 0xFF;
+                argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    argb, width, height, android.graphics.Bitmap.Config.ARGB_8888);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean compressed = bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+            bitmap.recycle();
+            if (!compressed) {
+                return false;
+            }
+            Uri uri = stageForSharing(
+                    "pasted.png", new java.io.ByteArrayInputStream(out.toByteArray()));
+            runOnUiThread(() -> {
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(
+                            ClipData.newUri(getContentResolver(), "cranpose", uri));
+                }
+            });
+            return true;
+        } catch (Exception error) {
+            android.util.Log.w("cranpose", "clipboard image write failed", error);
+            return false;
+        }
+    }
+
+    /** Copies {@code content} to the folder that {@link CranposeShareProvider}
+     * serves and returns its {@code content://} URI. */
+    private Uri stageForSharing(String fileName, InputStream content) throws IOException {
+        java.io.File dir = new java.io.File(getCacheDir(), CranposeShareProvider.SHARE_DIR);
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        java.io.File staged = new java.io.File(dir, sanitizeFileName(fileName));
+        try (InputStream in = content;
+                OutputStream out = new java.io.FileOutputStream(staged)) {
+            byte[] block = new byte[64 * 1024];
+            for (int read = in.read(block); read >= 0; read = in.read(block)) {
+                out.write(block, 0, read);
+            }
+        }
+        return CranposeShareProvider.uriFor(this, staged);
+    }
+
     /** Stages {@code bytes} and presents the system share sheet. Called from
      * Rust over JNI. */
     public void cranposeShare(final String fileName, final String mimeType,
             final byte[] bytes, final String text) {
         new Thread(() -> {
             try {
-                java.io.File dir = new java.io.File(getCacheDir(), "cranpose_share");
-                //noinspection ResultOfMethodCallIgnored
-                dir.mkdirs();
-                java.io.File staged = new java.io.File(dir, sanitizeFileName(fileName));
-                try (OutputStream out = new java.io.FileOutputStream(staged)) {
-                    out.write(bytes);
-                }
-                final Uri uri = CranposeShareProvider.uriFor(this, staged);
+                final Uri uri =
+                        stageForSharing(fileName, new java.io.ByteArrayInputStream(bytes));
                 runOnUiThread(() -> {
                     Intent send = new Intent(Intent.ACTION_SEND);
                     send.setType(mimeType);
@@ -3418,60 +3927,6 @@ public class CranposeActivity extends NativeActivity {
         }
     }
 
-    /** Posts (or replaces, by {@code tag}) a notification. Called from Rust
-     * over JNI. */
-    @SuppressWarnings("deprecation")
-    public void cranposeNotify(final String tag, final String title, final String body,
-            final boolean ongoing, final String deeplink) {
-        runOnUiThread(() -> {
-            NotificationManager manager =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) {
-                return;
-            }
-            if (Build.VERSION.SDK_INT >= 26
-                    && manager.getNotificationChannel(NOTIFY_CHANNEL) == null) {
-                manager.createNotificationChannel(new NotificationChannel(
-                        NOTIFY_CHANNEL, "App", NotificationManager.IMPORTANCE_DEFAULT));
-            }
-            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(this, NOTIFY_CHANNEL)
-                    : new Notification.Builder(this);
-            builder.setContentTitle(title)
-                    .setContentText(body)
-                    .setSmallIcon(getApplicationInfo().icon)
-                    .setOngoing(ongoing)
-                    .setAutoCancel(!ongoing);
-            if (deeplink != null && !deeplink.isEmpty()) {
-                Intent launch = getPackageManager()
-                        .getLaunchIntentForPackage(getPackageName());
-                if (launch != null) {
-                    launch.putExtra(EXTRA_DEEPLINK, deeplink);
-                    launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    builder.setContentIntent(PendingIntent.getActivity(
-                            this,
-                            tag.hashCode(),
-                            launch,
-                            PendingIntent.FLAG_UPDATE_CURRENT
-                                    | PendingIntent.FLAG_IMMUTABLE));
-                }
-            }
-            manager.notify(tag, 1, builder.build());
-        });
-    }
-
-    /** Cancels a notification posted through {@link #cranposeNotify}. */
-    public void cranposeNotifyCancel(final String tag) {
-        runOnUiThread(() -> {
-            NotificationManager manager =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) {
-                manager.cancel(tag, 1);
-            }
-        });
-    }
-
     /** Presents ACTION_CREATE_DOCUMENT so the user names a destination. The new
      * document's URI comes back through {@link #nativeOnDocumentCreated}; the
      * caller then streams into it with {@link #cranposeOpenUriWrite}. Called
@@ -3493,6 +3948,14 @@ public class CranposeActivity extends NativeActivity {
 
     public void cranposeUpdateWebView(long id, String url, boolean placed, float x, float y, float width, float height) {
         cranposeWebViews.update(id, url, placed, x, y, width, height);
+    }
+
+    public void cranposeSetWebViewInitScript(long id, String script) {
+        cranposeWebViews.setInitScript(id, script);
+    }
+
+    public void cranposeEvalWebViewJs(long id, String script) {
+        cranposeWebViews.evalJs(id, script);
     }
 
     public void cranposeRemoveWebView(long id) { cranposeWebViews.remove(id); }

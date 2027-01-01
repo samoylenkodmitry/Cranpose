@@ -11,13 +11,12 @@ use std::{
 use cranpose_services::{
     BackgroundActivity, BackgroundWork, BatteryStatus, BundledAssetError, BundledAssetReader,
     BundledAssets, Connectivity, HapticEffect, HapticFeedback, HapticPattern, Haptics,
-    IncomingContent, LaunchArgs, MemoryPressure, Metering, NetworkMonitor, NetworkStatus, Notifier,
-    NotifyRequest, PowerCapabilities, PowerMonitor, PowerReading, ShareContent, ShareError,
-    ShareSheet, StreamingAssetReader, ThermalState, publish_incoming_content,
-    publish_memory_pressure, publish_opened_link, set_platform_background_activity,
-    set_platform_bundled_assets, set_platform_haptics, set_platform_launch_args,
-    set_platform_network_monitor, set_platform_notifier, set_platform_power_monitor,
-    set_platform_share_sheet,
+    IncomingContent, LaunchArgs, MemoryPressure, Metering, NetworkMonitor, NetworkStatus,
+    PowerCapabilities, PowerMonitor, PowerReading, ShareContent, ShareError, ShareSheet,
+    StreamingAssetReader, ThermalState, publish_incoming_content, publish_memory_pressure,
+    publish_opened_link, set_platform_background_activity, set_platform_bundled_assets,
+    set_platform_haptics, set_platform_launch_args, set_platform_network_monitor,
+    set_platform_power_monitor, set_platform_share_sheet,
 };
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
@@ -31,6 +30,7 @@ use super::{
     launch_args::decode_launch_arguments,
     pending::Pending,
 };
+use crate::capabilities::AppCapabilities;
 
 /// What the connectivity callback last reported, in one value so a read
 /// never pairs one report's connectivity with another's metering.
@@ -74,10 +74,7 @@ pub(crate) fn register_all(
     crate::process_info::install();
 }
 
-pub(crate) fn register(
-    app: android_activity::AndroidApp,
-    capabilities: &cranpose_capabilities::Capabilities<'_>,
-) {
+pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapabilities) {
     let mut waker = loop_waker().lock().unwrap_or_else(PoisonError::into_inner);
     *waker = Some(app.create_waker());
     drop(waker);
@@ -92,14 +89,21 @@ pub(crate) fn register(
         amplitude_control: AtomicU8::new(0),
         queue: haptics_queue,
     }));
+    super::clipboard::register(app.clone());
+    super::drag_and_drop::register(app.clone());
+    super::app_icon::register(app.clone());
+    super::external_browsers::register(app.clone());
+    super::home_shortcut::register(app.clone());
+    super::media_route::register(app.clone());
     set_platform_share_sheet(Rc::new(AndroidShareSheet { app: app.clone() }));
-    set_platform_notifier(Arc::new(AndroidNotifier { app: app.clone() }));
+    super::notifier::install_activity(app.clone());
     set_platform_network_monitor(Arc::new(AndroidNetworkMonitor { app: app.clone() }));
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
-    super::camera::register(app.clone());
-    super::declared_services::register(&app, capabilities);
+    #[cfg(feature = "video")]
+    super::player_display::register(app.clone());
+    capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
     super::media::register(app.clone());
     set_platform_launch_args(Arc::new(read_launch_arguments(&app)));
@@ -377,6 +381,8 @@ pub(crate) fn apply_pending_platform_signals(
             shell.set_safe_area(env.safe_area());
         }
     }
+
+    super::drag_and_drop::drain_into_shell(app, shell);
 }
 
 const HAPTIC_QUEUE_CAPACITY: usize = 8;
@@ -684,95 +690,6 @@ impl ShareSheet for AndroidShareSheet {
     }
 }
 
-struct AndroidNotifier {
-    app: android_activity::AndroidApp,
-}
-
-impl AndroidNotifier {
-    fn call(&self, run: impl FnOnce(&mut jni::Env<'_>, JObject<'_>) -> Result<(), String>) {
-        let result = with_android_activity_env(&self.app, |env, activity| run(env, activity));
-        if let Err(error) = result {
-            log::warn!("Android notifier call failed: {error}");
-        }
-    }
-}
-
-impl Notifier for AndroidNotifier {
-    fn request_permission(&self) {
-        self.call(|env, activity| {
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotifyRequestPermission"),
-                jni_sig!("()V"),
-                &[],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-    }
-
-    fn notify(&self, request: NotifyRequest) {
-        self.call(|env, activity| {
-            let tag = env
-                .new_string(&request.id)
-                .map_err(|error| error.to_string())?;
-            let title = env
-                .new_string(&request.title)
-                .map_err(|error| error.to_string())?;
-            let body = env
-                .new_string(&request.body)
-                .map_err(|error| error.to_string())?;
-            let deeplink = env
-                .new_string(request.deeplink.as_deref().unwrap_or(""))
-                .map_err(|error| error.to_string())?;
-            let tag_obj: &JObject = tag.as_ref();
-            let title_obj: &JObject = title.as_ref();
-            let body_obj: &JObject = body.as_ref();
-            let deeplink_obj: &JObject = deeplink.as_ref();
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotify"),
-                jni_sig!(
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V"
-                ),
-                &[
-                    JValue::Object(tag_obj),
-                    JValue::Object(title_obj),
-                    JValue::Object(body_obj),
-                    JValue::Bool(request.ongoing),
-                    JValue::Object(deeplink_obj),
-                ],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-    }
-
-    fn cancel(&self, id: &str) {
-        self.call(|env, activity| {
-            let tag = env.new_string(id).map_err(|error| error.to_string())?;
-            let tag_obj: &JObject = tag.as_ref();
-            env.call_method(
-                &activity,
-                jni_str!("cranposeNotifyCancel"),
-                jni_sig!("(Ljava/lang/String;)V"),
-                &[JValue::Object(tag_obj)],
-            )
-            .map_err(|error| {
-                clear_pending_android_jni_exception(env);
-                error.to_string()
-            })?;
-            Ok(())
-        });
-    }
-}
-
 struct AndroidNetworkMonitor {
     app: android_activity::AndroidApp,
 }
@@ -803,7 +720,21 @@ impl NetworkMonitor for AndroidNetworkMonitor {
 }
 
 pub(crate) struct AndroidClipboard {
-    pub(crate) app: android_activity::AndroidApp,
+    app: android_activity::AndroidApp,
+}
+
+impl AndroidClipboard {
+    // Copies and pastes of the app of `context` go through the activity's
+    // clipboard from now on.
+    pub(super) fn install(
+        app: android_activity::AndroidApp,
+        context: &Rc<cranpose_ui::AppContext>,
+    ) {
+        context.enter(|| {
+            cranpose_ui::clipboard_session::set_platform_clipboard(Rc::new(Self { app }));
+        });
+        crate::paste_observers::connect(context);
+    }
 }
 
 impl cranpose_ui::clipboard_session::PlatformClipboard for AndroidClipboard {

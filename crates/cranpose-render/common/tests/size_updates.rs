@@ -133,9 +133,9 @@ fn texts(layer: LayerRef<'_>, parent: ProjectiveTransform, out: &mut Vec<DrawnTe
             ItemRef::Layer(child) | ItemRef::Leaf(child) => texts(child, transform, out),
             ItemRef::Text(text) => out.push((
                 text.render_text.text().to_owned(),
-                transform.bounds_for_rect(text.rect),
+                transform.bounds_for_rect(text.rect()),
                 text.clip().map(|clip| transform.bounds_for_rect(clip)),
-                text.layout.width(),
+                text.layout().width(),
                 *text.paint(),
             )),
             ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {}

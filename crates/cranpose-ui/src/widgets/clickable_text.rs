@@ -52,9 +52,16 @@ pub fn ClickableText(
     // The click finds its offset in the text wrapped as the node draws it,
     // at the width of the node's content.
     let size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
+    let selection = super::selection_container::current_selection_registrar();
     let clickable_modifier = modifier
         .report_size(Rc::clone(&size))
         .clickable(move |point| {
+            if selection
+                .as_ref()
+                .is_some_and(crate::selection_container::SelectionRegistrar::owns_release)
+            {
+                return;
+            }
             on_click(measure::offset_in_drawn_text(
                 &text_for_click,
                 &style_for_click,

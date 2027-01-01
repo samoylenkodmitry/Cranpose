@@ -159,6 +159,7 @@ define_lock_ranks! {
         TEXTURE_CLEAR_MODE,
         TEXTURE_INITIALIZATION_STATUS,
         TEXTURE_VIEWS,
+        PASS_LISTS_FREE,
     }
     rank DEVICE_COMMAND_INDICES "Device::command_indices" followed by {
         COMMAND_BUFFER_DATA,
@@ -195,6 +196,7 @@ define_lock_ranks! {
         TLAS_DEPENDENCIES,
         TLAS_MAX_INTERSECTION_IDX,
         TLAS_REQUIRED_INTERSECTION_TYPES,
+        PASS_LISTS_FREE,
     }
     rank QUEUE_PENDING_WRITES "Queue::pending_writes" followed by {
         BUFFER_MAP_STATE,
@@ -235,6 +237,7 @@ define_lock_ranks! {
         DEVICE_TRACE,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }
+    rank PASS_LISTS_FREE "PassLists::free" followed by { }
     rank COMMAND_ALLOCATOR_FREE_ENCODERS "CommandAllocator::free_encoders" followed by {
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }

@@ -16,6 +16,50 @@ fn a_content_mask_declares_it_preserves_transparency() {
     assert!(mask.preserves_transparency());
 }
 
+#[test]
+fn masks_of_glasses_with_other_optics_share_a_program() {
+    let program = |key_fill: f32, uniforms: &[(usize, f32)]| {
+        let mut mask = RuntimeShader::new(LIQUID_GLASS_WGSL);
+        mask.set_float(112, 1.0);
+        mask.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
+        mask.set_float(GLASS_KEY_FILL_UNIFORM, key_fill);
+        for (slot, value) in uniforms {
+            mask.set_float(*slot, *value);
+        }
+        specialize_liquid_glass(&mut mask);
+        mask.overrides_hash()
+    };
+    let refraction_mode = 130;
+    let plain = program(1.0, &[]);
+    for optics in [
+        (GLASS_FOLD_DEPTH_UNIFORM, 12.0),
+        (GLASS_PANE_BLEND_UNIFORM, 24.0),
+        (GLASS_PANE_STILL_UNIFORM, 1.0),
+        (GLASS_DISPERSION_UNIFORM, 0.4),
+        (GLASS_ADAPTIVE_FROST_UNIFORM, 1.0),
+        (GLASS_RIM_STYLE_UNIFORM, 1.0),
+        (GLASS_FACE_TONE_UNIFORM + 4, 1.0),
+        (GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM, 1.0),
+        (refraction_mode, 1.0),
+        (refraction_mode, 3.0),
+    ] {
+        assert_eq!(program(1.0, &[optics]), plain, "optics at {}", optics.0);
+    }
+    for shape in [
+        (GLASS_CAPSULE_SMOOTHING_UNIFORM, 0.6),
+        (GLASS_TAIL_UNIFORM, 9.0),
+        (GLASS_RIPPLE_UNIFORM, 3.0),
+        (GLASS_ACTIVITY_UNIFORM, 0.5),
+    ] {
+        assert_ne!(program(1.0, &[shape]), plain, "the mask reads {}", shape.0);
+    }
+    // Without a key fill, the lens sets how wide the edge of the mask fades.
+    assert_ne!(
+        program(0.0, &[(refraction_mode, 1.0)]),
+        program(0.0, &[(refraction_mode, 3.0)])
+    );
+}
+
 fn rect() -> LiquidGlassRect {
     LiquidGlassRect {
         left: 100.0,

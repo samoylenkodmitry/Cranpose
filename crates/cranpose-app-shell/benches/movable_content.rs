@@ -26,10 +26,16 @@ mod graph_renderer;
 use graph_renderer::GraphRenderer;
 #[path = "support/ledger_alloc.rs"]
 mod ledger_alloc;
+#[path = "support/observer_many_states.rs"]
+mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
 mod recomposed_closures;
+#[path = "support/wrapped_texts_resize.rs"]
+mod wrapped_texts_resize;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+use observer_many_states::ObserverManyStates;
 use recomposed_closures::{Captures, ClosuresRoot};
+use wrapped_texts_resize::WrappedTextsResize;
 
 const DEFAULT_WARMUP: usize = 32;
 const DEFAULT_FRAMES: usize = 128;
@@ -100,10 +106,12 @@ enum BenchCase {
     FrontEightParts,
     EqualClosures,
     ChangedClosures,
+    ObserverManyStates,
+    WrappedTextsResize,
 }
 
 impl BenchCase {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 19] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -121,6 +129,8 @@ impl BenchCase {
         Self::FrontEightParts,
         Self::EqualClosures,
         Self::ChangedClosures,
+        Self::ObserverManyStates,
+        Self::WrappedTextsResize,
     ];
 
     fn name(self) -> &'static str {
@@ -142,30 +152,13 @@ impl BenchCase {
             Self::FrontEightParts => "front_eight_parts",
             Self::EqualClosures => "equal_closures",
             Self::ChangedClosures => "changed_closures",
+            Self::ObserverManyStates => "observer_many_states",
+            Self::WrappedTextsResize => "wrapped_texts_resize",
         }
     }
 
     fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "lazy_movable_scroll" => Some(Self::LazyMovableScroll),
-            "lazy_movable_heavy" => Some(Self::LazyMovableHeavy),
-            "lazy_context_menu_scroll" => Some(Self::LazyContextMenuScroll),
-            "movable_parent_flip" => Some(Self::MovableParentFlip),
-            "movable_unordered_dispose" => Some(Self::MovableUnorderedDispose),
-            "parked_run_once" => Some(Self::ParkedRunOnce),
-            "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
-            "node_sources" => Some(Self::NodeSources),
-            "node_sources_wide" => Some(Self::NodeSourcesWide),
-            "node_sources_after_spill" => Some(Self::NodeSourcesAfterSpill),
-            "block_churn_2k" => Some(Self::BlockChurn2k),
-            "interleaved_keys" => Some(Self::InterleavedKeys),
-            "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
-            "front_part" => Some(Self::FrontPart),
-            "front_eight_parts" => Some(Self::FrontEightParts),
-            "equal_closures" => Some(Self::EqualClosures),
-            "changed_closures" => Some(Self::ChangedClosures),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|case| case.name() == raw)
     }
 }
 
@@ -226,6 +219,8 @@ enum Driver {
         nested: Rc<Cell<Option<MutableState<usize>>>>,
         steps_left: Cell<usize>,
     },
+    ManyStates(ObserverManyStates),
+    WrappedTextsResize(WrappedTextsResize),
 }
 
 impl Driver {
@@ -264,6 +259,8 @@ impl Driver {
                     step_once::<WARMUP>(shell, if left > NESTED_STEPS { step } else { nested });
                 }
             },
+            Self::ManyStates(bench) => bench.step(),
+            Self::WrappedTextsResize(bench) => bench.step(),
         }
     }
 }
@@ -798,7 +795,33 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontEightParts
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
+        BenchCase::ObserverManyStates => start_driver_shell(
+            key,
+            (width, height),
+            Driver::ManyStates(ObserverManyStates::new()),
+        ),
+        BenchCase::WrappedTextsResize => start_driver_shell(
+            key,
+            (width, height),
+            Driver::WrappedTextsResize(WrappedTextsResize::new()),
+        ),
     }
+}
+
+fn start_driver_shell(
+    key: Key,
+    (width, height): (u32, u32),
+    driver: Driver,
+) -> (AppShell<GraphRenderer>, Driver) {
+    cranpose_ui::set_idle_prefetch_passes(false);
+    let shell = AppShell::new_with_size(
+        GraphRenderer::default(),
+        key,
+        || {},
+        (width, height),
+        (width as f32, height as f32),
+    );
+    (shell, driver)
 }
 
 // The shell of a case whose frames step a state of its root: the unordered

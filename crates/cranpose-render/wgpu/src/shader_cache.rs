@@ -13,10 +13,12 @@ use slot::{PipelineFactory, ShaderSource, SharedRuntimeStore};
 pub(crate) use validation::{ModuleFacts, RuntimeShaderModule};
 
 use crate::{
+    draw_cost::{DrawSplit, HeavyDraws},
     lazy_resource::LazyGpuResource,
     pending_pipelines::PendingPipeline,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
     pipeline_records::ShaderPipelineRecord,
+    render::TargetRect,
 };
 
 pub(crate) fn shader_specialization_enabled() -> bool {
@@ -149,6 +151,10 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
+    pub(crate) heavy_draws: HeavyDraws,
+    // The looks that no frame could draw yet and no build was asked for.
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    waiting: Vec<cranpose_ui_graphics::look_program::LookProgram>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +211,9 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
+            heavy_draws: HeavyDraws::new(recorder.clone()),
+            #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+            waiting: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
             #[cfg(target_arch = "wasm32")]
@@ -254,6 +263,7 @@ impl ShaderPipelineCache {
             entry.facts.get_or_insert(ModuleFacts {
                 position_independent: pre.position_independent,
                 sizes_input: pre.sizes_input,
+                operations: pre.operations,
             });
         }
         let constants = if key.overrides == 0 {
@@ -322,11 +332,19 @@ impl ShaderPipelineCache {
         if let Some(known) = self.known_facts(shader) {
             return known;
         }
-        let hash = shader.source_hash();
-        if !self.planned_blind.contains(&hash) {
-            self.planned_blind.push(hash);
-        }
+        self.plan_blind(shader.source_hash());
         ModuleFacts::UNKNOWN
+    }
+
+    fn plan_blind(&mut self, source: u64) {
+        if !self.planned_blind.contains(&source) {
+            self.planned_blind.push(source);
+        }
+    }
+
+    // Whether this frame planned a layer of `shader` without its facts.
+    pub(crate) fn is_planned_blind(&self, shader: &RuntimeShader) -> bool {
+        self.planned_blind.contains(&shader.source_hash())
     }
 
     fn known_facts(&mut self, shader: &RuntimeShader) -> Option<ModuleFacts> {
@@ -334,10 +352,9 @@ impl ShaderPipelineCache {
         if let Some(&known) = self.facts_cache.get(&hash) {
             return Some(known);
         }
-        let known =
-            crate::precompiled_shaders::lookup_precompiled_facts(hash, shader.precompiled())
-                .or_else(|| self.shared.facts(hash))
-                .or_else(|| self.module_facts(hash, shader))?;
+        let known = crate::precompiled_shaders::lookup_precompiled_facts(shader)
+            .or_else(|| self.shared.facts(hash))
+            .or_else(|| self.module_facts(hash, shader))?;
         self.facts_cache.insert(hash, known);
         Some(known)
     }
@@ -499,16 +516,64 @@ impl ShaderPipelineCache {
         shader: &RuntimeShader,
     ) -> Option<(&wgpu::RenderPipeline, ShaderPipelineFit)> {
         let key = self.key(shader);
-        self.note_drawn(shader, key);
+        let first = self.note_drawn(shader, key);
         let (build, fit, stand_in) = self.choose(shader, key);
         if !self.ready(build) {
             self.build_now(shader, build, stand_in);
+        }
+        if first {
+            self.note_cost(shader);
         }
         self.slot_mut(build)
             .resource
             .get()
             .and_then(Option::as_ref)
             .map(|pipeline| (pipeline, fit))
+    }
+
+    // Whether the GPU takes too long for one submit over a draw of `shader`
+    // with `size` pixels. Such a shader draws alone: no pass that others share
+    // could end a submit in its middle.
+    pub(crate) fn is_heavy(&mut self, shader: &RuntimeShader, size: (u32, u32)) -> bool {
+        self.note_cost(shader);
+        self.heavy_draws.is_heavy(shader.source_hash(), size)
+    }
+
+    // Whether a draw of a shader that was drawn before could split.
+    #[inline]
+    pub(crate) fn may_split(&self) -> bool {
+        self.heavy_draws.may_split()
+    }
+
+    // How the draw of `shader` over `area` splits, where the GPU takes too
+    // long for it. The shader's pipeline came from `get_or_create`.
+    #[inline]
+    pub(crate) fn split(&self, shader: &RuntimeShader, area: TargetRect) -> Option<DrawSplit> {
+        self.heavy_draws.split(shader.source_hash(), area)
+    }
+
+    // Notes what `shader` costs a pixel, once its module is read. Until then no
+    // pipeline draws it.
+    fn note_cost(&mut self, shader: &RuntimeShader) {
+        let source = shader.source_hash();
+        if self.heavy_draws.is_noted(source) {
+            return;
+        }
+        let mut own = crate::effect_renderer::framework_shader_sources();
+        let operations = if own.any(|source| source == shader.source()) {
+            None
+        } else if let Some(facts) = self.known_facts(shader) {
+            Some(facts.operations)
+        } else {
+            self.plan_blind(source);
+            return;
+        };
+        self.heavy_draws.note_shader(source, operations);
+    }
+
+    // Takes up what earlier launches learned from the app's heavy draws.
+    pub(crate) fn resume_draw_costs(&self, earlier: Vec<u8>) {
+        self.heavy_draws.resume(earlier);
     }
 
     fn is_ready_without_queueing_state(&self, key: PipelineKey) -> bool {
@@ -557,6 +622,10 @@ impl ShaderPipelineCache {
             return false;
         }
         let key = self.key(shader);
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if self.waits(key) {
+            return true;
+        }
         if self.compiler.is_in_flight(self.queued_epoch(key)) {
             return true;
         }
@@ -588,7 +657,7 @@ impl ShaderPipelineCache {
         lane: CompileLane,
     ) -> Option<PendingPipeline> {
         let missing = self.missing_pipeline(shader, lane);
-        if missing.is_some() || !self.planned_blind.contains(&shader.source_hash()) {
+        if missing.is_some() || !self.is_planned_blind(shader) {
             return missing;
         }
         // The shader landed since this frame planned its layer without the
@@ -641,6 +710,10 @@ impl ShaderPipelineCache {
             let stand_in = self.stand_ins[index].key;
             return (self.holds_key(stand_in) || !self.ready(stand_in))
                 .then(|| self.pending_for(stand_in));
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if self.waits_with_others(shader, key, lane) {
+            return Some(self.pending_for(key));
         }
         self.demand(shader, key, lane);
         Some(self.pending_for(key))
@@ -740,14 +813,21 @@ impl ShaderPipelineCache {
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    fn note_drawn(&mut self, shader: &RuntimeShader, key: PipelineKey) {
-        if key.forced != 0 || !self.noted.insert(key) {
-            return;
+    // Whether this is the first draw of `key`.
+    fn note_drawn(&mut self, shader: &RuntimeShader, key: PipelineKey) -> bool {
+        if !self.noted.insert(key) {
+            return false;
         }
-        let first_screen = self.recorder.in_first_screen();
-        let record =
-            crate::pipeline_recorder::shader_record(key.source, key.overrides, shader.overrides());
-        self.recorder.note_shader(record, first_screen);
+        if key.forced == 0 {
+            let first_screen = self.recorder.in_first_screen();
+            let record = crate::pipeline_recorder::shader_record(
+                key.source,
+                key.overrides,
+                shader.overrides(),
+            );
+            self.recorder.note_shader(record, first_screen);
+        }
+        true
     }
 
     fn decode_records_slice(
@@ -803,6 +883,10 @@ impl ShaderPipelineCache {
             #[cfg(not(target_arch = "wasm32"))]
             warm_recorder,
         );
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        {
+            self.slot_mut(key).recorded = true;
+        }
     }
 
     fn queue_warm_up_with(
@@ -867,6 +951,8 @@ struct StandIn {
 mod last_looks;
 mod slot;
 mod validation;
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+mod waiting_looks;
 mod warm_up;
 pub(crate) use last_looks::LastLook;
 use last_looks::LastLooks;

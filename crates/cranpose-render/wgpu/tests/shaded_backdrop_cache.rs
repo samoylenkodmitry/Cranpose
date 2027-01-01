@@ -71,8 +71,12 @@ fn glass_layer(
 }
 
 fn striped_backdrop_scene(children: Vec<RenderNode>) -> LayerNode {
+    scene_over(Color(0.12, 0.16, 0.24, 1.0), children)
+}
+
+fn scene_over(page: Color, children: Vec<RenderNode>) -> LayerNode {
     let mut nodes = vec![
-        support::solid_rect(CONTENT, Color(0.12, 0.16, 0.24, 1.0)),
+        support::solid_rect(CONTENT, page),
         support::solid_rect(
             Rect {
                 x: 0.0,
@@ -207,4 +211,30 @@ fn resting_glass_tint_change_updates_baked_pixels() {
         &updated.pixels,
         &reference.pixels,
     );
+}
+
+// A tenth lies half way between two bytes: a clear takes the upper one, and the
+// blend of some GPUs the lower one.
+#[test]
+fn baked_glass_shows_the_page_in_the_colour_it_clears_to() {
+    let Ok(mut cached) = support::headless_renderer() else {
+        return;
+    };
+    let glass = glass_layer(
+        30,
+        24.0,
+        20.0,
+        96.0,
+        64.0,
+        Color(0.20, 0.50, 0.95, 0.28),
+        CachePolicy::Auto,
+    );
+    let graph = scene_over(Color(0.1, 0.1, 0.1, 1.0), vec![glass]);
+    let (cold, _) = draw(&mut cached, &graph);
+    let (mut baked, mut stats) = draw(&mut cached, &graph);
+    for _ in 0..5 {
+        (baked, stats) = draw(&mut cached, &graph);
+    }
+    assert_eq!(stats.shader_pixels, 0, "the glass is baked: {stats:?}");
+    support::assert_same_bytes("baked glass vs cold", WIDTH, &baked.pixels, &cold.pixels);
 }

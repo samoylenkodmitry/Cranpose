@@ -32,8 +32,9 @@ REPO = Path(__file__).resolve().parents[2]
 DATA_BRANCH = 'perf-data'
 SUMMARY_METRICS = ['fps', 'shown_fps', 'frame_period_ms', 'mangohud_fps', 'presents_exceed_updates_legs',
                    'updates_exceed_presents_legs',
-                   'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame', 'cpu_cores', 'desired_to_present_p50_ms',
-                   'janky_pct', 'ram_mb', 'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz']
+                   'first_frame_s', 'blank_s', 'cpu_ms_per_frame', 'cpu_mcycles_per_frame',
+                   'cpu_minstructions_per_frame', 'gpu_ms_per_frame', 'cpu_cores',
+                   'desired_to_present_p50_ms', 'janky_pct', 'ram_mb', 'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz']
 
 
 # A browser run's device: the machine, the browser and its major version, as
@@ -95,6 +96,21 @@ def disturbed_subjects(scenario, start):
     return [name for name in disturbed if name not in undisturbed]
 
 
+def accessibility_differences(scenario, start):
+    """Per subject, whether its undisturbed legs of `start` ran with an
+    accessibility service `bound`, `unbound` or `both`. Empty where all legs
+    had one state, and for a run that did not read it."""
+    seen = {}
+    for leg in scenario.get('legs', []):
+        if leg.get('start') == start and not leg.get('disturbed'):
+            states = {leg.get('accessibility_before'), leg.get('accessibility_after')} - {None}
+            seen.setdefault(leg['subject'], set()).update(states)
+    if len(set().union(*seen.values())) < 2:
+        return {}
+    return {name: 'both' if len(states) == 2 else 'bound' if True in states else 'unbound'
+            for name, states in sorted(seen.items()) if states}
+
+
 def retried_attempts(scenario, start, judged):
     """Per subject with an undisturbed leg of `start`, the highest recorded
     launch attempt number needed in any round."""
@@ -147,6 +163,13 @@ def start_disturbers(scenario, start, judged, limit=3):
     return out
 
 
+def first_frame_spreads(scenario, start):
+    """How many milliseconds apart the watched starts of a subject put its
+    first content, for each subject where they do not agree on its place."""
+    told = {name: starts.get(start) or {} for name, starts in scenario.get('first_content', {}).items()}
+    return {name: content['spread_ms'] for name, content in told.items() if content.get('spread_ms')}
+
+
 def index_entry(run, file):
     """What the dashboard needs of a run without opening it."""
     names = [subject['name'] for subject in run['subjects']]
@@ -184,6 +207,14 @@ def index_entry(run, file):
                                      if failure['start'] == start},
                         # Subjects whose legs of the start all stayed disturbed.
                         'disturbed': disturbed_subjects(scenario, start),
+                        # An app builds its accessibility tree for a bound service, so subjects
+                        # that ran in different states do not compare in memory and CPU.
+                        **({'accessibility': states}
+                           if (states := accessibility_differences(scenario, start)) else {}),
+                        # Subjects whose first content the watched starts put at
+                        # different places.
+                        **({'first_frame_spread_ms': spreads}
+                           if (spreads := first_frame_spreads(scenario, start)) else {}),
                         # Attempt counts for subjects that succeeded after a disturbed retry,
                         # and top busy processes for subjects that stayed disturbed.
                         **({'attempts': attempts} if (attempts := retried_attempts(scenario, start, judged)) else {}),

@@ -1,22 +1,89 @@
 use std::cell::RefCell;
 
+use cranpose_core::NodeId;
 use cranpose_ui_layout::FlexParentData;
 
 use crate::thread_state;
 
-// A child of a row or column while the row measures it: its parent data
-// and, once measured, its placeable.
-#[derive(Default)]
-pub(super) struct FlexChild {
-    pub(super) data: FlexParentData,
-    pub(super) placeable: Option<cranpose_ui_layout::Placeable>,
+// Cross-axis placement rule resolved for one flex child.
+#[derive(Clone, Copy)]
+pub(super) enum ChildCrossPlacement {
+    Start,
+    Center,
+    End,
+    BaselineNone,
+    Baseline(f32),
+}
+
+// Positive weight share and fill mode for a weighted flex child.
+#[derive(Clone, Copy)]
+pub(super) struct FlexWeight {
+    pub(super) value: f32,
+    pub(super) fill: bool,
+}
+
+// A child of a row or column while the row measures and places it.
+#[derive(Clone, Copy)]
+pub(super) struct FlexMeasuredChild {
+    pub(super) node_id: NodeId,
+    pub(super) main: f32,
+    pub(super) cross: f32,
+    pub(super) cross_placement: ChildCrossPlacement,
+    pub(super) weight: Option<FlexWeight>,
+}
+
+const _: () = assert!(
+    size_of::<FlexMeasuredChild>() <= 32,
+    "FlexMeasuredChild stays within 32 bytes"
+);
+
+impl FlexMeasuredChild {
+    pub(super) const ZERO: Self = Self {
+        node_id: NodeId(0),
+        main: 0.0,
+        cross: 0.0,
+        cross_placement: ChildCrossPlacement::Start,
+        weight: None,
+    };
+
+    pub(super) fn weighted(data: FlexParentData, cross_placement: ChildCrossPlacement) -> Self {
+        debug_assert!(
+            data.has_weight(),
+            "weighted FlexMeasuredChild requires positive weight"
+        );
+        Self {
+            node_id: NodeId(0),
+            main: 0.0,
+            cross: 0.0,
+            cross_placement,
+            weight: Some(FlexWeight {
+                value: data.weight,
+                fill: data.fill,
+            }),
+        }
+    }
+
+    pub(super) fn measured(
+        node_id: NodeId,
+        main: f32,
+        cross: f32,
+        cross_placement: ChildCrossPlacement,
+    ) -> Self {
+        Self {
+            node_id,
+            main,
+            cross,
+            cross_placement,
+            weight: None,
+        }
+    }
 }
 
 // The lists a row or column measures with: its children, then their sizes
 // and positions along its main axis.
 #[derive(Default)]
 pub(super) struct FlexLists {
-    pub(super) children: Vec<FlexChild>,
+    pub(super) children: Vec<FlexMeasuredChild>,
     pub(super) main_sizes: Vec<f32>,
     pub(super) main_positions: Vec<f32>,
 }
@@ -24,16 +91,14 @@ pub(super) struct FlexLists {
 impl FlexLists {
     // The heap bytes the lists hold.
     fn bytes(&self) -> usize {
-        self.children.capacity() * size_of::<FlexChild>()
+        self.children.capacity() * size_of::<FlexMeasuredChild>()
             + (self.main_sizes.capacity() + self.main_positions.capacity()) * size_of::<f32>()
     }
 }
 
 // The lists of a thread's rows and columns, kept between measures: one for
 // each row or column that measures at once, as deep as they nest, so each
-// nesting level takes back lists of its own size. Lists on the stack took
-// 548 bytes on the ESP32 at every nesting level a measure passes through,
-// eight children inline.
+// nesting level takes back lists of its own size.
 pub(crate) struct SpareFlexLists(RefCell<Spares>);
 
 struct Spares {

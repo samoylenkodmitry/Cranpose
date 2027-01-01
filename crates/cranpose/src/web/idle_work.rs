@@ -197,7 +197,7 @@ impl IdleWork {
                 .when_background_compile_settles()
         }) {
             let this = Rc::clone(self);
-            wasm_bindgen_futures::spawn_local(async move {
+            super::task::spawn(async move {
                 future.await;
                 if !this.stands_still.get() && !this.has_prefetch_work() {
                     this.queued.set(false);

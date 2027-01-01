@@ -6,7 +6,6 @@
 use cranpose_render_common::{
     glyph_mask::GlyphMaskCache,
     layer_paint::LayerPaint,
-    text_atlas::collect_solid_text_atlas_run,
     text_raster::{TextRasterRequest, rasterize_text},
 };
 use cranpose_text::{FontFamilyResolver, TextLayout, Typeface};
@@ -14,6 +13,8 @@ use cranpose_ui::text::{
     AnnotatedString, Shadow, SpanStyle, TextLayoutOptions, TextStyle, TextUnit,
 };
 use cranpose_ui_graphics::{Brush, Color, Point, Rect};
+
+use crate::atlas_glyphs::atlas_glyphs;
 
 const PAINTS: &[u8] = include_bytes!("fonts/CranposeTestPaints.ttf");
 const STRIKE: &[u8] = include_bytes!("fonts/CranposeTestStrike.ttf");
@@ -250,8 +251,7 @@ fn a_gradient_text_draws_a_color_glyph_in_the_colors_of_its_font() {
 fn text_in_a_color_font_stays_out_of_the_one_color_atlas() {
     let style = style(Color::BLACK);
     let mut cache = GlyphMaskCache::with_capacity_at_least_one(16);
-    let mut run = Vec::new();
-    let collected = laid_out(PAINTS, "A", &style, |layout| {
+    let drawn = laid_out(PAINTS, "A", &style, |layout| {
         let rect = Rect {
             x: 0.0,
             y: 0.0,
@@ -259,7 +259,7 @@ fn text_in_a_color_font_stays_out_of_the_one_color_atlas() {
             height: layout.height(),
         };
         let request = TextRasterRequest::new(layout, "A", rect, &style, Color::WHITE, 1.0);
-        collect_solid_text_atlas_run(request, &mut cache, &mut run)
+        atlas_glyphs(request, &mut cache)
     });
-    assert!(collected.is_none() && run.is_empty());
+    assert!(drawn.is_none());
 }

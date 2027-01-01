@@ -17,19 +17,22 @@ that has passed or failed no commit for --verdict-minutes keeps its older run.
 A run on main finishes (`cancel-in-progress` is off there), so that quick
 merges cannot keep main without a verdict. The newest merge then waits behind
 it for its whole length. On 2026-12-22 two merges landed 4 seconds apart, and
-the second one's run waited over 40 minutes for the first one's. Of the
-199 gaps between pushes to main from 2026-12-13 to 2026-12-22, 34 were under
-10 minutes. So a young run yields to the merge behind it. When every job waits
-for a runner, a run stays young for longer: later that day five merges in 70
-minutes left main with one verdict, so the age of the last verdict bounds the
-rule.
+the second one's run waited over 40 minutes for the first one's. So a young run
+yields to the merge behind it.
+
+A run takes 9 to 24 minutes, so one that is replaced after nine loses half its
+work. The 500 pushes from 2026-12-15 to 2026-12-24, replayed with these times,
+give 90 in 100 commits a verdict within 36 minutes at a limit of 10, and within
+31 at a limit of 4. When every job waits for a runner, a run stays young for
+longer: five merges in 70 minutes once left main with one verdict, so the age of
+the last verdict bounds the rule.
 USAGE
 }
 
 repo=""
 sha=""
 run_id=""
-young_minutes=10
+young_minutes=4
 verdict_minutes=30
 while [ "$#" -gt 0 ]; do
   case "$1" in

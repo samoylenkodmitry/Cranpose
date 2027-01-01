@@ -114,7 +114,7 @@ abstract class CranposeExtension @Inject constructor(objects: ObjectFactory) {
      *
      * Valid names: `billing`, `camera`, `haptics`, `input-method`,
      * `meta-entitlement`, `microphone-standby`, `network`, `notifications`,
-     * `overlay`, `television`, `wearable`, `xr`.
+     * `overlay`, `television`, `wear-ongoing`, `wearable`, `xr`.
      * The `input-method` service makes the application a system keyboard
      * whose board `AppLauncher::with_input_method` names.
      * The `xr` service makes an immersive app for headsets: Meta Quest, Pico,

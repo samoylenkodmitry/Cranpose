@@ -4,10 +4,12 @@
 // A stroke of the pointer and a press on bare floor ring the water round
 // them far more than elsewhere. A drag over the paragraph's first words,
 // under the moving water, lays their tiles in gold.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::{path::Path, time::Duration};
 
-use cranpose::{Robot, RobotScreenshot};
+use cranpose::{Robot, RobotScreenshot, RobotTimelineAction, RobotTimelineStep};
 use cranpose_ui::Modifiers;
 
 use crate::{
@@ -29,9 +31,14 @@ const INK_PIXELS: usize = 150;
 const RINGS_OVER_SWELL: f32 = 1.3;
 // The side of the squares the water's change is read over.
 const PATCH: f32 = 140.0;
-// The span the water's change is read over: short beside the swell's
+// The frames the water's change is read over: short beside the swell's
 // period, long beside a ripple's.
-const SPAN: Duration = Duration::from_millis(60);
+const SPAN: usize = 7;
+// The pointer moves once in so many frames of a stroke.
+const MOVE: usize = 4;
+// The frames from a press to the picture of its rings.
+const SPLASH: usize = 12;
+const FRAME_MS: f32 = 16.0;
 // The pointer moves of one stroke through the water.
 const STROKE_MOVES: usize = 12;
 
@@ -113,17 +120,20 @@ fn ring_the_water(robot: &Robot, shots: &Path) {
         robot_exit::fail(robot, &format!("move off the lane: {err}"));
     }
     wait(robot, Duration::from_millis(1000));
-    let swell = water_change(robot, at, || stroke(robot, at, false));
-    let wake = water_change(robot, at, || stroke(robot, at, true));
+    let swell = water_change(robot, at, stroke(at, false));
+    let wake = water_change(robot, at, stroke(at, true));
     save(robot, shots, "pool_wake.png");
     wait(robot, Duration::from_millis(900));
-    let calm = water_change(robot, at, || {});
-    let splash = water_change(robot, at, || {
-        if let Err(err) = robot.click(at.0, at.1) {
-            robot_exit::fail(robot, &format!("press the floor: {err}"));
-        }
-        wait(robot, Duration::from_millis(150));
-    });
+    let calm = water_change(robot, at, Vec::new());
+    let (x, y) = at;
+    let press = vec![
+        RobotTimelineAction::MoveTo { x, y },
+        RobotTimelineAction::MouseDown,
+        RobotTimelineAction::MouseUp,
+    ];
+    let mut splash = vec![frame(press)];
+    splash.resize(SPLASH, frame(Vec::new()));
+    let splash = water_change(robot, at, splash);
     save(robot, shots, "pool_ring.png");
     println!(
         "  the water changed {swell:.2} times as fast as farther up by itself, \
@@ -140,30 +150,46 @@ fn ring_the_water(robot: &Robot, shots: &Path) {
     }
 }
 
-// A hand's stroke back and forth across the square round `at`, one move a
-// frame; without the hand, the same frames pass with the pointer at rest.
-fn stroke(robot: &Robot, at: (f32, f32), hand: bool) {
-    for step in 0..STROKE_MOVES {
-        if hand {
-            let swing = (step as f32 / (STROKE_MOVES / 2) as f32 - 1.0).abs();
-            let along = at.0 + PATCH * (0.5 - swing);
-            if let Err(err) = robot.mouse_move(along, at.1 + 8.0 * (step % 2) as f32) {
-                robot_exit::fail(robot, &format!("move over the floor: {err}"));
-            }
-        }
-        wait(robot, Duration::from_millis(16));
+// One frame of the water, with `actions` in it.
+fn frame(actions: Vec<RobotTimelineAction>) -> RobotTimelineStep {
+    RobotTimelineStep {
+        advance_ms: FRAME_MS,
+        actions,
+        capture: false,
     }
 }
 
+// A hand's stroke back and forth across the square round `at`; without the
+// hand, the same frames pass with the pointer at rest.
+fn stroke(at: (f32, f32), hand: bool) -> Vec<RobotTimelineStep> {
+    (0..STROKE_MOVES * MOVE)
+        .map(|at_frame| {
+            let step = at_frame / MOVE;
+            let swing = (step as f32 / (STROKE_MOVES / 2) as f32 - 1.0).abs();
+            let moves = (hand && at_frame % MOVE == 0).then_some(RobotTimelineAction::MoveTo {
+                x: at.0 + PATCH * (0.5 - swing),
+                y: at.1 + 8.0 * (step % 2) as f32,
+            });
+            frame(moves.into_iter().collect())
+        })
+        .collect()
+}
+
 // How much the water round `at` changes over a short span right after
-// `touch`, as a share of how much the water farther up changes then.
-fn water_change(robot: &Robot, at: (f32, f32), touch: impl Fn()) -> f32 {
+// `frames`, as a share of how much the water farther up changes then.
+// One timeline runs them all: beside it the app's frames follow the wall clock,
+// and a loaded host would show a wake that has faded.
+fn water_change(robot: &Robot, at: (f32, f32), mut frames: Vec<RobotTimelineStep>) -> f32 {
     let above = (at.0, at.1 - 1.8 * PATCH);
-    touch();
-    let before = screenshot(robot);
-    wait(robot, SPAN);
-    let after = screenshot(robot);
-    change(&before, &after, at) / change(&before, &after, above).max(0.1)
+    let before = frames.len();
+    frames.resize(before + 1 + SPAN, frame(Vec::new()));
+    frames[before].capture = true;
+    frames[before + SPAN].capture = true;
+    match robot.capture_interaction_keyframes(1.0, &frames).as_deref() {
+        Ok([before, after]) => change(before, after, at) / change(before, after, above).max(0.1),
+        Ok(shots) => robot_exit::fail(robot, &format!("{} pictures of the water", shots.len())),
+        Err(err) => robot_exit::fail(robot, &format!("the frames of the water: {err}")),
+    }
 }
 
 // Drags over the paragraph's first words from inside a letter and checks
@@ -184,13 +210,6 @@ fn select_words(robot: &Robot, shots: &Path) {
             robot,
             "a drag over words under the water selected none of them",
         );
-    }
-}
-
-fn screenshot(robot: &Robot) -> RobotScreenshot {
-    match robot.screenshot() {
-        Ok(shot) => shot,
-        Err(err) => robot_exit::fail(robot, &format!("screenshot: {err}")),
     }
 }
 

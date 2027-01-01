@@ -13,13 +13,15 @@ use cranpose_ui::EdgeInsets;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
-    event::{ButtonSource, ElementState, WindowEvent},
+    event::{ButtonSource, ElementState, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Window, WindowAttributes, WindowId},
 };
 
+use super::gpu::{ios_surface_config, request_ios_device};
 use crate::{
     app_launcher::{AppSettings, LaunchError},
+    gpu_start::{GpuStart, OpenedGpu},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
         present_initial_placeholder_frame, render_surface_frame, surface_present_step,
@@ -64,6 +66,7 @@ struct IosApp<F: FnMut() + 'static> {
     settings: AppSettings,
     content: Option<Rc<RefCell<F>>>,
     window: Option<Arc<dyn Window>>,
+    gpu_start: GpuStart,
     gpu: Option<GpuResources>,
     gpu_content: Option<crate::gpu_context::GpuContextSlot>,
     shell: Option<AppShell<WgpuRenderer>>,
@@ -82,6 +85,7 @@ struct IosApp<F: FnMut() + 'static> {
     device_loss: crate::gpu_loss::LossSignal,
     device_loss_drill: crate::gpu_loss::LossDrill,
     memory_pressure: crate::platform_env::PressureSignal,
+    theme: super::theme::ThemeChanges,
 }
 
 const OFF_SCREEN_RENDER_PERIOD: Duration = Duration::from_millis(16);
@@ -101,9 +105,10 @@ fn touch_sample(
 }
 
 impl<F: FnMut() + 'static> IosApp<F> {
-    // The left-edge back swipe, and the clock that times every touch.
+    // The left-edge back swipe, drop target, and the clock that times every touch.
     fn install_gesture_recognizers(&mut self, window: &dyn Window) {
         super::back_gesture::register(window);
+        super::drag_and_drop::register(window, self.event_proxy.clone());
         self.touch_clock = super::touch_clock::install(window);
     }
 
@@ -145,6 +150,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
         content: F,
         event_proxy: EventLoopProxy,
         launch_error: Rc<RefCell<Option<LaunchError>>>,
+        gpu_start: GpuStart,
     ) -> Self {
         let device_loss = crate::gpu_loss::LossSignal::default();
         let drill_proxy = event_proxy.clone();
@@ -163,6 +169,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             settings,
             content: Some(Rc::new(RefCell::new(content))),
             window: None,
+            gpu_start,
             gpu: None,
             gpu_content: None,
             shell: None,
@@ -181,6 +188,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             device_loss,
             device_loss_drill,
             memory_pressure,
+            theme: super::theme::ThemeChanges::default(),
         }
     }
 
@@ -265,18 +273,17 @@ impl<F: FnMut() + 'static> IosApp<F> {
         if let Some(shell) = self.shell.as_mut() {
             shell.renderer().release_gpu();
         }
-        let (device, queue) =
-            match pollster::block_on(adapter.request_device(&ios_device_descriptor(adapter))) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    log::error!("[gpu-device] no new device after a loss: {error}");
-                    self.device_loss.report_loss();
-                    // `about_to_wait` runs inside `ProcessingRedraws` on `winit-uikit`,
-                    // where `window.request_redraw()` trips an internal state assertion.
-                    self.event_proxy.wake_up();
-                    return;
-                }
-            };
+        let (device, queue) = match request_ios_device(adapter) {
+            Ok(pair) => pair,
+            Err(error) => {
+                log::error!("[gpu-device] no new device after a loss: {error}");
+                self.device_loss.report_loss();
+                // `about_to_wait` runs inside `ProcessingRedraws` on `winit-uikit`,
+                // where `window.request_redraw()` trips an internal state assertion.
+                self.event_proxy.wake_up();
+                return;
+            }
+        };
         let (Some(gpu), Some(shell)) = (self.gpu.as_mut(), self.shell.as_mut()) else {
             return;
         };
@@ -320,19 +327,19 @@ impl<F: FnMut() + 'static> IosApp<F> {
         }
     }
 
-    fn refresh_environment(&mut self, window: &Arc<dyn Window>) {
+    fn refresh_insets(&mut self, window: &Arc<dyn Window>) {
         let insets = safe_area_insets(window);
         self.platform_env.set_safe_area(insets);
         if let Some(shell) = self.shell.as_mut() {
             shell.set_safe_area(insets);
         }
-        let theme_changed = window.theme().is_some_and(|theme| {
-            self.platform_env.set_system_theme(match theme {
-                winit::window::Theme::Dark => cranpose_services::SystemTheme::Dark,
-                winit::window::Theme::Light => cranpose_services::SystemTheme::Light,
-            })
-        });
-        if theme_changed && let Some(shell) = self.shell.as_mut() {
+    }
+
+    fn apply_theme(&mut self) {
+        if let Some(theme) = self.theme.take()
+            && self.platform_env.set_system_theme(theme)
+            && let Some(shell) = self.shell.as_mut()
+        {
             shell.request_root_render();
         }
     }
@@ -553,6 +560,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             super::accessibility::initial_display_scale(density),
         );
         shell.app_context().enter(super::clipboard::register);
+        crate::paste_observers::connect(shell.app_context());
         shell.app_context().enter(super::keyboard::register);
         self.install_gesture_recognizers(&**window);
         shell.set_semantics_enabled(true);
@@ -615,7 +623,9 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.drain_memory_pressure();
+        self.apply_theme();
         if let Some(shell) = self.shell.as_mut() {
+            crate::external_drag_queue::drain_into_shell(shell);
             shell.run_pending_tasks();
         }
         if let Some(window) = &self.window {
@@ -629,8 +639,8 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         self.recover_lost_device(event_loop);
     }
 
-    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {
-        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
             self.publish_held_accessibility();
             // A timed event came due: the next redraw updates the shell or
             // draws what the renderer held back.
@@ -641,6 +651,9 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 }
             }
             self.pump_off_screen(event_loop);
+        } else if matches!(cause, StartCause::Init) {
+            // Winit sends Init once UIKit has created the application whose icon we read.
+            crate::apple::app_icon::register();
         }
     }
 
@@ -657,22 +670,19 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             }
         };
 
-        let (instance, surface, adapter) =
-            match crate::wgpu_surface::create_wgpu_surface_and_adapter(&window) {
-                Ok(triple) => triple,
-                Err(error) => {
-                    self.abort(event_loop, error);
-                    return;
-                }
-            };
-        let (device, queue) =
-            match pollster::block_on(adapter.request_device(&ios_device_descriptor(&adapter))) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    self.abort(event_loop, LaunchError::DeviceCreate(error));
-                    return;
-                }
-            };
+        let (gpu, surface) = match self.gpu_start.for_window(&window, request_ios_device) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.abort(event_loop, error);
+                return;
+            }
+        };
+        let OpenedGpu {
+            instance,
+            adapter,
+            device,
+            queue,
+        } = gpu;
 
         let size = window.surface_size();
         let width = size.width.max(1);
@@ -699,7 +709,11 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         let scale_factor = window.scale_factor();
         let density = (scale_factor as f32).max(f32::EPSILON);
         self.platform.set_scale_factor(scale_factor);
-        self.refresh_environment(&window);
+        self.refresh_insets(&window);
+        if let Some(view) = super::scene::winit_view(&*window) {
+            self.theme.observe(&view, self.event_proxy.clone());
+            self.apply_theme();
+        }
 
         let fonts = self.settings.resolve_fonts();
         let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
@@ -768,13 +782,13 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         match event {
             WindowEvent::SurfaceResized(size) if size.width > 0 && size.height > 0 => {
                 self.reconfigure(size.width, size.height, window.scale_factor());
-                self.refresh_environment(&window);
+                self.refresh_insets(&window);
                 window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 let size = window.surface_size();
                 self.reconfigure(size.width, size.height, window.scale_factor());
-                self.refresh_environment(&window);
+                self.refresh_insets(&window);
                 window.request_redraw();
             }
             WindowEvent::PointerMoved {
@@ -886,6 +900,8 @@ fn follow_occlusion(occluded: bool) {
     if occluded {
         advance_lifecycle(LifecycleState::Stopped);
     } else if !current_lifecycle_state().is_at_least(LifecycleState::Started) {
+        // The person may have changed the app's settings meanwhile.
+        super::notifier::refresh_allowed();
         advance_lifecycle(LifecycleState::Started);
     }
 }
@@ -901,54 +917,11 @@ fn safe_area_insets(window: &Arc<dyn Window>) -> EdgeInsets {
     )
 }
 
-// The device the iOS app opens on `adapter`, at launch and after a loss.
-pub(crate) fn ios_device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
-    crate::gpu_limits::device_descriptor(
-        "Cranpose iOS Device",
-        cranpose_render_wgpu::optional_device_features(adapter),
-        crate::gpu_limits::mobile_device_limits(adapter.limits()),
-    )
-}
-
-pub(crate) fn ios_surface_config(
-    surface: &wgpu::Surface<'static>,
-    adapter: &wgpu::Adapter,
-    width: u32,
-    height: u32,
-) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
-    ios_surface_config_with_latency(surface, adapter, width, height, 2)
-}
-
-pub(crate) fn ios_surface_config_with_latency(
-    surface: &wgpu::Surface<'static>,
-    adapter: &wgpu::Adapter,
-    width: u32,
-    height: u32,
-    desired_maximum_frame_latency: u32,
-) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
-    let caps = surface.get_capabilities(adapter);
-    let format = crate::surface_format::select_display_surface_format(&caps.formats)
-        .ok_or(LaunchError::NoSurfaceFormat)?;
-    let alpha_mode = caps
-        .alpha_modes
-        .first()
-        .copied()
-        .ok_or(LaunchError::NoSurfaceAlphaMode)?;
-    let present_mode = crate::present_mode::select_present_mode(&caps);
-    Ok(crate::wgpu_surface::root_surface_config(
-        &caps,
-        format,
-        (width, height),
-        present_mode,
-        alpha_mode,
-        desired_maximum_frame_latency,
-    ))
-}
-
 /// Runs a Cranpose application on iOS, blocking for the lifetime of the app.
 ///
 /// Called by [`crate::AppLauncher::try_run`] on iOS.
 pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result<(), LaunchError> {
+    let gpu_start = GpuStart::open(request_ios_device);
     crate::apple::mobile::init_logging();
     super::file_picker::register();
     super::uri_handler::register();
@@ -956,13 +929,7 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
     super::image_picker::register();
     super::notifier::register();
     super::haptics::register();
-    crate::apple::microphone::register();
-    #[cfg(feature = "device-auth")]
-    crate::apple::device_auth::register();
-    #[cfg(feature = "device-motion")]
-    crate::apple::device_motion::register();
-    #[cfg(feature = "wearable")]
-    crate::apple::wearable::register();
+    settings.capabilities.start(crate::capabilities::LAUNCH);
     super::app_info::register();
     super::device_info::register();
     crate::apple::network::register();
@@ -972,7 +939,6 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
     #[cfg(feature = "storage-space")]
     super::storage::register();
     super::writable_folder::register();
-    crate::apple::camera::register();
     super::media::register();
     super::host::register();
     super::bundled_assets::register();
@@ -990,11 +956,12 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
 
     let event_proxy = event_loop.create_proxy();
     let launch_error = Rc::new(RefCell::new(None));
-    let app = IosApp::new(settings, content, event_proxy, Rc::clone(&launch_error));
-    let run_result = event_loop.run_app(app);
-
-    if let Some(error) = launch_error.borrow_mut().take() {
-        return Err(error);
-    }
-    run_result.map_err(LaunchError::EventLoopRun)
+    let app = IosApp::new(
+        settings,
+        content,
+        event_proxy,
+        Rc::clone(&launch_error),
+        gpu_start,
+    );
+    crate::app_launcher::run_winit_app(event_loop, app, &launch_error)
 }

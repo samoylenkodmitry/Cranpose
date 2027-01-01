@@ -247,7 +247,8 @@ fn finish_disposed_chunks_outside_borrow(
     slot_hosts_to_drop: impl Iterator<Item = Rc<SlotsHost>>,
 ) {
     let mut touched_hosts: SmallVec<[Rc<SlotsHost>; 2]> = SmallVec::new();
-    for chunk in chunks.iter_mut() {
+    // What left last goes first.
+    for chunk in chunks.iter_mut().rev() {
         for subtree in &mut chunk.subtrees {
             subtree.scopes().for_each(crate::RecomposeScope::deactivate);
         }

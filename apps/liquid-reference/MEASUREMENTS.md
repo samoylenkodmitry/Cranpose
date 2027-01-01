@@ -768,3 +768,19 @@ The corners are circles of 38.5 points in the layout and 37 on the screen, at th
 | Checkerboard | 1.83 | 1.00 |
 
 All of it lies on the edges of the type, the chevrons and the circle. Cranpose lays rows out on whole points and native's weeks stand 44.33 points apart, so a week stands up to two pixels off. The captures show neither today nor the open wheels.
+
+## Color panel, native, 2026-12-24
+
+`testColorPanelLight`, `testColorPanelDark` and `testColorPanelPicks` in `GestureMotionTests.swift` open the panel of SwiftUI's `ColorPicker` on the iOS 27.2 simulator at 3x. The panel floats at 0.96 of its size. These are the numbers before that, from its top left corner.
+
+- A close button 44 points across at 16, 16, the title in the headline style and an eyedropper on the other side. The pages stand at 70 to 102, the grid and the spectrum at 117 to 425, 370 points wide.
+- The grid has 12 columns and 10 rows. A frame of 2.8 points marks the picked cell. A drag picks each cell under the finger.
+- The spectrum turns the hue from red at the top through yellow, green, cyan, blue and magenta to red. White falls from the left edge to the middle as 1, 0.95, 0.862, 0.745, 0.602, 0.441, 0.274, 0.114, 0 at every eighth. Black rises to the right edge by the same numbers. Between two hues a channel passes 0.096, 0.406 and 0.808 at the quarters. A ring 29.4 points across with a white rim of 3.1 marks the color.
+- A slider's track is 34 points tall. Its gradient spans the whole track, the ring keeps inside it. A tap beside the ring changes nothing. The number stands in a white capsule of 76 by 36 points, gray 28 in dark.
+- The opacity's track lies over squares of 12 points in the gray 217, the same in both appearances.
+- The picked color fills a square of 78 points with corners of 18. The swatches are 30 points across, 48 apart, six in a row. The picked one shows a ring of 2.8 points round a disc of 18.
+- "+" adds the color once and moves on by one place.
+
+## Liquid color panel, 2026-12-24
+
+`LiquidColorPickerSheet` draws the grid's 120 colors and the spectrum's stops as measured: three gradients, no shader. A long press on a swatch opens the context menu with Delete. It has no eyedropper, because that reads the pixels of other apps, and no Display P3 codes.

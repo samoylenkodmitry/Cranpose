@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use cranpose_shader_precompile::{
     DEFAULT_IOS_GPU_ARCHS, DEFAULT_MACOS_GPU_ARCHS, ManifestBundleConfig, MetalPipelineDescriptor,
     PrecompileTarget, RuntimeShaderBundle, SHADER_MANIFEST_VERSION, ShaderManifest,
-    ShaderModuleBundle, build_manifest, load_shader_manifest,
+    ShaderModuleBundle, build_manifest, fail_build, load_shader_manifest,
 };
 
 fn main() {
@@ -55,9 +55,16 @@ fn main() {
     {
         println!("cargo::rustc-cfg=vulkan_spirv_cache");
     }
+    // The templates of the runtime shaders are in the crates that own them
+    // (`cranpose-ui-graphics` and `cranpose-liquid`), so an app that never makes
+    // one of those effects links none of them.
     #[cfg(feature = "gl-templates")]
-    if is_wasm && let Err(error) = templates::write() {
-        println!("cargo::error={error}");
+    if let Err(error) = cranpose_gl_templates::write_wasm_templates(
+        "gl_templates.rs",
+        &cranpose_ui_graphics::framework_shaders::MODULES,
+        &cranpose_ui_graphics::framework_shaders::WEBGL_CONSTANTS,
+    ) {
+        fail_build(error);
     }
 
     let manifest_path = non_empty_env_path("CRANPOSE_SHADER_MANIFEST");
@@ -66,7 +73,7 @@ fn main() {
         match load_effective_manifest(manifest_path.as_deref(), first_screen_records.as_deref()) {
             Ok(manifest) => manifest,
             Err(error) => {
-                println!("cargo::error={error}");
+                fail_build(error);
                 return;
             }
         };
@@ -119,7 +126,9 @@ fn build_framework_bundles(
         bundle.add_framework_runtime_shaders();
     }
     if let Err(error) = bundle.build() {
-        println!("cargo::error=precompile framework runtime shaders failed: {error}");
+        fail_build(format!(
+            "precompile framework runtime shaders failed: {error}"
+        ));
     }
 
     let mut fixed_bundle = ShaderModuleBundle::new("framework_fixed_shaders");
@@ -127,7 +136,9 @@ fn build_framework_bundles(
         fixed_bundle.add_framework_fixed_core_shaders();
     }
     if let Err(error) = fixed_bundle.build() {
-        println!("cargo::error=precompile framework fixed shaders failed: {error}");
+        fail_build(format!(
+            "precompile framework fixed shaders failed: {error}"
+        ));
     }
 }
 
@@ -139,10 +150,12 @@ fn build_manifest_bundles(
 ) {
     let Some(manifest) = loaded_manifest else {
         if let Err(error) = RuntimeShaderBundle::new("manifest_runtime_shaders").build() {
-            println!("cargo::error=emit empty manifest runtime shaders failed: {error}");
+            fail_build(format!(
+                "emit empty manifest runtime shaders failed: {error}"
+            ));
         }
         if let Err(error) = ShaderModuleBundle::new("manifest_fixed_shaders").build() {
-            println!("cargo::error=emit empty manifest fixed shaders failed: {error}");
+            fail_build(format!("emit empty manifest fixed shaders failed: {error}"));
         }
         return;
     };
@@ -163,7 +176,7 @@ fn build_manifest_bundles(
         "manifest_fixed_shaders",
         &config,
     ) {
-        println!("cargo::error=precompile manifest shaders failed: {error}");
+        fail_build(format!("precompile manifest shaders failed: {error}"));
     }
 }
 
@@ -235,30 +248,5 @@ fn resolve_apple_gpu_archs(has_manifest: bool) -> Vec<String> {
         default_archs.iter().map(|&arch| arch.to_owned()).collect()
     } else {
         Vec::new()
-    }
-}
-
-#[cfg(feature = "gl-templates")]
-mod templates {
-    use cranpose_ui_graphics::framework_shaders::MODULES;
-
-    pub(super) fn write() -> Result<(), String> {
-        let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
-        // Runtime shader GLSL templates are emitted and registered by their
-        // owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
-        // so apps that never construct those effects dead-strip them.
-        let modules = MODULES
-            .into_iter()
-            .map(|(name, wgsl)| {
-                cranpose_gl_templates::module_templates(wgsl)
-                    .map(|templates| (name, templates))
-                    .map_err(|error| format!("{name}: {error}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        std::fs::write(
-            std::path::Path::new(&out).join("gl_templates.rs"),
-            cranpose_gl_templates::rust_source(&modules),
-        )
-        .map_err(|error| error.to_string())
     }
 }

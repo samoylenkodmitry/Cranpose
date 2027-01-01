@@ -4,6 +4,7 @@ use cranpose_ui::{Point, Size};
 
 use super::{
     activity_window_layout::{self, ActivityWindowLayout},
+    jni::{clear_pending_android_jni_exception, with_android_activity_env},
     overlay_window,
 };
 use crate::{android_host_window, app_launcher::AndroidOverlayWindowOptions};
@@ -15,7 +16,7 @@ pub(super) struct PendingHostWindowSizeRequest {
     pub(super) requested_at: Instant,
 }
 
-pub(super) fn dispatch_android_surface_size_request(
+fn dispatch_android_surface_size_request(
     app: &android_activity::AndroidApp,
     requested: Size,
     position: Point,
@@ -33,6 +34,59 @@ pub(super) fn dispatch_android_surface_size_request(
     let (width_px, height_px) =
         android_host_window::logical_to_physical_window_size(requested, density);
     activity_window_layout::set(app, ActivityWindowLayout::Exact(width_px, height_px))
+}
+
+// Asks for the size that the app starts with. Only a window that shares the
+// display takes one.
+pub(super) fn request_initial_host_window_size(
+    app: &android_activity::AndroidApp,
+    requested: Option<Size>,
+    density: f32,
+    pending_confirmation: &mut Option<PendingHostWindowSizeRequest>,
+) {
+    let Some(requested) = requested else {
+        return;
+    };
+    let (width, height) = (requested.width, requested.height);
+    if !android_activity_in_multi_window_mode(app) {
+        log::info!(
+            "Ignoring initial window size {width:.1}x{height:.1} dp: fullscreen Android activities keep the display-sized edge-to-edge surface; size requests apply in multi-window/freeform modes"
+        );
+        return;
+    }
+    match dispatch_android_surface_size_request(app, requested, Point::ZERO, density, None) {
+        Ok(()) => {
+            *pending_confirmation = Some(PendingHostWindowSizeRequest {
+                state: None,
+                requested,
+                requested_at: Instant::now(),
+            });
+            log::info!("Requested initial Android host-window size {width:.1}x{height:.1} dp");
+        }
+        Err(error) => log::warn!("Initial Android host-window size request failed: {error}"),
+    }
+}
+
+fn android_activity_in_multi_window_mode(app: &android_activity::AndroidApp) -> bool {
+    use jni::{jni_sig, jni_str};
+
+    with_android_activity_env(app, |env, activity| {
+        env.call_method(
+            &activity,
+            jni_str!("isInMultiWindowMode"),
+            jni_sig!("()Z"),
+            &[],
+        )
+        .and_then(jni::JValueOwned::z)
+        .map_err(|error| {
+            clear_pending_android_jni_exception(env);
+            format!("failed to query Android multi-window mode: {error}")
+        })
+    })
+    .unwrap_or_else(|error| {
+        log::warn!("{error}");
+        false
+    })
 }
 
 pub(super) fn dispatch_registered_android_surface_size_request(

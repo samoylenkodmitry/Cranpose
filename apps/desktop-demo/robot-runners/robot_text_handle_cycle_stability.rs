@@ -1,5 +1,3 @@
-use crate::{robot_exit, robot_handle_probe, robot_launch};
-
 use std::time::Duration;
 
 use cranpose::{
@@ -8,6 +6,8 @@ use cranpose::{
 };
 use cranpose_foundation::text::TextFieldState;
 use cranpose_ui::text::TextStyle;
+
+use crate::{robot_exit, robot_handle_probe, robot_launch};
 
 const CYCLES: usize = 30;
 const SWEEPS_PER_CYCLE: usize = 10;
@@ -234,25 +234,23 @@ fn HandleCycleFixture() {
 }
 
 fn run_cycle(robot: &Robot, left_x: f32, right_x: f32, line_y: f32) -> (f32, f32) {
-    let _ = robot.click((left_x + right_x) * 0.5, line_y);
-    let _ = robot.wait_for_present_frame();
-
-    let _ = robot.mouse_move(right_x, line_y);
-    let _ = robot.mouse_down();
+    let mid_x = (left_x + right_x) * 0.5;
+    let _ = robot.drag(mid_x, line_y, mid_x, line_y);
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = robot.touch_down(mid_x, line_y);
     let _ = robot.wait_for_present_frame();
     for step in 1..=4 {
         let t = step as f32 / 4.0;
-        let _ = robot.mouse_move(right_x + (left_x - right_x) * t, line_y);
+        let _ = robot.touch_move(mid_x + (left_x - mid_x) * t, line_y);
         let _ = robot.wait_for_present_frame();
     }
-    let _ = robot.mouse_up();
+    let _ = robot.touch_up(left_x, line_y);
     let _ = robot.wait_for_present_frame();
 
     let shot = robot.screenshot().expect("handle-grab frame");
     let grab =
         lower_handle_center(&shot, (left_x, line_y, right_x - left_x)).unwrap_or((left_x, line_y));
-    let _ = robot.mouse_move(grab.0, grab.1);
-    let _ = robot.mouse_down();
+    let _ = robot.touch_down(grab.0, grab.1);
     let _ = robot.wait_for_present_frame();
     let _ = robot.reset_fps_stats();
     for sweep in 0..SWEEPS_PER_CYCLE {
@@ -263,13 +261,13 @@ fn run_cycle(robot: &Robot, left_x: f32, right_x: f32, line_y: f32) -> (f32, f32
         };
         for step in 1..=SWEEP_STEPS {
             let t = step as f32 / SWEEP_STEPS as f32;
-            let _ = robot.mouse_move(from + (to - from) * t, grab.1);
+            let _ = robot.touch_move(from + (to - from) * t, grab.1);
             let _ = robot.wait_for_present_frame();
         }
     }
     let drag_fps = robot.fps_stats().expect("drag-window fps stats");
-    let _ = robot.mouse_up();
-    let _ = robot.click((left_x + right_x) * 0.5, line_y);
+    let _ = robot.touch_up(right_x, grab.1);
+    let _ = robot.click(mid_x, line_y);
     let _ = robot.pump_frames(4);
     (drag_fps.work_avg_ms, drag_fps.work_p95_ms)
 }
@@ -341,5 +339,12 @@ fn lower_handle_center(shot: &RobotScreenshot, band: (f32, f32, f32)) -> Option<
     let right = (((x + width) * sx) as usize).min(shot.width as usize);
     let top = ((line_y * sy) as usize).min(shot.height as usize);
     let bottom = (((line_y + 40.0) * sy) as usize).min(shot.height as usize);
-    robot_handle_probe::lower_band_center(shot, sx, sy, left..right, top..bottom, robot_handle_probe::is_blue_handle)
+    robot_handle_probe::lower_band_center(
+        shot,
+        sx,
+        sy,
+        left..right,
+        top..bottom,
+        robot_handle_probe::is_blue_handle,
+    )
 }

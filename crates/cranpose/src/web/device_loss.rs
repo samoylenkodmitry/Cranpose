@@ -229,7 +229,7 @@ impl WebDeviceLoss {
         }
         self.recovering.set(true);
         let (loss, recovery) = (Rc::clone(self), Rc::clone(recovery));
-        wasm_bindgen_futures::spawn_local(async move {
+        super::task::spawn(async move {
             let instance = loss.gpu.borrow().instance.clone();
             match super::wgpu_host::open_device(&instance, &recovery.surface, loss.requirements)
                 .await
@@ -265,7 +265,6 @@ impl WebDeviceLoss {
         let backend = gpu_target.adapter_backend;
         recovery.landing.recovered(GpuTarget {
             target: gpu_target.clone(),
-            surface_size: (config.width, config.height),
             atlas_viewport_bounds,
         });
         drop(config);

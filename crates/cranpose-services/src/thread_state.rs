@@ -12,10 +12,13 @@ use crate::{
     registry::Backend, share_sheet::ShareSheetRef, theme::SystemTheme, uri_handler::UriHandlerRef,
 };
 
-#[derive(Default)]
 pub(crate) struct LazySlot(RefCell<Option<Box<dyn Any>>>);
 
 impl LazySlot {
+    pub(crate) const fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
     pub(crate) fn with<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
         self.0
             .borrow()
@@ -77,9 +80,9 @@ pub(crate) struct ServiceThreadState {
 }
 
 impl ServiceThreadState {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            locals: ServiceLocals::default(),
+            locals: ServiceLocals::new(),
             app_info: RefCell::new(None),
             device_info: RefCell::new(None),
             content_resolver: RefCell::new(None),
@@ -92,17 +95,17 @@ impl ServiceThreadState {
             }),
             platform_system_theme: Cell::new(None),
             detected_system_theme: Cell::new(None),
-            lifecycle_sources: LazySlot::default(),
-            first_day_sources: LazySlot::default(),
-            local_saves: LazySlot::default(),
-            retained: LazySlot::default(),
-            recovered_picks: LazySlot::default(),
+            lifecycle_sources: LazySlot::new(),
+            first_day_sources: LazySlot::new(),
+            local_saves: LazySlot::new(),
+            retained: LazySlot::new(),
+            recovered_picks: LazySlot::new(),
             in_flight_request: RefCell::new(None),
-            registered_request_keys: LazySlot::default(),
+            registered_request_keys: LazySlot::new(),
             #[cfg(all(target_arch = "wasm32", feature = "image-loading"))]
             image_loader: RefCell::new(None),
             #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
-            page: crate::web::PageState::default(),
+            page: crate::web::PageState::new(),
             #[cfg(target_arch = "wasm32")]
             lifecycle_observers: Listeners::new(),
             #[cfg(target_arch = "wasm32")]
@@ -120,7 +123,7 @@ pub(crate) struct Listeners<F: ?Sized>(RefCell<Vec<(u64, Rc<F>)>>);
 
 #[cfg(target_arch = "wasm32")]
 impl<F: ?Sized> Listeners<F> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self(RefCell::new(Vec::new()))
     }
 
@@ -149,7 +152,7 @@ impl<F: ?Sized> Listeners<F> {
 }
 
 thread_local! {
-    static STATE: ServiceThreadState = ServiceThreadState::new();
+    static STATE: ServiceThreadState = const { ServiceThreadState::new() };
 }
 
 pub(crate) fn with<R>(f: impl FnOnce(&ServiceThreadState) -> R) -> R {

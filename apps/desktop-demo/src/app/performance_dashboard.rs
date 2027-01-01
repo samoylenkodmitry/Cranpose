@@ -31,7 +31,8 @@ mod screen_pictures;
 mod subject_bars;
 mod table;
 use card_how::{
-    card_how_note, gauntlet_profile_note, nightly_how_note, provisional_note, render_note_box,
+    accessibility_note, card_how_note, gauntlet_profile_note, nightly_how_note, provisional_note,
+    render_note_box,
 };
 use focus::Focus;
 use launch_chart::{launch_lines, LaunchChart};
@@ -39,8 +40,8 @@ use methodology::{LayoutLinks, MethodologyCard};
 use metric::{Curve, Metric};
 use plot::{render_plot, Axis};
 pub use runs::{
-    LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol, PerfRun, PerfRunFrames,
-    PerfScenario, PerfStart, PerfSubject, STARTS,
+    AccessibilityLegs, LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol,
+    PerfRun, PerfRunFrames, PerfScenario, PerfStart, PerfSubject, STARTS,
 };
 use screen_pictures::ScreenPictures;
 use subject_bars::SubjectBars;
@@ -384,6 +385,12 @@ fn LatestNightly(
         Rc::new(move || {
             render_start_chips(palette, start);
             NightlyTable(palette, Rc::clone(&run), start.get());
+            let scenarios = run.scenarios.keys();
+            render_note_box(
+                palette,
+                2,
+                accessibility_note(palette, &run, scenarios, start.get()),
+            );
             Text(
                 "Main's median over the release's. Green: main is better; red: worse; amber: not \
              settled within four pairs of legs; ⚠: a second run confirmed it.",
@@ -425,7 +432,8 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
                 .unwrap_or_default();
             render_scenario_chips(palette, names, scenario);
             render_start_chips(palette, start);
-            render_metric_chips(palette, metric, &Metric::ALL);
+            let offered = nightly.last().map_or_else(Vec::new, Metric::of);
+            render_metric_chips(palette, metric, offered);
             let (shown, measured, start) = (scenario.get(), metric.get(), start.get());
             let series = |subject: usize| -> Vec<f32> {
                 nightly
@@ -444,7 +452,18 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
                 })
                 .collect();
             let dates = nightly.iter().map(|run| run.date().to_string()).collect();
-            render_line_chart(palette, dates, series(0), series(1), regressed);
+            let changed = match measured {
+                Metric::FirstFrame => method_changes(&nightly),
+                _ => Vec::new(),
+            };
+            for night in &changed {
+                Text(
+                    method_change(&nightly[*night]),
+                    Modifier::empty(),
+                    text_style(12.0, palette.open, None),
+                );
+            }
+            render_line_chart(palette, dates, series(0), series(1), regressed, changed);
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
@@ -465,6 +484,30 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
             );
         }),
     );
+}
+
+// The nights of `nightly` that count first frames by another rule than the
+// night before.
+fn method_changes(nightly: &[PerfRun]) -> Vec<usize> {
+    nightly
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0].counts_from_content() != pair[1].counts_from_content())
+        .map(|(before, _)| before + 1)
+        .collect()
+}
+
+fn method_change(night: &PerfRun) -> String {
+    let rule = if night.counts_from_content() {
+        "is its first with content. The nights before counted an empty window too"
+    } else {
+        "is its first of any kind, an empty window too"
+    };
+    format!(
+        "An upright line marks a change of the method: from {} on, an app's first frame {rule}. The \
+         step there is no change of speed.",
+        night.date()
+    )
 }
 
 // A coloured dot and its name.
@@ -526,7 +569,7 @@ fn render_scenario_chips(palette: Palette, names: Vec<String>, scenario: Mutable
 }
 
 // The metrics, the one shown highlighted.
-fn render_metric_chips(palette: Palette, metric: MutableState<Metric>, choices: &'static [Metric]) {
+fn render_metric_chips(palette: Palette, metric: MutableState<Metric>, choices: Vec<Metric>) {
     let shown = metric.get();
     render_chips(
         palette,
@@ -592,13 +635,15 @@ fn render_chips(
 }
 
 // The release's and main's value night by night, `dates` under the first
-// and the last, a confirmed regression marked on main's.
+// and the last, a confirmed regression marked on main's. An upright line
+// stands before each night that `changed` the method; no curve crosses it.
 fn render_line_chart(
     palette: Palette,
     dates: Vec<String>,
     release: Vec<f32>,
     main: Vec<f32>,
     regressed: Vec<bool>,
+    changed: Vec<usize>,
 ) {
     let peak = release
         .iter()
@@ -622,10 +667,20 @@ fn render_line_chart(
                 },
                 y: axis.y(size.height, f64::from(value)),
             };
+            for night in &changed {
+                let x = (at(night - 1, 0.0).x + at(*night, 0.0).x) / 2.0;
+                scope.draw_line(
+                    Brush::solid(palette.open),
+                    Point { x, y: 0.0 },
+                    Point { x, y: size.height },
+                    Stroke::new(1.0),
+                );
+            }
             for series in [(&release, palette.baseline), (&main, palette.accent)] {
                 let mut line = Path::new();
                 let mut started = false;
                 for (index, value) in series.0.iter().enumerate() {
+                    started &= !changed.contains(&index);
                     if !value.is_finite() {
                         started = false;
                         continue;
@@ -836,6 +891,8 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
             let active_scenario = shown_scenario(&run, &scenario.get());
             ScreenPictures(palette, Rc::clone(&run), active_scenario.clone());
             render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
+            let accessibility = accessibility_note(palette, &run, [&active_scenario], start.get());
+            render_note_box(palette, 4, accessibility);
             render_mangohud_note(palette, &run);
             render_panel_note(palette, &run);
             render_note_box(palette, 3, Some(card_how_note(palette, &run)));

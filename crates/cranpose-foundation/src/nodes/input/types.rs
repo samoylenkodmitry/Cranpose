@@ -423,6 +423,13 @@ pub struct PointerEvent {
 }
 
 impl PointerEvent {
+    /// Whether this event presses the secondary button of a mouse with no other
+    /// button held, as the click that opens a context menu does.
+    pub fn is_secondary_click(&self) -> bool {
+        self.kind == PointerEventKind::ButtonDown(PointerButton::Secondary)
+            && self.buttons == PointerButtons::NONE.with(PointerButton::Secondary)
+    }
+
     /// Creates an event of `kind` at `position`, in the coordinates of the receiving node, and at
     /// `global_position`, in the coordinates of the composition root. The pointer is
     /// [`PointerId::PRIMARY`] and the other fields have neutral values.

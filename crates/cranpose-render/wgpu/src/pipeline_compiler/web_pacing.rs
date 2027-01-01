@@ -43,6 +43,13 @@ pub(crate) struct PacedLanding {
     #[cfg(target_arch = "wasm32")]
     awaited: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
+    // Whether the page records its first screen for later launches. Nobody sees
+    // it move, so a demanded build waits for no still frame.
+    recording: std::cell::Cell<bool>,
+    // Whether the last build linked its programs although the page still held
+    // some that it linked ahead.
+    #[cfg(target_arch = "wasm32")]
+    linked_anew: std::cell::Cell<bool>,
     #[cfg(target_arch = "wasm32")]
     unchanged_frames: std::cell::Cell<u32>,
 }
@@ -62,7 +69,8 @@ enum NextFence {
 
 // The moving frames a demanded paced build waits for a still one at most on
 // non-parallel WebGL: a scene that never stands still gets its pipelines one
-// per this many frames.
+// per this many frames. A build of programs that the page linked ahead waits for
+// none.
 pub(crate) const MOVING_FRAMES_PER_BUILD: u32 = 60;
 
 // Moving-frame stride for backends whose build starts an asynchronous compile
@@ -99,10 +107,19 @@ impl PacedLanding {
         self.moving_frames.set(0);
     }
 
+    pub(crate) fn begin_recording(&self) {
+        self.recording.set(true);
+    }
+
     // Notes the end of a frame whose scene moved: whether `demanded` builds
     // have waited `MOVING_FRAMES_PER_BUILD` such frames, so the next runs.
     pub(crate) fn waited_out(&self, demanded: bool) -> bool {
-        self.waited_out_after(demanded, MOVING_FRAMES_PER_BUILD)
+        let every = if self.recording.get() {
+            1
+        } else {
+            MOVING_FRAMES_PER_BUILD
+        };
+        self.waited_out_after(demanded, every)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -118,6 +135,24 @@ impl PacedLanding {
         };
         self.moving_frames.set(frames);
         frames >= every
+    }
+
+    // Whether the next build likely finds its programs among those that the page
+    // linked ahead: it then holds no frame, so a moving scene waits for none.
+    #[cfg(target_arch = "wasm32")]
+    fn finds_linked(&self, device: &wgpu::Device) -> bool {
+        !self.linked_anew.get() && device.programs_linked_ahead() > 0
+    }
+
+    // Runs a paced build. A frame that drew with its pipelines at once would wait
+    // for their links, so they count as missing until `land_paced_build` read them.
+    #[cfg(target_arch = "wasm32")]
+    fn build(&self, job: Job, device: &wgpu::Device) {
+        let ahead = device.programs_linked_ahead();
+        job();
+        device.defer_program_links();
+        self.linked_anew
+            .set(ahead > 0 && device.programs_linked_ahead() == ahead);
     }
 
     // A build run while the page draws no frames: an empty submit places the
@@ -159,14 +194,6 @@ impl PacedLanding {
     }
 }
 
-// Runs a paced build. A frame that drew with its pipelines at once would wait
-// for their links, so they count as missing until `land_paced_build` read them.
-#[cfg(target_arch = "wasm32")]
-fn build_deferred(job: Job, device: &wgpu::Device) {
-    job();
-    device.defer_program_links();
-}
-
 /// On the web, the frame drawn while none has shown whole yet, and the builds
 /// it holds back to its end.
 #[cfg(target_arch = "wasm32")]
@@ -174,6 +201,8 @@ fn build_deferred(job: Job, device: &wgpu::Device) {
 pub(super) struct FirstFrame {
     pub(super) drawing: std::cell::Cell<bool>,
     pub(super) held: std::cell::RefCell<Vec<Job>>,
+    // Whether the first frame that leaves out no draw is still to show.
+    pub(super) awaits_picture: std::cell::Cell<bool>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -227,8 +256,8 @@ impl PipelineCompiler {
             SceneMotion::Still => Some(WorkerRole::Single),
             SceneMotion::Moving => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
-                self.paced_landing
-                    .waited_out(demanded)
+                let waited = self.paced_landing.waited_out(demanded);
+                (waited || demanded && self.paced_landing.finds_linked(device))
                     .then_some(WorkerRole::DemandedOnly)
             }
             SceneMotion::Held => None,
@@ -237,7 +266,7 @@ impl PipelineCompiler {
             .filter(|_| self.paced_landing.may_build())
             .and_then(|role| self.paced.borrow_mut().next(role, true));
         if let Some(job) = paced {
-            build_deferred(job, device);
+            self.paced_landing.build(job, device);
             self.paced_landing.built();
         }
     }
@@ -263,18 +292,38 @@ impl PipelineCompiler {
         }
     }
 
-    // How many builds run beside the page's frames at once. None where one
-    // holds the browser's GPU process: a fence behind each paces those. Until
-    // a WebGPU browser compiles in the background, each holds the page.
-    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
-        let holds_page = self.is_webgpu && !self.compiling_in_background.get();
-        if holds_page || device.serializes_background_compiles() {
-            Some(1)
-        } else if self.is_webgpu || device.has_parallel_shader_compile() {
-            Some(MAX_PARALLEL_BUILDS)
+    // Whether the page's frames wait for a build: on WebGL without parallel
+    // compile, and until a WebGPU browser compiles in the background.
+    pub(super) fn frames_wait_for_builds(&self, device: &wgpu::Device) -> bool {
+        if self.is_webgpu {
+            !self.compiling_in_background.get()
         } else {
-            None
+            !device.has_parallel_shader_compile()
         }
+    }
+
+    // How many builds run beside the page's frames at once. None where one
+    // holds the browser's GPU process: a fence behind each paces those.
+    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
+        let holds_page = self.frames_wait_for_builds(device);
+        if self.is_webgpu && (holds_page || device.serializes_background_compiles()) {
+            Some(1)
+        } else {
+            (!holds_page).then_some(MAX_PARALLEL_BUILDS)
+        }
+    }
+
+    // Whether each build holds the browser's GPU process, so a screen that
+    // needs several shows whole after their sum.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn builds_hold_page(&self, device: &wgpu::Device) -> bool {
+        self.builds == WebBuilds::Paced && self.builds_at_once(device).is_none()
+    }
+
+    // Whether a frame misses a program that no build was started for.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn misses_programs(&self) -> bool {
+        self.paced.borrow().demanded.misses()
     }
 
     // Reads which of the builds beside the page's frames landed since the
@@ -353,7 +402,7 @@ impl PipelineCompiler {
         let paced = self.paced.borrow_mut().next(WorkerRole::Single, true);
         let builds = paced.is_some();
         if let Some(job) = paced {
-            build_deferred(job, device);
+            self.paced_landing.build(job, device);
             self.paced_landing.built_between_frames(queue);
         }
         builds

@@ -5,6 +5,7 @@ use super::{
     math::{Mat4, Vec3},
     mesh::{Mesh, MeshHit},
     mesh_painter::MeshPainter,
+    shader_preludes,
 };
 use crate::{Color, Point, Rect, Size, app_wgsl::enable_app_wgsl, transform::ProjectiveTransform};
 
@@ -452,6 +453,9 @@ pub struct Shaded {
     pub shader: Arc<str>,
     /// The values the shader reads.
     pub params: [f32; Self::PARAMS],
+    /// Whether the shader's colour hides what lies behind the surface at each
+    /// point, given these `params`. See [`Self::opaque`].
+    pub opaque: bool,
 }
 
 impl Shaded {
@@ -461,13 +465,34 @@ impl Shaded {
     /// The material of `shader`, which reads `params`.
     pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
         enable_app_wgsl();
-        Self { shader, params }
+        shader_preludes::link_shaded();
+        Self {
+            shader,
+            params,
+            opaque: false,
+        }
+    }
+
+    /// States that the shader's colour has an alpha of 1 at each point of the
+    /// surface where its content is opaque. The renderer ignores the alpha of
+    /// this surface once it draws it without blending. A tile GPU then shades
+    /// no pixel that a nearer surface covers.
+    ///
+    /// The renderer finds this by itself for a shader that always returns such
+    /// a colour. State it for one that fades with some `params` or in some
+    /// places, on the surfaces where it does not.
+    #[must_use]
+    pub fn opaque(mut self) -> Self {
+        self.opaque = true;
+        self
     }
 }
 
 impl PartialEq for Shaded {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.shader, &other.shader) && self.params == other.params
+        Arc::ptr_eq(&self.shader, &other.shader)
+            && self.params == other.params
+            && self.opaque == other.opaque
     }
 }
 
@@ -507,6 +532,7 @@ impl Volume {
     /// The material of `shader`, which reads `params`.
     pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
         enable_app_wgsl();
+        shader_preludes::link_volume();
         Self { shader, params }
     }
 }

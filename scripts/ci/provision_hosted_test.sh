@@ -23,15 +23,17 @@ import sys
 root = pathlib.Path(sys.argv[1])
 hosted = (root / "scripts/ci/provision_hosted.sh").read_text()
 floor = (root / "scripts/ci/wasm_feature_floor.sh").read_text()
+workflows = (root / "scripts/ci/workflow_lint.sh").read_text()
 ours = dict(re.findall(r"cargo install (\S+) --locked --version ([0-9.]+)", (root / "justfile").read_text()))
 ours["wasm-tools"] = re.search(r"^version=(\S+)$", floor, re.M)[1]
+ours["actionlint"] = re.search(r'^VERSION="(\S+)"$', workflows, re.M)[1]
 
 there = dict(re.findall(r"^ +build (\S+) ([0-9.]+)", hosted, re.M))
 for name, address in re.findall(r"^ *fetch (\S+) [0-9a-f]{64} \\\n +(\S+)$", hosted, re.M):
     there[name] = re.search(r"/releases/download/v?([0-9.]+)/", address)[1]
 shared = sorted(ours.keys() & there.keys())
 wrong = [f"{name}: {there[name]} there and {ours[name]} here" for name in shared if there[name] != ours[name]]
-if len(shared) < 5:
+if len(shared) < 6:
     wrong.append(f"found only {shared} in both places; this check has drifted")
 if wrong:
     sys.exit("FAIL: the tools of GitHub's machines differ from ours:\n  " + "\n  ".join(wrong))

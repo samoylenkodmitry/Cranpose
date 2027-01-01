@@ -118,16 +118,8 @@ pub(crate) fn main() {
             println!("\n--- PHASE 5: Jump to Middle ---");
             println!("  (validates NearestRangeState + scroll estimation)");
 
-            let start = std::time::Instant::now();
             if click_button("Jump to Middle") {
-                let jump_time = start.elapsed();
                 std::thread::sleep(Duration::from_millis(300));
-
-                if jump_time.as_millis() < 1000 {
-                    println!("  ✓ Jump completed in {jump_time:?} (O(1) performance)");
-                } else {
-                    println!("  ⚠ Jump took {jump_time:?} (may be slow)");
-                }
 
                 let middle_items = find_visible_items();
                 if middle_items.is_empty() {

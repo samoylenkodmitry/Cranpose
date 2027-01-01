@@ -18,9 +18,8 @@ use crate::{
 };
 
 pub(crate) const COMMAND_FLUSH_THRESHOLD: usize = 4096;
-// The children a child list holds in itself before it takes a block.
-pub(crate) const CHILD_LIST_INLINE: usize = 4;
-pub(crate) type ChildList = SmallVec<[NodeId; CHILD_LIST_INLINE]>;
+// What `Node::collect_children_into` fills.
+pub(crate) type ChildList = SmallVec<[NodeId; 8]>;
 pub(crate) const SMALL_CHILD_SYNC_LINEAR_THRESHOLD: usize = 8;
 
 #[derive(Copy, Clone)]
@@ -132,6 +131,21 @@ impl CommandQueue {
         self.push_tag(CommandTag::RemoveNode);
     }
 
+    // Makes `parent_id`'s children `expected`; `None` when the pass composed
+    // the children the parent held before it, in the same order.
+    pub(crate) fn push_child_sync(&mut self, parent_id: NodeId, expected: Option<&[NodeId]>) {
+        let children = expected.map(|expected| {
+            let child_start = self.sync_child_ids.len();
+            self.sync_child_ids.extend_from_slice(expected);
+            (child_start, expected.len())
+        });
+        self.sync_children.push(SyncChildrenCommand {
+            parent_id,
+            children,
+        });
+        self.push_tag(CommandTag::SyncChildren);
+    }
+
     pub(crate) fn push(&mut self, command: Command) {
         match command {
             Command::BubbleDirty { node_id, bubble } => {
@@ -204,21 +218,6 @@ impl CommandQueue {
                     child_generation: None,
                 });
                 self.push_tag(CommandTag::DetachChild);
-            }
-            Command::SyncChildren {
-                parent_id,
-                expected_children,
-            } => {
-                let children = expected_children.map(|expected| {
-                    let child_start = self.sync_child_ids.len();
-                    self.sync_child_ids.extend_from_slice(&expected);
-                    (child_start, expected.len())
-                });
-                self.sync_children.push(SyncChildrenCommand {
-                    parent_id,
-                    children,
-                });
-                self.push_tag(CommandTag::SyncChildren);
             }
             Command::Callback(callback) => {
                 self.callbacks.push(callback);

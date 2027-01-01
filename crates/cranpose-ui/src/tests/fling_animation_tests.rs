@@ -13,7 +13,7 @@ fn test_min_velocity_threshold() {
 fn settle_animation_springs_to_target_and_ends() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let handle = runtime.handle();
-    let settle = SettleAnimation::new(handle.clone(), SpringParams::SETTLE_POLICY);
+    let settle = SettleAnimation::new(&handle, SettleSpring::default());
     let position = Rc::new(Cell::new(30.0f32));
     let ended = Rc::new(Cell::new(false));
     let position_for_scroll = Rc::clone(&position);
@@ -46,7 +46,7 @@ fn settle_animation_springs_to_target_and_ends() {
 fn settle_animation_ends_on_a_target_two_million_pixels_down() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let handle = runtime.handle();
-    let settle = SettleAnimation::new(handle.clone(), SpringParams::SETTLE_POLICY);
+    let settle = SettleAnimation::new(&handle, SettleSpring::default());
     let travelled = Rc::new(Cell::new(0.0f64));
     let ended = Rc::new(Cell::new(false));
     let travelled_for_scroll = Rc::clone(&travelled);
@@ -79,7 +79,7 @@ fn settle_animation_ends_on_a_target_two_million_pixels_down() {
 fn settle_reports_reduced_velocity_when_crossing_boundary() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let handle = runtime.handle();
-    let settle = SettleAnimation::new(handle.clone(), SpringParams::SETTLE_POLICY);
+    let settle = SettleAnimation::new(&handle, SettleSpring::default());
     let position = Rc::new(Cell::new(30.0f32));
     let ended = Rc::new(Cell::new(None::<(f32, bool)>));
     let position_for_scroll = Rc::clone(&position);

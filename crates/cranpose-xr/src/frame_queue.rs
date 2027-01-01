@@ -13,6 +13,22 @@ use crate::StreamCounts;
 // and writes the next picture, so the decoder's `depth` must exceed this by 2.
 pub(crate) const QUEUE_FRAMES: usize = 3;
 
+// Consecutive repeat ticks kept on the swapchain draw cadence before an idle stream stops
+// redrawing. Three repeats cover active frame rates down to 30 fps on a 120 Hz headset while
+// dropping GPU cost to zero once the stream pauses.
+const MAX_PACE_REPEATS: u32 = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FrameChoice<T> {
+    // A newly selected frame to draw into the eye swapchains.
+    Show(T),
+    // No newer frame is closer than the shown one, and the stream is still inside an active repeat
+    // gap where redrawing the shown picture keeps headset Phase Sync pacing uniform.
+    PaceRepeat,
+    // Keep the previously submitted swapchain image without redrawing.
+    Keep,
+}
+
 struct Waiting<T> {
     frame: T,
     target: Option<Duration>,
@@ -24,6 +40,7 @@ pub(crate) struct FrameQueue<T> {
     // The frame shown last, which the compositor repeats while no waiting frame is closer. Its
     // target is `None` for a frame with no stamp.
     shown: Option<Option<Duration>>,
+    repeat_streak: u32,
     counts: StreamCounts,
 }
 
@@ -32,6 +49,7 @@ impl<T> FrameQueue<T> {
         Self {
             waiting: VecDeque::with_capacity(QUEUE_FRAMES),
             shown: None,
+            repeat_streak: 0,
             counts: StreamCounts::default(),
         }
     }
@@ -76,11 +94,13 @@ impl<T> FrameQueue<T> {
             self.counts.skipped += 1;
             on_drop(waiting.frame);
         }
+        // Do not redraw a pre-pause frame until a fresh frame is shown again.
+        self.repeat_streak = MAX_PACE_REPEATS;
     }
 
-    // The frame to show at `display_time`, or `None` when the frame shown last stays. The frames
-    // that came before the chosen one are dropped, so the picture never goes back.
-    pub(crate) fn choose(&mut self, display_time: Duration) -> Option<T> {
+    // The frame action to take at `display_time`. Frames that came before a chosen frame are
+    // dropped, so the picture never goes back.
+    pub(crate) fn choose(&mut self, display_time: Duration) -> FrameChoice<T> {
         self.choose_dropping(display_time, |_| {})
     }
 
@@ -89,21 +109,28 @@ impl<T> FrameQueue<T> {
         &mut self,
         display_time: Duration,
         mut on_drop: impl FnMut(T),
-    ) -> Option<T> {
+    ) -> FrameChoice<T> {
         let Some(index) = self.closest(display_time) else {
             if self.shown.is_some() {
                 self.counts.repeated += 1;
+                self.repeat_streak = self.repeat_streak.saturating_add(1);
+                if self.repeat_streak <= MAX_PACE_REPEATS {
+                    return FrameChoice::PaceRepeat;
+                }
             }
-            return None;
+            return FrameChoice::Keep;
         };
         for waiting in self.waiting.drain(..index) {
             self.counts.skipped += 1;
             on_drop(waiting.frame);
         }
-        let chosen = self.waiting.pop_front()?;
+        let Some(chosen) = self.waiting.pop_front() else {
+            return FrameChoice::Keep;
+        };
         self.shown = Some(chosen.target);
+        self.repeat_streak = 0;
         self.counts.shown += 1;
-        Some(chosen.frame)
+        FrameChoice::Show(chosen.frame)
     }
 
     // The index of the waiting frame to show, or `None` when the frame shown last is closer or

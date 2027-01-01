@@ -8,13 +8,17 @@ use std::{
 
 use parking_lot::Mutex;
 
-use super::{DecoderStats, FrameInfo, VideoFrame, stats::StatsCounters};
+use super::{
+    DecoderStats, FrameInfo, VideoFrame, VideoRotation, color::AtomicVideoRotation,
+    stats::StatsCounters,
+};
 
 // The queues and the counters that the decoder's threads and the app's handles share.
 pub(super) struct FrameQueue {
     pub(super) frames: Mutex<VecDeque<VideoFrame>>,
     pub(super) reports: Mutex<VecDeque<FrameInfo>>,
     pub(super) stats: StatsCounters,
+    rotation: AtomicVideoRotation,
     // The task that waits for a picture
     waker: Mutex<Option<Waker>>,
 }
@@ -25,8 +29,33 @@ impl FrameQueue {
             frames: Mutex::new(VecDeque::with_capacity(frames)),
             reports: Mutex::new(VecDeque::with_capacity(reports)),
             stats: StatsCounters::default(),
+            rotation: AtomicVideoRotation::new(VideoRotation::Degrees0),
             waker: Mutex::new(None),
         }
+    }
+
+    #[cfg_attr(
+        not(any(
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "windows",
+            target_os = "linux",
+            all(feature = "video-web", target_arch = "wasm32", target_os = "unknown")
+        )),
+        expect(dead_code, reason = "used by platform video decoder backends")
+    )]
+    pub(super) fn with_rotation(self, rotation: VideoRotation) -> Self {
+        self.rotation.store(rotation);
+        self
+    }
+
+    pub(super) fn rotation(&self) -> VideoRotation {
+        self.rotation.load()
+    }
+
+    pub(super) fn set_rotation(&self, rotation: VideoRotation) {
+        self.rotation.store(rotation);
     }
 
     // Wakes the task that waits for a picture. A decoder calls it after a picture joined
@@ -76,6 +105,14 @@ impl Frames {
 
     pub(super) fn next_report(&self) -> Option<FrameInfo> {
         self.0.reports.lock().pop_front()
+    }
+
+    pub(super) fn rotation(&self) -> VideoRotation {
+        self.0.rotation()
+    }
+
+    pub(super) fn set_rotation(&self, rotation: VideoRotation) {
+        self.0.set_rotation(rotation);
     }
 
     pub(super) fn stats(&self) -> DecoderStats {

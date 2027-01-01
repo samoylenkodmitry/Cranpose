@@ -22,6 +22,8 @@ struct Slot {
     node: NodeId,
     kind: String,
     value: String,
+    init_script: String,
+    pending_commands: Vec<String>,
     on_event: EventHandler,
 }
 
@@ -138,6 +140,49 @@ impl NativeViewHost {
             false
         }
     }
+
+    /// Queues an imperative host command (such as a JavaScript evaluation snippet)
+    /// for the mounted native view `id`.
+    ///
+    /// Returns `false` when `id` is no longer mounted.
+    pub fn send_command(&self, id: u64, command: String) -> bool {
+        let mut registry = self.registry.borrow_mut();
+        let Some(slot) = registry.slots.iter_mut().find(|slot| slot.id == id) else {
+            return false;
+        };
+        slot.pending_commands.push(command);
+        drop(registry);
+        cranpose_core::schedule_frame();
+        true
+    }
+
+    /// Drains queued imperative host commands for mounted native view `id` in FIFO order.
+    pub fn drain_commands(&self, id: u64, mut visit: impl FnMut(&str)) {
+        let commands = {
+            let mut registry = self.registry.borrow_mut();
+            let Some(slot) = registry.slots.iter_mut().find(|slot| slot.id == id) else {
+                return;
+            };
+            if slot.pending_commands.is_empty() {
+                return;
+            }
+            std::mem::take(&mut slot.pending_commands)
+        };
+        for command in &commands {
+            visit(command);
+        }
+    }
+
+    /// Returns the initialization script registered for mounted native view `id`, if any.
+    pub fn init_script(&self, id: u64) -> Option<String> {
+        let registry = self.registry.borrow();
+        registry
+            .slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .filter(|slot| !slot.init_script.is_empty())
+            .map(|slot| slot.init_script.clone())
+    }
 }
 
 struct Mount {
@@ -178,6 +223,18 @@ pub fn NativeView(
     modifier: Modifier,
     on_event: impl Fn(&str) + 'static,
 ) {
+    mount_native_view_with_script(host, kind, value, "", modifier, on_event);
+}
+
+#[composable]
+pub(crate) fn mount_native_view_with_script(
+    host: NativeViewHost,
+    kind: &str,
+    value: &str,
+    init_script: &str,
+    modifier: Modifier,
+    on_event: impl Fn(&str) + 'static,
+) -> u64 {
     let on_event: EventHandler = Rc::new(on_event);
     let node = Spacer(modifier);
     let mount = remember(|| {
@@ -188,6 +245,8 @@ pub fn NativeView(
             node,
             kind: kind.to_owned(),
             value: value.to_owned(),
+            init_script: init_script.to_owned(),
+            pending_commands: Vec::new(),
             on_event: Rc::clone(&on_event),
         });
         Mount {
@@ -195,11 +254,13 @@ pub fn NativeView(
             id,
         }
     });
+    let mut active_id = 0u64;
     mount.update(|mount| {
         let mut registry = mount.host.registry.borrow_mut();
         if let Some(index) = registry.slots.iter().position(|slot| slot.id == mount.id) {
             if registry.slots[index].kind != kind {
                 mount.id = registry.allocate_id();
+                registry.slots[index].pending_commands.clear();
             }
             let slot = &mut registry.slots[index];
             slot.id = mount.id;
@@ -210,7 +271,12 @@ pub fn NativeView(
             if slot.value != value {
                 value.clone_into(&mut slot.value);
             }
+            if slot.init_script != init_script {
+                init_script.clone_into(&mut slot.init_script);
+            }
             slot.on_event = on_event;
         }
+        active_id = mount.id;
     });
+    active_id
 }

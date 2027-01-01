@@ -4,16 +4,21 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use cranpose_platform_android::SurfaceBorder;
 use cranpose_services::{
-    DayOfWeek, HostController, PlatformDirectories, SystemBarIcons, set_application_id,
-    set_host_controller,
+    DayOfWeek, HostController, PlatformDirectories, ScreenPrivacyBackend, ScreenshotEvent,
+    SystemBarIcons, publish_screenshot_event, set_application_id, set_host_controller,
+    set_platform_screen_privacy,
 };
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
     objects::{JObject, JString, JValue},
 };
 
-use super::jni::{AndroidContext, clear_pending_android_jni_exception, with_android_activity_env};
+use super::{
+    jni::{AndroidContext, clear_pending_android_jni_exception, with_android_activity_env},
+    surface_border,
+};
 
 #[derive(Clone)]
 struct AndroidHost {
@@ -139,6 +144,22 @@ impl HostController for AndroidHost {
         }
     }
 
+    fn local_utc_offset_secs(&self, unix_secs: i64) -> Option<i32> {
+        let offset = self.context.with_env(|env, _| {
+            read_local_utc_offset_secs(env, unix_secs).map_err(|error| {
+                clear_pending_android_jni_exception(env);
+                error.to_string()
+            })
+        });
+        match offset {
+            Ok(secs) => Some(secs),
+            Err(error) => {
+                log::warn!("could not read Android's local UTC offset: {error}");
+                None
+            }
+        }
+    }
+
     fn durable_save_deadline(&self) -> std::time::Duration {
         std::time::Duration::from_secs(2)
     }
@@ -163,6 +184,27 @@ fn read_first_day_of_week(env: &mut Env<'_>) -> jni::errors::Result<i32> {
         &[],
     )?
     .i()
+}
+
+fn read_local_utc_offset_secs(env: &mut Env<'_>, unix_secs: i64) -> jni::errors::Result<i32> {
+    let class = env.find_class(jni_str!("android/icu/util/TimeZone"))?;
+    let tz = env
+        .call_static_method(
+            class,
+            jni_str!("getDefault"),
+            jni_sig!("()Landroid/icu/util/TimeZone;"),
+            &[],
+        )?
+        .l()?;
+    let offset_ms = env
+        .call_method(
+            &tz,
+            jni_str!("getOffset"),
+            jni_sig!("(J)I"),
+            &[JValue::Long(unix_secs.saturating_mul(1000))],
+        )?
+        .i()?;
+    Ok(offset_ms / 1000)
 }
 
 fn locale_list_tags(env: &mut Env<'_>, locales: &JObject<'_>) -> jni::errors::Result<String> {
@@ -398,6 +440,24 @@ pub(crate) fn internal_data_path() -> Option<PathBuf> {
         .map(|dirs| dirs.data.clone())
 }
 
+impl ScreenPrivacyBackend for AndroidHost {
+    fn set_capture_protected(&self, protected: bool) {
+        self.call_activity(
+            jni_str!("cranposeSetScreenCaptureProtected"),
+            jni_sig!("(Z)V"),
+            &[protected.into()],
+        );
+    }
+
+    fn supports_capture_protection(&self) -> bool {
+        true
+    }
+
+    fn supports_screenshot_detection(&self) -> bool {
+        true
+    }
+}
+
 /// Gives the process host the activity `app` runs.
 pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     let Some(process) = PROCESS_HOST.get() else {
@@ -406,12 +466,22 @@ pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     };
     #[cfg(any(feature = "media-backend", feature = "video"))]
     super::media_session::set_activity(app.clone());
-    set_host_controller(Arc::new(AndroidHost {
+    let host = Arc::new(AndroidHost {
         activity: Some(app),
         ..process.clone()
-    }));
+    });
+    set_host_controller(Arc::clone(&host) as cranpose_services::HostControllerRef);
+    set_platform_screen_privacy(host);
     #[cfg(feature = "video")]
     crate::install_player();
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnScreenshotCaptured(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    publish_screenshot_event(ScreenshotEvent::now());
 }
 
 #[unsafe(no_mangle)]
@@ -455,5 +525,43 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
         true
     } else {
         false
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnSurfaceBorder(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    left: jni::sys::jint,
+    top: jni::sys::jint,
+) {
+    surface_border::set(SurfaceBorder::Exact { left, top });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnSurfaceFrame(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    surface_border::set(SurfaceBorder::Frame { width, height });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOpenSurface<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: jni::objects::JClass<'local>,
+    surface: JObject<'local>,
+) {
+    let window = env
+        .with_env(|env| -> jni::errors::Result<_> {
+            Ok(super::jni::native_window_from_surface(env, surface))
+        })
+        .into_outcome();
+    if let jni::Outcome::Ok(Ok(window)) = window {
+        super::early_composition::open_surface_on(window);
     }
 }

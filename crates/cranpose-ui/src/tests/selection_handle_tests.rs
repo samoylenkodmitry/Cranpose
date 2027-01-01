@@ -389,7 +389,7 @@ fn resting_metrics(origin_y: f32) -> crate::text_field_handle_controller::TextFi
         local_to_window: cranpose_ui_graphics::ProjectiveTransform::translation(20.0, origin_y),
         padding_left: 0.0,
         padding_top: 0.0,
-        scroll_offset: 0.0,
+        scroll_offset: cranpose_ui_graphics::Point::ZERO,
         line_height: 18.0,
         glyph_box: (8.0, 18.0),
         wrap_width: None,

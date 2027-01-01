@@ -17,7 +17,7 @@
 
 use crate::{
     Point, Rect,
-    float::{all_finite, at_least, at_most, within},
+    float::{all_finite, at_least, at_most, is_finite_positive, within},
 };
 
 /// Shape of the two ends of an open stroked path (an arc, today).
@@ -508,7 +508,7 @@ pub fn arc_band(radius: f32, inner_radius: f32, stroke: Option<Stroke>) -> (f32,
 
 /// Grows `rect` by `amount` on every side, clamping to a non-negative size.
 pub fn inflate_rect(rect: Rect, amount: f32) -> Rect {
-    if !amount.is_finite() || amount <= 0.0 {
+    if !is_finite_positive(amount) {
         return rect;
     }
     Rect {
@@ -518,6 +518,9 @@ pub fn inflate_rect(rect: Rect, amount: f32) -> Rect {
         height: (rect.height + amount * 2.0).max(0.0),
     }
 }
+
+// How far past what is shown a segment keeps its ends.
+const FAR: f32 = 131_072.0;
 
 /// A stroked straight segment: its two ends, half its width and its cap,
 /// in the units it is drawn in. [`crate::DrawPrimitive::Line`] lowers to it,
@@ -546,6 +549,15 @@ pub struct LineFrame {
     pub half_length: f32,
 }
 
+impl LineFrame {
+    // Whether the segment is so long that an `f32` no longer holds its middle
+    // to 1/64 of a unit, from which a renderer measures it.
+    #[inline]
+    pub(crate) fn is_far(&self) -> bool {
+        self.half_length > FAR / 2.0
+    }
+}
+
 impl LineGeometry {
     /// The segment from `start` to `end` stroked with `stroke`.
     pub fn new(start: Point, end: Point, stroke: Stroke) -> Self {
@@ -572,7 +584,7 @@ impl LineGeometry {
 
     /// Whether a stroke `half_width` across on each side draws anything.
     pub(crate) fn width_draws(half_width: f32) -> bool {
-        half_width > 0.0 && half_width.is_finite()
+        is_finite_positive(half_width)
     }
 
     /// The midpoint, unit direction and half length coverage is measured
@@ -594,6 +606,37 @@ impl LineGeometry {
             direction,
             half_length: length * 0.5,
         }
+    }
+
+    // The part of a far segment within `FAR` of `rect`; `None` where it stays
+    // outside. An end inside stays as it is.
+    #[inline(never)]
+    pub(crate) fn near_part(&self, rect: Rect) -> Option<Self> {
+        let mut ends = [self.start, self.end].map(|end| [f64::from(end.x), f64::from(end.y)]);
+        for (axis, low, length) in [(0, rect.x, rect.width), (1, rect.y, rect.height)] {
+            let other = 1 - axis;
+            let low = f64::from(low - FAR);
+            let high = low + f64::from(length) + 2.0 * f64::from(FAR);
+            let [from, to] = ends;
+            if from[axis].max(to[axis]) < low || from[axis].min(to[axis]) > high {
+                return None;
+            }
+            for end in &mut ends {
+                let edge = end[axis].clamp(low, high);
+                if (low..=high).contains(&end[axis]) {
+                    continue;
+                }
+                let share = (edge - from[axis]) / (to[axis] - from[axis]);
+                *end = [edge; 2];
+                end[other] = from[other] + (to[other] - from[other]) * share;
+            }
+        }
+        let [start, end] = ends.map(|[x, y]| Point::new(x as f32, y as f32));
+        Some(Self {
+            start,
+            end,
+            ..*self
+        })
     }
 
     /// How far past each end the stroke reaches: half the width for round

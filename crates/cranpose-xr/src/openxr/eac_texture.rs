@@ -63,7 +63,7 @@ const FRAGMENT_EAC_SGSR_COMMON: &str = r"
 uniform vec4 clamp_bounds;
 uniform vec2 inv_tex_size;
 uniform float sharpness;
-vec3 sgsr_sample(vec2 pos) {
+vec3 sgsr_sample(vec2 pos, float amount) {
     vec2 lo = clamp_bounds.xy * y_scale;
     vec2 hi = clamp_bounds.zw * y_scale;
     vec2 p = pos * y_scale;
@@ -84,7 +84,7 @@ vec3 sgsr_sample(vec2 pos) {
     float gate = smoothstep(NOISE_FLOOR, NOISE_FLOOR * 3.0, contrast);
     float adapt = 1.0 - 0.35 * contrast;
     float avg = 0.25 * (b + d + f + h);
-    float gain = 0.65 * clamp(sharpness, 0.0, 2.0) * gate * adapt;
+    float gain = 0.65 * clamp(amount, 0.0, 2.0) * gate * adapt;
     float y = clamp(e + (e - avg) * gain, mn, mx);
     vec2 uv_p = clamp(pos, eye_clamp.xy, eye_clamp.zw) * uv_scale;
     vec2 cbcr = texture(uv_plane, uv_p).rg - vec2(1024.0 / 2047.0);
@@ -293,6 +293,7 @@ pub(crate) struct EacTexture {
     slots: [TextureSlot; TEXTURE_SLOTS],
     active: usize,
     allocated_size: Option<(u32, u32)>,
+    full_range: f32,
     plain: EacShader,
     foveated: Option<EacShader>,
     sgsr: Option<EacShader>,
@@ -316,6 +317,7 @@ impl EacTexture {
                 slots,
                 active: 0,
                 allocated_size: None,
+                full_range: 0.0,
                 plain,
                 foveated: None,
                 sgsr: None,
@@ -337,6 +339,47 @@ impl EacTexture {
         if width == 0 || height == 0 {
             return Err("compressed frame has zero extent".into());
         }
+        self.full_range = if frame.full_range() { 1.0 } else { 0.0 };
+        // SAFETY: the context is current, and `unit` is restored after `draw_slot`.
+        let (unit, slot_idx) = unsafe {
+            let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
+            let slot_idx = self.upload(gl, frame, dirty_mask);
+            (unit, slot_idx)
+        };
+        self.draw_slot(importer, slot_idx, (width, height), passes);
+        // SAFETY: the context is current and `unit` was queried above.
+        unsafe {
+            gl.active_texture(unit as u32);
+        }
+        Ok(())
+    }
+
+    // Redraws the currently uploaded active slot without re-uploading compressed blocks.
+    pub(crate) fn redraw(
+        &mut self,
+        importer: &ExternalTexture,
+        passes: &[Pass<'_>],
+    ) -> Result<(), String> {
+        let Some(size) = self.allocated_size else {
+            return Ok(());
+        };
+        if !self.slots[self.active].allocated {
+            return Ok(());
+        }
+        self.ensure_shaders(importer.gl(), passes)?;
+        self.draw_slot(importer, self.active, size, passes);
+        Ok(())
+    }
+
+    fn draw_slot(
+        &self,
+        importer: &ExternalTexture,
+        slot_idx: usize,
+        size: (u32, u32),
+        passes: &[Pass<'_>],
+    ) {
+        let gl = importer.gl();
+        let (width, height) = size;
         let (y_tex_w, y_tex_h) = CompressedFrame::y_tex_size(width, height);
         let (uv_tex_w, uv_tex_h) = CompressedFrame::uv_tex_size(width, height);
         let (buffer_w, buffer_h) = (width as f32, height as f32);
@@ -345,14 +388,12 @@ impl EacTexture {
             (buffer_w * 0.5) / uv_tex_w as f32,
             (buffer_h * 0.5) / uv_tex_h as f32,
         );
-        let full_range = if frame.full_range() { 1.0 } else { 0.0 };
+        let slot = &self.slots[slot_idx];
 
         // SAFETY: the context is current and every object belongs to it.
         unsafe {
             let array = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
-            let slot_idx = self.upload(gl, frame, dirty_mask);
-            let slot = &self.slots[slot_idx];
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(slot.y_tex));
             gl.bind_sampler(0, None);
@@ -388,7 +429,7 @@ impl EacTexture {
                 };
                 if let Some(shader) = shader {
                     bind_pass_uniforms(gl, &shader.base, &part, buffer_w, buffer_h, pass);
-                    gl.uniform_1_f32(shader.full_range.as_ref(), full_range);
+                    gl.uniform_1_f32(shader.full_range.as_ref(), self.full_range);
                     gl.uniform_2_f32(shader.y_scale.as_ref(), y_scale.0, y_scale.1);
                     gl.uniform_2_f32(shader.uv_scale.as_ref(), uv_scale.0, uv_scale.1);
                     gl.uniform_4_f32_slice(shader.eye_clamp.as_ref(), &eye_clamp);
@@ -405,7 +446,6 @@ impl EacTexture {
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.active_texture(unit as u32);
         }
-        Ok(())
     }
 
     pub(crate) fn destroy(self, importer: &ExternalTexture) {

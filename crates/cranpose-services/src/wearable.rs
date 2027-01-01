@@ -126,7 +126,7 @@ pub trait WearableLink: Send + Sync {
     fn open_url(&self, peer: &str, url: &str) -> Result<(), WearableError>;
 }
 
-static PLATFORM: ServiceRegistry<dyn WearableLink> = ServiceRegistry::new();
+static PLATFORM: ServiceRegistry<dyn WearableLink> = ServiceRegistry::declared("Use::wearable()");
 static RECEIVER: ServiceRegistry<dyn WearableReceiver> = ServiceRegistry::new();
 
 /// Installs the platform's link, or removes it with `None`; without one,

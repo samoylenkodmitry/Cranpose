@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use cranpose_ui_graphics::FxHashMap;
 
 use crate::{
-    instant_triangles::InstantBindings, lazy_resource::LazyGpuResource, render::ShapePipelineKey,
+    instant_triangles::InstantBindings,
+    lazy_resource::LazyGpuResource,
+    render::{PackedShapeKey, ShapePipelineKey},
     run_store::RunBufferMode,
 };
 
 type FixedPipelineKey = (wgpu::TextureFormat, &'static str);
-type ShapeSlotKey = (wgpu::TextureFormat, RunBufferMode, ShapePipelineKey);
+type ShapeSlotKey = (wgpu::TextureFormat, RunBufferMode, PackedShapeKey);
 
 #[derive(Default)]
 pub(crate) struct SharedDevicePipelines {
@@ -43,7 +45,7 @@ impl SharedDevicePipelines {
         let mut shapes = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(
             shapes
-                .entry((format, mode, key))
+                .entry((format, mode, key.into()))
                 .or_insert_with(|| Arc::new(OnceLock::new())),
         )
     }

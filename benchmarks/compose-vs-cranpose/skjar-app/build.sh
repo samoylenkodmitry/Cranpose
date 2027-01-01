@@ -14,8 +14,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "${1:?usage: build.sh CACHE}"
 cache=$(cd "$1" && pwd)
-odin_tag=dev-2026-12
-skjar_rev=b90ff06e9d24f6809529e678d8676af0720563ee
+odin_tag=dev-2026-12a
+skjar_rev=c55eb0dd4867b29ba6e4196651e2e0136a16dff9
 
 # The llvm-config of the newest LLVM Odin builds against (17 to 22), or none,
 # when build_odin.sh finds it alone. A newer default LLVM can sit beside an
@@ -47,7 +47,8 @@ if [[ ! -d $skjar/.git ]]; then
     git clone -q https://github.com/overyonder/skjar.git "$skjar"
 fi
 if [[ $(git -C "$skjar" rev-parse HEAD) != "$skjar_rev" ]]; then
-    git -C "$skjar" fetch -q origin
+    # By its hash: a rebased branch no longer holds the pinned commit.
+    git -C "$skjar" fetch -q origin "$skjar_rev"
     git -C "$skjar" checkout -q --detach "$skjar_rev"
 fi
 

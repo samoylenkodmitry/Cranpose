@@ -1,5 +1,5 @@
 use cranpose_liquid::{Glass, GlassDynamics, GlassMorph, LiquidColors, LiquidShape};
-use cranpose_ui_graphics::{Color, PlaceholderShape, Rect, ShaderPlaceholder};
+use cranpose_ui_graphics::{Color, PlaceholderShape, Rect, RoundedCornerShape, ShaderPlaceholder};
 
 fn placeholder(glass: &Glass, dynamics: GlassDynamics) -> ShaderPlaceholder {
     let colors = LiquidColors::dark(Color(0.0, 0.48, 1.0, 1.0));
@@ -94,4 +94,17 @@ fn a_compiling_morph_fills_around_all_its_shapes() {
             corner_radius: f32::MAX,
         })
     );
+}
+
+#[test]
+fn a_grouped_card_keeps_its_clip_while_the_glass_compiles() {
+    let corners = RoundedCornerShape::new(4.0, 16.0, 16.0, 0.0);
+    let shape = LiquidShape::Corners(corners);
+    let glass = Glass::regular().shape(shape);
+    let colors = LiquidColors::dark(Color::BLACK);
+    assert_eq!(shape.clip_shape(), corners);
+    for scale in [1.0, 1.5, 2.0] {
+        let effect = glass.backdrop_effect(&colors, scale, GlassDynamics::default());
+        assert_eq!(effect.placeholder_outline(), Some((WHOLE, corners)));
+    }
 }

@@ -17,6 +17,7 @@ pub(crate) use rare_chain_state::RareChainStates;
 mod clickable;
 mod const_modifier;
 pub(crate) mod coordinator_rect;
+mod double_click;
 mod drag_and_drop;
 mod draw_cache;
 mod element_match;
@@ -32,6 +33,7 @@ mod local;
 mod long_press;
 mod minimum_interactive;
 mod offset;
+mod own_indication;
 pub(crate) mod packed;
 pub(crate) mod packed_chain;
 mod padding;
@@ -54,7 +56,7 @@ mod z_index;
 
 pub(crate) use chain::{
     InPlaceReach, InPlaceUpdate, ModifierChainHandle, ModifierChainInspectorNode,
-    ModifierLocalsHandle, SharedParentData,
+    ModifierLocalsHandle, MountInvalidations, SharedParentData,
 };
 pub use const_modifier::__ConstModifier;
 pub(crate) use coordinator_rect::CoordinatorRect;
@@ -84,9 +86,7 @@ pub use graphics_layer::GlassMaterial;
 pub use kept_modifier::__kept_modifier;
 pub(crate) use kept_modifier::KeptModifiers;
 pub use key_input::KeyEventRoute;
-pub(crate) use local::{
-    ModifierLocalAncestorResolver, ModifierLocalSource, ModifierLocalToken, ResolvedModifierLocal,
-};
+pub(crate) use local::{ModifierLocalAncestorResolver, ModifierLocalToken, ResolvedModifierLocal};
 use local::{ModifierLocalConsumerElement, ModifierLocalProviderElement};
 pub use local::{ModifierLocalKey, ModifierLocalReadScope};
 pub use long_press::DragAfterLongPress;
@@ -95,19 +95,19 @@ pub use pointer_input::PointerInputScope;
 pub(crate) use resolved_modifiers::{DimensionConstraint, LayoutProperties, LayoutWeight};
 pub use resolved_modifiers::{ResolvedBackground, ResolvedModifiers};
 pub use rotary_input::RotaryInputModifierNode;
-pub(crate) use scroll::{RunningDragGesture, ScrollTarget};
+pub(crate) use scroll::{RunningDragGesture, ScrollTarget, TranslatedContentContextNode};
 #[cfg(feature = "test-helpers")]
 pub use scroll::{last_fling_velocity, reset_last_fling_velocity};
 use semantics::SemanticsElement;
 pub(crate) use semantics::SemanticsRequesterElement;
 pub use semantics::{SemanticsRequester, collect_semantics_from_modifier};
 pub use slices::{
-    DrawnText, ModifierNodeSlices, ModifierNodeSlicesDebugStats, ModifierSlicesRef,
-    OuterLayerSlice, SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,
+    DrawnText, InlineBackground, ModifierNodeSlices, ModifierNodeSlicesDebugStats,
+    ModifierSlicesRef, NodeSlices, NodeSlicesGuard, OuterLayerSlice, SliceTextRef,
+    collect_modifier_slices, collect_slices_from_modifier,
 };
 pub(crate) use slices::{
-    MultiSlice, SlicesSnapshot, SlicesSource, SlicesStorage, TextFieldSliceCollector,
-    collect_slices_aside, collect_text_field_slice,
+    MultiSlice, TextFieldSliceCollector, collect_text_field_slice, storage as slice_storage,
 };
 pub(crate) use window_root::WindowPopupLayer;
 pub use window_root::{

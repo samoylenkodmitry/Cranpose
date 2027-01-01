@@ -12,6 +12,9 @@ use cranpose_core::ProcessIds;
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::registry::Declaration;
+
 /// How a package's bytes are checked against what the release promised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DigestAlgorithm {
@@ -372,6 +375,8 @@ enum UpdaterSlot {
 }
 
 static PLATFORM_UPDATER: RwLock<UpdaterSlot> = RwLock::new(UpdaterSlot::Empty);
+#[cfg(not(target_arch = "wasm32"))]
+static DECLARATION: Declaration = Declaration::new("Use::update()");
 
 /// Enables the default [`crate::GitHubAppUpdater`] lazily when no explicit
 /// platform updater is installed.
@@ -391,7 +396,10 @@ fn active_app_updater() -> Option<AppUpdaterRef> {
 #[cfg(not(target_arch = "wasm32"))]
 fn active_app_updater() -> Option<AppUpdaterRef> {
     match &*PLATFORM_UPDATER.read() {
-        UpdaterSlot::Empty => return None,
+        UpdaterSlot::Empty => {
+            DECLARATION.name_missing();
+            return None;
+        }
         UpdaterSlot::Installed(updater) => return Some(Arc::clone(updater)),
         UpdaterSlot::DefaultGitHub => {}
     }

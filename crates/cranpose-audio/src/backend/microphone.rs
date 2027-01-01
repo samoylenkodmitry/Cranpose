@@ -89,7 +89,7 @@ pub trait AudioSource: Send + Sync {
 /// [`MicrophonePermission::Granted`]); otherwise this opens nothing and returns
 /// [`AudioError::NotAllowed`]. The stream readies the platform's audio for recording with
 /// [`prepare_microphone()`] and keeps it readied while it runs. A build without a backend for the
-/// target returns [`AudioError::Unsupported`]: the backends are the ones of [`super::open`].
+/// target (or registered via [`super::set_platform_input`]) returns [`AudioError::Unsupported`].
 pub fn open_microphone(
     recorder: Box<dyn Recorder>,
     preset: InputPreset,
@@ -97,7 +97,7 @@ pub fn open_microphone(
     if microphone_permission() != MicrophonePermission::Granted {
         return Err(AudioError::NotAllowed);
     }
-    if !super::is_compiled() {
+    if !super::is_input_compiled() {
         return Err(AudioError::Unsupported);
     }
     let prepared = prepare_microphone().map_err(AudioError::Backend)?;
@@ -151,6 +151,9 @@ fn open_platform(
     recorder: Box<dyn Recorder>,
     preset: InputPreset,
 ) -> Result<Box<dyn AudioSource>, AudioError> {
+    if let Some(custom) = super::platform_input() {
+        return custom.open(recorder, preset);
+    }
     #[cfg(all(feature = "aaudio", target_os = "android"))]
     {
         return super::aaudio::open_microphone(recorder, preset);

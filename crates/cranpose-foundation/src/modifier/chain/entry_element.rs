@@ -38,6 +38,17 @@ impl EntryElement {
         }
     }
 
+    #[inline]
+    pub(super) fn matches_node_type(&self, node_type: TypeId) -> bool {
+        match self {
+            Self::InNode(held) => held.node_type() == node_type,
+            Self::Kept(element) => matches!(
+                element.maker(),
+                ElementMaker::Node(maker) if maker.node_type() == node_type
+            ),
+        }
+    }
+
     pub(super) fn view<'a>(
         &'a self,
         node: &'a RefCell<dyn ModifierNode>,
@@ -78,6 +89,18 @@ enum Held<'a> {
 }
 
 impl<'a> HeldElement<'a> {
+    pub(super) fn of_node(
+        held: NodeHeld,
+        node: &'a RefCell<dyn ModifierNode>,
+        capabilities: NodeCapabilities,
+    ) -> Self {
+        Self(Held::Node {
+            held,
+            node,
+            capabilities,
+        })
+    }
+
     pub(super) fn of_words(fns: &'static PlainFns, words: &'a [u32]) -> Self {
         Self(Held::Plain { fns, words })
     }

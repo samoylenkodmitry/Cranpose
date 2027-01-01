@@ -3,7 +3,8 @@ use core::{
     ops,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("Immediate size {0} overflows the bitmask")]
 pub struct ImmediateSlotsOverflowError(pub u64);
 

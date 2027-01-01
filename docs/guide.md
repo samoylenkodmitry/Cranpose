@@ -32,6 +32,8 @@ Effects manage tasks and resources for the lifetime of a composable.
 Start with **Get started** for a new app. **Compose integration** adds Rust UI
 to an Android Compose app. **Native views** adds platform controls to Rust UI.
 **Game engines** puts a game engine's scene in Rust UI, or Rust UI over a game.
+[Services and patterns](services.md) lists what an app can do with files, video,
+the camera, notifications and other services, by task.
 
 ## Get started
 
@@ -54,7 +56,7 @@ cargo run --features desktop,renderer-wgpu
 ```
 
 The starter holds the shared Rust UI and the build files of each platform: Gradle files for Android, scripts for iOS and a build script for the web. Replace the sample screens in `src/screens`. Keep data access in
-`src/data` and screen models in `src/presentation`.
+`src/data` and screen models in `src/presentation`. Follow [app_architecture.md](app_architecture.md) for ViewModel/Flow layering, lints, CI, releases and `cranpose-build`.
 
 ### Preview in the IDE
 
@@ -498,7 +500,7 @@ Build a release page with [cranpose-build](https://github.com/samoylenkodmitry/c
 cranpose-build build --platform web --release
 ```
 
-It builds the module with wasm-pack and opens the page in headless Chrome. Chrome draws the first screen at a phone's viewport and at a desktop's, on WebGL and on WebGPU where Chrome has it. The build records the pipelines of that first screen. It then builds the module again with those pipelines embedded. As it starts, the page builds the pipelines recorded at the size nearest its canvas. The browser compiles them while the page composes its first screen. The first frame then waits for no compile. On a Mate 20 X on WebGL, the first screen of a heavy page showed about 0.3 s sooner. On an Apple M5 on WebGPU with no shader cached, it showed about 0.15 s sooner. The build also writes `pkg/first_screen_glsl.txt`: the exact GLSL of each WebGL stage of that first screen. The program `cranpose-first-screen-glsl` of the app's own Cranpose version writes it. A page on WebGL fetches the file as it loads and compiles each first-screen program from its own GLSL. The file names the page's canvas. The page then makes the WebGL context of that canvas and links the programs of its first screen while the browser still reads the WebAssembly. A shape program compiled and linked on a Mate 20 X in 36-38 ms from its exact GLSL, against 53-56 ms from its template. The build writes the page directory to the `application` directory under `dist/cranpose/web/release`. It holds the HTML page, `pkg/` and the assets. `CHROME` names the Chrome executable when it is not in a usual place. Without Chrome, the build keeps the page it built first.
+It builds the module with wasm-pack and opens the page in headless Chrome. Chrome draws the first screen at a phone's viewport. It draws it at a desktop's on a dense screen and on a plain one too. Each run is made on WebGL and on WebGPU where Chrome has it. The build records the pipelines of that first screen. It then builds the module again with those pipelines embedded. As it starts, the page builds the pipelines recorded at the size nearest its canvas. The browser compiles them while the page composes its first screen. The first frame then waits for no compile. On a Mate 20 X on WebGL, the first screen of a heavy page showed about 0.3 s sooner. On an Apple M5 on WebGPU with no shader cached, it showed about 0.15 s sooner. The build also writes `pkg/first_screen_glsl.txt`: the exact GLSL of each WebGL stage of that first screen. The program `cranpose-first-screen-glsl` of the app's own Cranpose version writes it. A page on WebGL fetches the file as it loads and compiles each first-screen program from its own GLSL. The file names the page's canvas. The page then makes the WebGL context of that canvas and links the programs of its first screen while the browser still reads the WebAssembly. A shape program compiled and linked on a Mate 20 X in 36-38 ms from its exact GLSL, against 53-56 ms from its template. Both files hold the app's own shaders too: each runtime shader and each scene material that the first whole picture draws with. The page compiles them while the browser still reads the WebAssembly. A shader that first draws in a later picture compiles then. On WebGPU a first visit does the same from `pkg/first_screen_webgpu.json`, on Android from version 12 on. The build writes the page directory to the `application` directory under `dist/cranpose/web/release`. It holds the HTML page, `pkg/` and the assets. `CHROME` names the Chrome executable when it is not in a usual place. Without Chrome, the build keeps the page it built first.
 
 ### Get the optimizations of the measured apps
 
@@ -542,6 +544,9 @@ the settings of Cranpose's measured apps as recommendations:
 | The `release-log-info` feature of `cranpose` for Android | Benchmark app | Set |
 | R8 (`isMinifyEnabled = true`) in the Android release build type | Benchmark app | Not set |
 | `opt-level = 3` for `cranpose-wgpu` and `cranpose-naga` in `[profile.dev]` | Desktop demo | Not set |
+
+Cargo skips `lto` for a library that is `cdylib` and `rlib` at once, as the
+library of this guide is. Its Android library then links without `lto`.
 
 `release-log-info` compiles the debug and trace log calls out of release
 builds. The logger that Cranpose installs on Android prints Info and above, so
@@ -1567,7 +1572,7 @@ fn FocusedCamera() {
 }
 ```
 
-Declare camera access in the platform manifest, as described in **Platform services**.
+Declare `Use::camera("...")` in the build script, as described in **Platform services**.
 Use `LifecycleStartEffect` with `on_stop_or_dispose` for work allowed while the UI
 remains visible.
 
@@ -2882,12 +2887,43 @@ draws the image another way. `ImageRequest::max_size` sets the decode size.
 
 The image decodes on a worker thread. All images share one memory cache. The bytes of decoded pixels bound it. They also share a disk cache with a size limit in the application's cache folder. `ImageLoader::new` makes a loader with other limits. The requests of one image share one download. A request stops its download when all its composables have left. `ImageRequest::new` also takes `file://` URLs and file paths. `ImageRequest::bytes` decodes bytes that the app holds, such as a picked file.
 
+### Play or scrub a video
+
+`VideoPlayer` plays a file or a stream with its controls. A `Player` with a `PlayerSurface` shows the picture alone, for a preview or a time line of the app's own. Both need the `video` feature of `cranpose`:
+
+```rust
+use cranpose::prelude::*;
+
+#[composable]
+fn Film(path: std::path::PathBuf) {
+    let player = rememberPlayer();
+    let film = player.clone();
+    LaunchedEffect(path.clone(), async move |_| {
+        film.set_media_item(MediaItem::new(uri_for_path(&path)));
+        film.prepare();
+        film.play();
+    });
+    VideoPlayer(
+        player,
+        Modifier::empty().fill_max_size(),
+        VideoPlayerSpec::default(),
+        || {},
+        || {},
+    );
+}
+```
+
+The first closure draws the shutter that covers the player until the first picture. The second one adds buttons.
+`Player::seek_to` moves the picture, also while the player is paused.
+[Preview a video or scrub a timeline](services.md#preview-a-video-or-scrub-a-timeline) shows a silent preview that follows the finger.
+
 ### Show a video stream
 
-`VideoDecoder` decodes H.264 and HEVC on the platform's hardware: through VideoToolbox on macOS and iOS,
-and through `MediaCodec` on Android. The app feeds it access units from one thread. `PlayerSurface` draws
-the pictures in the layout, scaled by a `ContentScale`. It needs the `video` feature of `cranpose`, which
-`cranpose-xr` turns on for its apps.
+`VideoDecoder` is for an app that receives encoded pictures itself, such as a remote desktop or a video call.
+It decodes H.264 and HEVC on the platform's hardware: through VideoToolbox on macOS and iOS, `MediaCodec` on
+Android, Media Foundation on Windows, VA-API on Linux and WebCodecs in a browser. The app feeds it access units
+from one thread. `PlayerSurface` draws the pictures in the layout, scaled by a `ContentScale`. It needs the
+`video` feature of `cranpose`, which `cranpose-xr` turns on for its apps.
 
 ```rust
 use cranpose::prelude::*;
@@ -2926,15 +2962,19 @@ thread of its own and never from the frame loop. `DecoderStats::refused` counts 
 decoder never saw breaks the pictures after it until the next keyframe, so send the unit again or ask the
 sender for a keyframe.
 
-`PlayerSurface` draws on macOS and iOS through Metal and on Android through Vulkan. Android needs a
-Vulkan device with the hardware buffer import extensions. With the `video` feature, the app's own device
+`PlayerSurface` draws on macOS and iOS through Metal, on Android and Linux through Vulkan, on Windows through
+Direct3D 12 and in a browser. Android needs a Vulkan device with the hardware buffer import extensions. With the `video` feature, the app's own device
 has them on Android 8 and later where the driver offers them. Without it, the device opens with no import
-work. It draws nothing where Android renders with OpenGL ES. No other platform has a decoder.
+work. It draws nothing where Android renders with OpenGL ES, on a watch and on CranOS. `video_surface_supported()`
+tells whether a build can draw a video.
 
 ### Use the camera
 
 Android and iOS supply camera backends. macOS needs `cranpose/camera-desktop` and a signed app bundle.
-Declare the camera permission or usage description in the app package.
+Declare `Use::camera("...")` in the build script and hand the generated `CAPABILITIES` to the
+launcher, as [Cranpose Capabilities](../crates/cranpose-capabilities/README.md) describes. The
+declaration writes the permission or the usage description. An app on Android, iOS or macOS
+carries the camera backend only with it.
 Check `camera_supported()`. Handle errors from `start_camera()`.
 
 - `DisposableEffect` starts and stops the camera with the screen.
@@ -3035,26 +3075,15 @@ This pattern plays two pulses with a 40-millisecond pause.
 
 ### Find a service
 
-`cranpose::prelude::*` includes the service APIs:
+[Services and patterns](services.md) lists every task with its search terms, its Cargo feature, the calls to start with and the line for the build script:
 
-- **HTTP:** `local_http_client`, `HttpClient`, `HttpRequest`.
-- **URLs:** `local_uri_handler`.
-- **Documents:** `rememberOpenFileLauncher`, `rememberSaveDocumentLauncher`, `rememberExportFileLauncher`, `ContentHandle`.
-- **Share:** `local_share_sheet`, `ShareContent`.
-- **Receive shared content:** `rememberIncomingContent`.
-- **Links that open the app:** `rememberOpenedLinks`. `cranpose-navigation` adds `BindDeepLinks`.
-- **Preferences and directories:** `preferences`, `application_directories`.
-- **Notifications:** `local_notifier`.
-- **Camera:** `rememberCameraState`, `rememberCameraFrames`, `capture_camera_still`.
-- **Media and audio:** `open_media`, `play_media`, `audio`. `set_media_metadata` sets what the system media controls show: the title, the artist, the album and the cover. `observe_media_metadata` follows them.
-- **Haptics:** `default_haptics`, `HapticPattern`.
-- **Lifecycle:** `rememberLifecycleState`, `cranpose::LifecycleEffect`.
-- **Display power:** `cranpose::KeepScreenOn`.
-- **System bar icons over the app:** `SystemBarAppearance`, `SystemBarIcons`. A `LiquidTheme` with a fixed scheme asks for matching icons. `SystemBarAppearance` wins over it.
-- **Purchases:** `purchases`, `rememberStoreState`, `rememberPurchaseEvents`.
+- [Files and content](services.md#files-and-content): pick, save and share files, take what another app shares, keep settings.
+- [Pictures, sound and video](services.md#pictures-sound-and-video): play and [scrub a video](services.md#preview-a-video-or-scrub-a-timeline), play and record sound, use the camera, load images.
+- [Device and system](services.md#device-and-system): links, notifications, location, contacts, passkeys, power.
+- [Network and accounts](services.md#network-and-accounts): HTTP, sockets, purchases, app updates.
+- [Desktop](services.md#desktop): tray icons, menus, global shortcuts, web views.
 
-Check [target support](capability_parity.md). Handle support results and operation errors.
-See the [services API](https://docs.rs/cranpose-services/latest/cranpose_services/) for signatures.
+Look the task up there before you add a dependency or write platform code. Handle support results and operation errors.
 
 ## Layout and lists
 
@@ -3978,42 +4007,6 @@ LiquidTextMenu(
 );
 ```
 
-#### TextSelectionMenu
-
-Connect the standard selection actions to the editor. The editor owns clipboard access and the selected range.
-
-```rust
-#[composable]
-fn EditorSelectionMenu(
-    anchor: MenuAnchor,
-    copy: impl Fn() + 'static,
-    cut: impl Fn() + 'static,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-) {
-    TextSelectionMenu(anchor, true, true, true, copy, cut, paste, select_all);
-}
-```
-
-#### CaretActionMenu
-
-Expose paste, select-all, undo and redo for a collapsed selection.
-
-```rust
-#[composable]
-fn EditorCaretMenu(
-    anchor: MenuAnchor,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-    undo: impl Fn() + 'static,
-    redo: impl Fn() + 'static,
-) {
-    CaretActionMenu(
-        anchor, true, true, true, true, paste, select_all, undo, redo,
-    );
-}
-```
-
 ## Liquid components
 
 Liquid provides a theme and controls for glass interfaces in the style of Apple's.
@@ -4140,7 +4133,7 @@ Card(Modifier::empty().padding(16.0), || {
 });
 ```
 
-`LiquidCard` is the implementation behind `Card`. `GlassSurface` accepts an explicit `Glass` material.
+`LiquidCard` is the implementation behind `Card`. `GlassSurface` accepts an explicit `Glass` material: `Glass::regular()` is the glass of an iOS button, `Glass::clear()` blurs less, and `Glass::frosted()` bends nothing at its edge.
 
 #### LiquidListSection
 
@@ -4486,9 +4479,10 @@ SearchField(Modifier::empty().fill_max_width(), query, "Search books");
 #### LiquidNavBar
 
 Collapse the title as the content scrolls. Share the `ScrollState` with the content.
-Place the bar after the content in a `Box`: the bar frosts the content that scrolls under it.
-A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. Its frost then covers the status bar too.
-`LiquidScrollEdgeEffect` with `LiquidScrollEdgeEffectStyle::Bar` draws the same frost under a bar of your own.
+Place the bar after the content in a `Box`: the content that scrolls under it blurs and fades into the `background` color of the theme.
+A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. The fade then covers the status bar too.
+`with_edge_style(LiquidScrollEdgeEffectStyle::Bar)` draws the frost of `UINavigationBar` with a hairline under it.
+`LiquidScrollEdgeEffect` draws the same styles under a bar of your own.
 
 ```rust preview=nav_bar
 use cranpose::liquid::prelude::*;

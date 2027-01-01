@@ -14,7 +14,6 @@ pub(crate) struct EnvironmentLocals {
     pub(crate) announcer: OnceCell<CompositionLocal<crate::Announcer>>,
     pub(crate) modal_depth: OnceCell<CompositionLocal<usize>>,
     pub(crate) lazy_item_key: OnceCell<CompositionLocal<Option<u64>>>,
-    pub(crate) bring_into_view: OnceCell<CompositionLocal<Option<crate::BringIntoViewResponder>>>,
     pub(crate) nested_scroll:
         OnceCell<CompositionLocal<Option<crate::nested_scroll::NestedScrollParent>>>,
     pub(crate) focus_within:
@@ -56,7 +55,6 @@ impl EnvironmentLocals {
             announcer: OnceCell::new(),
             modal_depth: OnceCell::new(),
             lazy_item_key: OnceCell::new(),
-            bring_into_view: OnceCell::new(),
             nested_scroll: OnceCell::new(),
             focus_within: OnceCell::new(),
             shared_transition: OnceCell::new(),
@@ -97,11 +95,12 @@ pub(crate) fn cached_local<T: Clone>(
 pub(crate) fn current_optional_local<T: Clone + 'static>(
     cell: impl FnOnce(&EnvironmentLocals) -> &OnceCell<CompositionLocal<Option<T>>>,
 ) -> Option<T> {
-    crate::thread_state::with_environment(|locals| {
-        let local = cell(locals).get()?;
+    crate::thread_state::try_with(|state| {
+        let local = cell(&state.environment).get()?;
         if matches!(cranpose_core::current_local_stack_stamp(), Some((0, _))) {
             return None;
         }
         local.current()
     })
+    .flatten()
 }

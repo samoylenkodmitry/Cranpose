@@ -1,13 +1,12 @@
 use cranpose_render_common::{
-    glyph_mask::GlyphMaskCache,
-    text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
-    text_fonts::TextFonts,
-    text_raster::TextRasterRequest,
+    glyph_mask::GlyphMaskCache, text_fonts::TextFonts, text_raster::TextRasterRequest,
 };
 use cranpose_ui::text::{
     AnnotatedString, FontFamily, SpanStyle, TextLayoutOptions, TextStyle, TextUnit,
 };
 use cranpose_ui_graphics::{Color, Rect};
+
+use crate::atlas_glyphs::{AtlasGlyph, atlas_glyphs};
 
 fn fonts() -> TextFonts {
     TextFonts::from_fonts_or_default(&[
@@ -38,8 +37,7 @@ fn drawn(text: &str) -> Vec<AtlasGlyph> {
         cranpose_ui::text::prepare_text_layout(&text, &style, TextLayoutOptions::default(), None)
     });
     let mut cache = GlyphMaskCache::with_capacity_at_least_one(128);
-    let mut output = Vec::new();
-    collect_solid_text_atlas_run(
+    atlas_glyphs(
         TextRasterRequest::new(
             &prepared.layout,
             &text,
@@ -54,10 +52,8 @@ fn drawn(text: &str) -> Vec<AtlasGlyph> {
             1.0,
         ),
         &mut cache,
-        &mut output,
     )
-    .expect("multilingual text uses the glyph atlas");
-    output
+    .expect("multilingual text uses the glyph atlas")
 }
 
 #[test]

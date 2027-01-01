@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use cranpose_text::{FontHinting, FontSynthesis, GlyphId, TextLayout, Typeface};
+use cranpose_text::{FontHinting, FontSynthesis, GlyphId, PlainRunGlyphs, TextLayout, Typeface};
 use cranpose_ui::{
     Brush, Color,
     text::{
@@ -11,7 +11,7 @@ use cranpose_ui::{
         TextDrawStyle, TextStyle,
     },
 };
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{float::is_finite_positive, whole};
 use smallvec::SmallVec;
 
 use crate::{
@@ -32,6 +32,11 @@ pub struct StyledTextRef<'a> {
 impl StyledTextRef<'_> {
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn is_plain(&self) -> bool {
+        self.span_styles.is_empty()
     }
 
     // The offsets where a span starts or ends, with the text's ends.
@@ -100,6 +105,66 @@ pub(crate) fn visit_span_styles(
     }
 }
 
+// How the glyphs of a span are drawn into their masks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlyphDrawing {
+    // The stroke width of stroked text, in layout pixels.
+    pub(crate) stroke: Option<f32>,
+    weight: FontWeight,
+    style: FontStyle,
+    synthesis: FontSynthesis,
+    hinting: FontHinting,
+}
+
+impl GlyphDrawing {
+    pub(crate) fn of(style: &SpanStyle, hinting: FontHinting) -> Self {
+        Self {
+            stroke: match style.draw_style {
+                Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width) => Some(width),
+                _ => None,
+            },
+            weight: style.font_weight.unwrap_or_default(),
+            style: style.font_style.unwrap_or_default(),
+            synthesis: style.font_synthesis.unwrap_or(FontSynthesis::All),
+            hinting,
+        }
+    }
+
+    // The key of the masks that glyphs of `typeface` are drawn into this way,
+    // at `size` device pixels per em and `scale` device pixels a layout pixel,
+    // for glyph 0: stroked, and with the bold and italic Compose synthesizes
+    // for a face that lacks them.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn mask_key(&self, typeface: &Typeface, size: f32, scale: f32) -> GlyphMaskKey {
+        let synthesis = typeface.synthesis(self.weight, self.style, self.synthesis);
+        let raster = GlyphRaster {
+            stroke: self.stroke.map(|width| width * scale),
+            embolden: if synthesis.bold {
+                size * fake_bold_ratio(size)
+            } else {
+                0.0
+            },
+            skew: if synthesis.italic {
+                FAKE_ITALIC_SKEW
+            } else {
+                0.0
+            },
+            hinting: self.hinting,
+        };
+        GlyphMaskKey::of(typeface, GlyphId(0), size, raster)
+    }
+}
+
+// The shadow that `style` draws, `None` for one that shows nothing.
+pub(crate) fn drawn_shadow(style: &SpanStyle) -> Option<Shadow> {
+    style.shadow.filter(|shadow| shadow.color.3 > 0.0)
+}
+
+// What the alpha of the brush of `style` is multiplied by.
+pub(crate) fn brush_alpha(style: &SpanStyle) -> f32 {
+    style.alpha.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
 /// What a span of a text paints its glyphs with.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SpanPaint {
@@ -107,12 +172,7 @@ pub(crate) struct SpanPaint {
     // What the brush's alpha is multiplied by.
     pub(crate) alpha: f32,
     pub(crate) shadow: Option<Shadow>,
-    // The stroke width of stroked text, in layout pixels.
-    pub(crate) stroke: Option<f32>,
-    weight: FontWeight,
-    style: FontStyle,
-    synthesis: FontSynthesis,
-    hinting: FontHinting,
+    pub(crate) drawing: GlyphDrawing,
     // The color of the text before its layer's paint, black under a gradient:
     // a color glyph draws in its opacity, and the parts of it that a font
     // leaves to the text in the color.
@@ -123,9 +183,9 @@ pub(crate) struct SpanPaint {
 impl SpanPaint {
     // The paint of a span in `style`, glyphs whose style names no color in
     // `fallback`.
-    pub(crate) fn of(style: &SpanStyle, fallback: Color) -> Self {
+    pub(crate) fn of(style: &SpanStyle, fallback: Color, hinting: FontHinting) -> Self {
         let (brush, alpha) = match &style.brush {
-            Some(brush) => (brush.clone(), style.alpha.unwrap_or(1.0).clamp(0.0, 1.0)),
+            Some(brush) => (brush.clone(), brush_alpha(style)),
             None => (Brush::solid(style.resolve_foreground_color(fallback)), 1.0),
         };
         #[cfg(feature = "color-glyphs")]
@@ -136,17 +196,8 @@ impl SpanPaint {
         Self {
             brush,
             alpha,
-            shadow: style.shadow.filter(|shadow| shadow.color.3 > 0.0),
-            stroke: match style.draw_style {
-                Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
-                    Some(width)
-                }
-                _ => None,
-            },
-            weight: style.font_weight.unwrap_or_default(),
-            style: style.font_style.unwrap_or_default(),
-            synthesis: style.font_synthesis.unwrap_or(FontSynthesis::All),
-            hinting: FontHinting::None,
+            shadow: drawn_shadow(style),
+            drawing: GlyphDrawing::of(style, hinting),
             #[cfg(feature = "color-glyphs")]
             text_color,
         }
@@ -170,35 +221,48 @@ impl SpanPaint {
         }
     }
 
-    // The color of a solid paint, `None` for a gradient.
-    pub(crate) fn solid_color(&self) -> Option<Color> {
-        match self.brush {
-            Brush::Solid(color) => Some(Color(color.0, color.1, color.2, color.3 * self.alpha)),
-            _ => None,
-        }
+    // Whether the paint is one color, with no shadow.
+    pub(crate) fn is_solid(&self) -> bool {
+        matches!(self.brush, Brush::Solid(_)) && self.shadow.is_none()
     }
+}
 
-    // The key of the masks that this paint draws glyphs of `typeface` with,
-    // at `size` device pixels per em and `scale` device pixels a layout pixel,
-    // for glyph 0: stroked, and with the bold and italic Compose synthesizes
-    // for a face that lacks them.
-    pub(crate) fn mask_key(&self, typeface: &Typeface, size: f32, scale: f32) -> GlyphMaskKey {
-        let synthesis = typeface.synthesis(self.weight, self.style, self.synthesis);
-        let raster = GlyphRaster {
-            stroke: self.stroke.map(|width| width * scale),
-            embolden: if synthesis.bold {
-                size * fake_bold_ratio(size)
-            } else {
-                0.0
-            },
-            skew: if synthesis.italic {
-                FAKE_ITALIC_SKEW
-            } else {
-                0.0
-            },
-            hinting: self.hinting,
+// The paint of a span that draws in one color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SolidPaint {
+    pub(crate) color: Color,
+    pub(crate) drawing: GlyphDrawing,
+}
+
+impl SolidPaint {
+    // The paint of a span in `style` of `request`'s text: the color of its
+    // `SpanPaint`. `None` for a gradient, a shadow or a stroke.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(crate) fn of(
+        style: &SpanStyle,
+        request: &TextRasterRequest<'_>,
+        hinting: FontHinting,
+    ) -> Option<Self> {
+        let (color, alpha) = match &style.brush {
+            None => (
+                style.color.unwrap_or(request.fallback_color),
+                style.alpha.map_or(1.0, |alpha| alpha.clamp(0.0, 1.0)),
+            ),
+            Some(Brush::Solid(color)) => (*color, brush_alpha(style)),
+            Some(_) => return None,
         };
-        GlyphMaskKey::of(typeface, GlyphId(0), size, raster)
+        let drawing = GlyphDrawing::of(style, hinting);
+        if drawing.stroke.is_some()
+            || drawn_shadow(style)
+                .is_some_and(|shadow| request.layer_paint.color(shadow.color).3 > 0.0)
+        {
+            return None;
+        }
+        let color = request.layer_paint.color(color);
+        Some(Self {
+            color: Color(color.0, color.1, color.2, color.3 * alpha),
+            drawing,
+        })
     }
 }
 
@@ -217,9 +281,16 @@ fn fake_bold_ratio(size: f32) -> f32 {
 }
 
 /// The paints of a text's spans, by the text they cover.
-#[derive(Default)]
-pub(crate) struct SpanPaints {
-    paints: SmallVec<[(Range<usize>, SpanPaint); 2]>,
+pub(crate) struct SpanPaints<P = SpanPaint> {
+    paints: SmallVec<[(Range<usize>, P); 2]>,
+}
+
+impl<P> Default for SpanPaints<P> {
+    fn default() -> Self {
+        Self {
+            paints: SmallVec::new(),
+        }
+    }
 }
 
 impl SpanPaints {
@@ -228,21 +299,31 @@ impl SpanPaints {
     // `hinting` says. The caller's list fills in place: one built here would
     // move out whole, as the visit borrows it.
     pub(crate) fn fill(&mut self, request: TextRasterRequest<'_>, hinting: FontHinting) {
-        let paints = &mut self.paints;
-        paints.clear();
+        self.paints.clear();
         visit_span_styles(request.text, request.style, |range, merged| {
-            let mut paint =
-                SpanPaint::of(merged, request.fallback_color).painted(request.layer_paint);
-            paint.hinting = hinting;
-            match paints.last_mut() {
-                Some((last, last_paint)) if *last_paint == paint => last.end = range.end,
-                _ => paints.push((range, paint)),
-            }
+            let paint = SpanPaint::of(merged, request.fallback_color, hinting);
+            self.push(range, paint.painted(request.layer_paint));
         });
     }
 
+    // Whether every span paints with `test` true.
+    pub(crate) fn all(&self, test: impl Fn(&SpanPaint) -> bool) -> bool {
+        self.paints.iter().all(|(_, paint)| test(paint))
+    }
+}
+
+impl<P: PartialEq> SpanPaints<P> {
+    // Adds the span after the last one, or lengthens that one when it paints
+    // alike.
+    pub(crate) fn push(&mut self, range: Range<usize>, paint: P) {
+        match self.paints.last_mut() {
+            Some((last, last_paint)) if *last_paint == paint => last.end = range.end,
+            _ => self.paints.push((range, paint)),
+        }
+    }
+
     // The span of the character at `offset` and its paint.
-    pub(crate) fn span_at(&self, offset: usize) -> (&Range<usize>, &SpanPaint) {
+    pub(crate) fn span_at(&self, offset: usize) -> (&Range<usize>, &P) {
         let at = self
             .paints
             .partition_point(|(range, _)| range.end <= offset)
@@ -252,107 +333,147 @@ impl SpanPaints {
     }
 
     // The sole span's paint when the whole text shares one style.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn single(&self) -> Option<&SpanPaint> {
+    pub(crate) fn single(&self) -> Option<&P> {
         match self.paints.as_slice() {
             [(_, paint)] => Some(paint),
             _ => None,
         }
     }
+}
 
-    // Whether every span paints with `test` true.
-    pub(crate) fn all(&self, test: impl Fn(&SpanPaint) -> bool) -> bool {
-        self.paints.iter().all(|(_, paint)| test(paint))
+// Visits each glyph of plain `glyphs` at whole device pixels on baseline `y`.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub(crate) fn draw_plain_run_default(
+    glyphs: PlainRunGlyphs<'_>,
+    scale: f32,
+    y: i32,
+    mut draw: impl FnMut(GlyphId, (i32, i32)),
+) -> bool {
+    for (glyph, x) in glyphs {
+        draw(glyph, (whole::round_to_i32(x * scale), y));
+    }
+    true
+}
+
+// What draws a text's glyphs as `place_glyphs` places them, each in whole
+// device pixels from the text's top left corner.
+pub(crate) trait DrawGlyphs<'a> {
+    type Paint: PartialEq + 'a;
+    // What the glyphs of one span share in one typeface and size.
+    type Style;
+
+    // The style of the glyphs of `typeface` that `paint` paints, at `size`
+    // device pixels per em and `scale` device pixels a layout pixel.
+    fn style(
+        &mut self,
+        paint: &'a Self::Paint,
+        typeface: &'a Typeface,
+        size: f32,
+        scale: f32,
+    ) -> Self::Style;
+
+    fn draw(&mut self, style: &Self::Style, typeface: &'a Typeface, glyph: GlyphId, at: (i32, i32));
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn draw_plain_run(
+        &mut self,
+        style: &Self::Style,
+        typeface: &'a Typeface,
+        glyphs: PlainRunGlyphs<'a>,
+        scale: f32,
+        y: i32,
+    ) -> bool {
+        draw_plain_run_default(glyphs, scale, y, |glyph, at| {
+            self.draw(style, typeface, glyph, at);
+        })
     }
 }
 
-// A glyph of a text placed in whole device pixels from the text's top left
-// corner.
-pub(crate) struct PlacedGlyph<'a> {
-    pub(crate) typeface: &'a Typeface,
-    pub(crate) key: GlyphMaskKey,
-    // The glyph's origin in whole device pixels from the text's top left
-    // corner.
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) paint: &'a SpanPaint,
+// Gives `to` each glyph of `lines` that `layout` draws at `scale` device
+// pixels a layout pixel, all in `paint`.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+pub(crate) fn place_single_paint_glyphs<'a, D: DrawGlyphs<'a>>(
+    layout: &'a TextLayout,
+    paint: &'a D::Paint,
+    scale: f32,
+    lines: Range<usize>,
+    mut to: D,
+) {
+    if lines.start == 0
+        && lines.end == 1
+        && let Some(run) = layout.single_plain_run()
+    {
+        let style = to.style(paint, run.typeface, run.size * scale, scale);
+        let fixed_y = whole::round_to_i32(run.baseline * scale);
+        if to.draw_plain_run(&style, run.typeface, run.glyphs, scale, fixed_y) {
+            return;
+        }
+    }
+    place_single_paint_many(layout, paint, scale, lines, &mut to);
 }
 
-#[inline]
-fn resolve_span<'a>(
-    paints: &'a SpanPaints,
-    span: &mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphMaskKey)>,
-    typeface: &Typeface,
-    (size, scale): (f32, f32),
-    offset: usize,
-) -> (&'a SpanPaint, GlyphMaskKey) {
-    match *span {
-        Some((range, paint, key)) if range.contains(&offset) => (paint, key),
-        _ => {
-            let (range, paint) = paints.span_at(offset);
-            let key = paint.mask_key(typeface, size, scale);
-            *span = Some((range, paint, key));
-            (paint, key)
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn place_single_paint_many<'a, D: DrawGlyphs<'a>>(
+    layout: &'a TextLayout,
+    paint: &'a D::Paint,
+    scale: f32,
+    lines: Range<usize>,
+    to: &mut D,
+) {
+    for line in lines {
+        for run in layout.glyph_runs(line) {
+            let typeface = run.typeface;
+            let size = run.size * scale;
+            let style = to.style(paint, typeface, size, scale);
+            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
+            if let Some(y) = fixed_y
+                && let Some(plain) = run.plain_glyphs()
+                && to.draw_plain_run(&style, typeface, plain, scale, y)
+            {
+                continue;
+            }
+            run.for_each_position(|glyph| {
+                let x = whole::round_to_i32(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
+                to.draw(&style, typeface, glyph.id, (x, y));
+            });
         }
     }
 }
 
-// Calls `visit` with each glyph `layout` draws, placed in whole device pixels
-// from the text's top left corner at `scale` device pixels a layout pixel, in
-// the paint `paints` give it.
-pub(crate) fn visit_placed_glyphs<'a>(
+// Gives `to` each glyph `layout` draws at `scale` device pixels a layout
+// pixel, in the paint `paints` give it.
+pub(crate) fn place_glyphs<'a, D: DrawGlyphs<'a>>(
     layout: &'a TextLayout,
-    paints: &'a SpanPaints,
+    paints: &'a SpanPaints<D::Paint>,
     scale: f32,
-    mut visit: impl FnMut(PlacedGlyph<'a>),
+    mut to: D,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
     let single_paint = paints.single();
     for line in 0..layout.line_count() {
         for run in layout.glyph_runs(line) {
+            let typeface = run.typeface;
             let size = run.size * scale;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let fixed_y = (!run.has_offsets())
-                    .then(|| whole::to_i32(whole::round(run.baseline() * scale)));
-                let fixed =
-                    single_paint.map(|paint| (paint, paint.mask_key(run.typeface, size, scale)));
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
-                run.for_each_position(|glyph| {
-                    let (paint, key) = match fixed {
-                        Some(fixed) => fixed,
-                        None => resolve_span(
-                            paints,
-                            &mut span,
-                            run.typeface,
-                            (size, scale),
-                            glyph.offset,
-                        ),
-                    };
-                    visit(PlacedGlyph {
-                        typeface: run.typeface,
-                        key: key.with_glyph(glyph.id),
-                        x: whole::to_i32(whole::round(glyph.x * scale)),
-                        y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
-                        paint,
-                    });
-                });
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
-                for glyph in run.positions() {
-                    let (paint, key) =
-                        resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset);
-                    visit(PlacedGlyph {
-                        typeface: run.typeface,
-                        key: key.with_glyph(glyph.id),
-                        x: whole::to_i32(whole::round(glyph.x * scale)),
-                        y: whole::to_i32(whole::round(glyph.y * scale)),
-                        paint,
-                    });
-                }
-            }
+            let fixed_y = (!run.has_offsets()).then(|| whole::round_to_i32(run.baseline() * scale));
+            let fixed = single_paint.map(|paint| to.style(paint, typeface, size, scale));
+            // The span of the glyph before.
+            let mut span: Option<(&Range<usize>, D::Style)> = None;
+            run.for_each_position(|glyph| {
+                let style = match &fixed {
+                    Some(style) => style,
+                    None => {
+                        span.take_if(|(range, _)| !range.contains(&glyph.offset));
+                        let (_, style) = span.get_or_insert_with(|| {
+                            let (range, paint) = paints.span_at(glyph.offset);
+                            (range, to.style(paint, typeface, size, scale))
+                        });
+                        style
+                    }
+                };
+                let x = whole::round_to_i32(glyph.x * scale);
+                let y = fixed_y.unwrap_or_else(|| whole::round_to_i32(glyph.y * scale));
+                to.draw(style, typeface, glyph.id, (x, y));
+            });
         }
     }
 }

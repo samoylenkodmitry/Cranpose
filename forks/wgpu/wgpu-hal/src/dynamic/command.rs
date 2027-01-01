@@ -22,11 +22,29 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     /// Dynamic version of [CommandEncoder::discard_encoding]
     unsafe fn discard_encoding(&mut self);
 
+    /// Dynamic version of [CommandEncoder::sets_aside]
+    fn sets_aside(&self) -> bool;
+
+    /// Dynamic version of [CommandEncoder::set_aside]
+    unsafe fn set_aside(&mut self) -> Box<dyn DynCommandBuffer>;
+
+    /// Dynamic version of [CommandEncoder::take_up]
+    unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>);
+
+    /// Dynamic version of [CommandEncoder::swap_aside]
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer);
+
+    /// Dynamic version of [CommandEncoder::end_aside]
+    unsafe fn end_aside(&mut self, buffer: &mut dyn DynCommandBuffer) -> Result<(), DeviceError>;
+
     /// Dynamic version of [CommandEncoder::end_encoding]
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError>;
 
     /// Dynamic version of [CommandEncoder::reset_all]
-    unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>);
+    unsafe fn reset_all(
+        &mut self,
+        command_buffers: &mut dyn Iterator<Item = Box<dyn DynCommandBuffer>>,
+    );
 
     /// Dynamic version of [CommandEncoder::transition_buffers]
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]);
@@ -298,6 +316,16 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
     );
 }
 
+/// The command buffer of the backend of `C` that `buffer` is.
+fn own_buffer<C: CommandEncoder>(
+    buffer: &mut dyn DynCommandBuffer,
+) -> &mut <C::A as Api>::CommandBuffer {
+    buffer
+        .as_any_mut()
+        .downcast_mut()
+        .expect("the command buffer is of another backend")
+}
+
 impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
     unsafe fn begin_encoding(&mut self, label: Label) -> Result<(), DeviceError> {
         unsafe { C::begin_encoding(self, label) }
@@ -305,6 +333,27 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
 
     unsafe fn discard_encoding(&mut self) {
         unsafe { C::discard_encoding(self) }
+    }
+
+    fn sets_aside(&self) -> bool {
+        C::sets_aside(self)
+    }
+
+    unsafe fn set_aside(&mut self) -> Box<dyn DynCommandBuffer> {
+        let buffer: Box<<C::A as Api>::CommandBuffer> = Box::new(unsafe { C::set_aside(self) });
+        buffer
+    }
+
+    unsafe fn take_up(&mut self, buffer: Box<dyn DynCommandBuffer>) {
+        unsafe { C::take_up(self, buffer.unbox()) }
+    }
+
+    unsafe fn swap_aside(&mut self, buffer: &mut dyn DynCommandBuffer) {
+        unsafe { C::swap_aside(self, own_buffer::<C>(buffer)) }
+    }
+
+    unsafe fn end_aside(&mut self, buffer: &mut dyn DynCommandBuffer) -> Result<(), DeviceError> {
+        unsafe { C::end_aside(self, own_buffer::<C>(buffer)) }
     }
 
     unsafe fn end_encoding(&mut self) -> Result<Box<dyn DynCommandBuffer>, DeviceError> {
@@ -315,8 +364,11 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
         })
     }
 
-    unsafe fn reset_all(&mut self, command_buffers: Vec<Box<dyn DynCommandBuffer>>) {
-        unsafe { C::reset_all(self, command_buffers.into_iter().map(|cb| cb.unbox())) }
+    unsafe fn reset_all(
+        &mut self,
+        command_buffers: &mut dyn Iterator<Item = Box<dyn DynCommandBuffer>>,
+    ) {
+        unsafe { C::reset_all(self, command_buffers.map(|cb| cb.unbox())) }
     }
 
     unsafe fn transition_buffers(&mut self, barriers: &[BufferBarrier<'_, dyn DynBuffer>]) {
@@ -473,22 +525,20 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
         &mut self,
         desc: &RenderPassDescriptor<dyn DynQuerySet, dyn DynTextureView>,
     ) -> Result<(), DeviceError> {
-        let color_attachments = desc
-            .color_attachments
-            .iter()
-            .map(|attachment| {
-                attachment
-                    .as_ref()
-                    .map(|attachment| attachment.expect_downcast())
-            })
-            .collect::<Vec<_>>();
+        let mut color_attachments = [const { None }; crate::MAX_COLOR_ATTACHMENTS];
+        let color_attachments = &mut color_attachments[..desc.color_attachments.len()];
+        for (attachment, dynamic) in color_attachments.iter_mut().zip(desc.color_attachments) {
+            *attachment = dynamic
+                .as_ref()
+                .map(|attachment| attachment.expect_downcast());
+        }
 
         let desc: RenderPassDescriptor<<C::A as Api>::QuerySet, <C::A as Api>::TextureView> =
             RenderPassDescriptor {
                 label: desc.label,
                 extent: desc.extent,
                 sample_count: desc.sample_count,
-                color_attachments: &color_attachments,
+                color_attachments,
                 depth_stencil_attachment: desc
                     .depth_stencil_attachment
                     .as_ref()

@@ -1,6 +1,6 @@
 use super::{
     Capture, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, HISTORY, Held,
-    PacketDamage, PresentedImage, SharedRects, Since,
+    PacketDamage, SharedRects, Since,
     captures::{collect, widen},
 };
 use crate::frame_packet::HeldWindow;
@@ -35,6 +35,9 @@ pub(crate) struct SwapchainHistory {
     // a second time: until it handed out that many, or one twice, the next
     // image may be one it never handed out, which holds no frame.
     images: u32,
+    // Whether the surface copies the picture it presented last into an image
+    // that holds none: every image but the first then comes with a picture.
+    copies: bool,
     cycled: bool,
     // The frames since the surface handed an image out a second time.
     reused: u32,
@@ -46,17 +49,46 @@ pub(crate) struct SwapchainHistory {
 }
 
 impl SwapchainHistory {
-    /// Starts a frame on the surface of `surface_epoch`: a new surface's
-    /// images hold none of the frames before.
-    pub(crate) fn begin(&mut self, surface_epoch: u64, pool: &mut DamageRectsPool) {
+    /// Starts a frame into `image` of the surface of `surface_epoch`: a new
+    /// surface's images hold none of the frames before, and an image that
+    /// took a copy holds the frame of the image it was copied from.
+    pub(crate) fn begin(
+        &mut self,
+        (surface_epoch, image): (u64, wgpu::SurfaceImage),
+        pool: &mut DamageRectsPool,
+    ) {
         if surface_epoch != self.surface_epoch {
             self.surface_epoch = surface_epoch;
             self.forget(pool);
         }
+        self.copies = image.copies;
+        if image.copies && !image.holds_picture() {
+            // The surface forgot what its images hold. The window still
+            // shows the frame presented last.
+            self.forget_images(pool);
+        }
+        let from = image.copy_of.unwrap_or(image.index) as usize;
+        let to = image.index as usize;
+        if from == to || from.max(to) >= IMAGES {
+            return;
+        }
+        let held = self.held[from].clone();
+        pool.give_held(std::mem::replace(&mut self.held[to], held));
+        let changed = self.changed[from].clone();
+        if let Some(old) = std::mem::replace(&mut self.changed[to], changed) {
+            pool.give_damage(old);
+        }
     }
 
-    // Forgets what the images hold, returning render-owned buffers to `pool`.
+    // Forgets what the images hold and what the window shows, returning
+    // render-owned buffers to `pool`.
     pub(crate) fn forget(&mut self, pool: &mut DamageRectsPool) {
+        self.forget_images(pool);
+        self.last_folded = None;
+        pool.give_held(self.presented.take());
+    }
+
+    fn forget_images(&mut self, pool: &mut DamageRectsPool) {
         for slot in &mut self.held {
             pool.give_held(slot.take());
         }
@@ -65,11 +97,9 @@ impl SwapchainHistory {
                 pool.give_damage(damage);
             }
         }
-        self.last_folded = None;
         self.seen = 0;
         self.cycled = false;
         self.reused = 0;
-        pool.give_held(self.presented.take());
     }
 
     // Whether the surface may still hand out an image that holds no frame
@@ -77,8 +107,12 @@ impl SwapchainHistory {
     // A surface may hand an image out again before it handed out all of its
     // images, as a Metal layer that makes its drawables as frames need them
     // does: the history waits for the rest for as many frames as the
-    // surface holds images.
+    // surface holds images. A surface that copies its last picture into an
+    // image without one leaves none for the renderer to fill.
     pub(crate) fn may_hand_out_unknown(&self) -> bool {
+        if self.copies {
+            return false;
+        }
         let images = self.images.min(u8::BITS);
         let unseen = images == 0 || self.seen.count_ones() < images;
         let unknown = self
@@ -98,8 +132,8 @@ impl SwapchainHistory {
     }
 
     // Whether `image` comes holding no frame the history follows.
-    pub(crate) fn holds_none(&self, image: PresentedImage) -> bool {
-        !image.kept
+    pub(crate) fn holds_none(&self, image: wgpu::SurfaceImage) -> bool {
+        !image.holds_picture()
             || self
                 .held
                 .get(image.index as usize)
@@ -112,7 +146,7 @@ impl SwapchainHistory {
     // holds none known, or while the next image may be one the surface never
     // handed out.
     pub(crate) fn held(&self, pool: &mut DamageRectsPool) -> Option<HeldWindow> {
-        if !self.cycled && self.seen.count_ones() < self.images.min(u8::BITS) {
+        if !self.copies && !self.cycled && self.seen.count_ones() < self.images.min(u8::BITS) {
             return None;
         }
         let mut window: Option<HeldWindow> = None;
@@ -152,7 +186,7 @@ impl SwapchainHistory {
         window
     }
 
-    fn see(&mut self, image: PresentedImage) {
+    fn see(&mut self, image: wgpu::SurfaceImage) {
         self.images = image.images;
         if let Some(bit) = 1u8.checked_shl(image.index) {
             self.cycled |= self.seen & bit != 0;
@@ -165,15 +199,21 @@ impl SwapchainHistory {
 
     // Whether `frame` draws what the surface shows: the frame presented last
     // on the frame's surface, into an image the history follows, with
-    // nothing changed since. Such a frame needs no image and no present.
+    // nothing changed since. Such a frame needs no image and no present. It
+    // counts as the one presented last from then on: the damages kept reach
+    // back to it, however many still frames follow.
     pub(crate) fn shows(
-        &self,
+        &mut self,
         frame: &FrameWindow<'_>,
         damages: &FrameDamages,
         scratch: &mut DamageRects,
     ) -> bool {
-        frame.packet.surface_epoch == self.surface_epoch
-            && damages.is_unchanged(self.presented.as_ref(), frame, scratch)
+        let shows = frame.packet.surface_epoch == self.surface_epoch
+            && damages.is_unchanged(self.presented.as_ref(), frame, scratch);
+        if shows && let Some(presented) = &mut self.presented {
+            presented.frame = frame.packet.frame_id;
+        }
+        shows
     }
 
     pub(crate) fn presented_keeps_stand_ins(&self) -> bool {
@@ -196,7 +236,7 @@ impl SwapchainHistory {
     /// what it writes; with the parts of that frame whose stand-ins it keeps.
     pub(crate) fn changed_since(
         &mut self,
-        image: PresentedImage,
+        image: wgpu::SurfaceImage,
         frame: &FrameWindow<'_>,
         damages: &FrameDamages,
         pool: &mut DamageRectsPool,
@@ -208,7 +248,8 @@ impl SwapchainHistory {
             .get(index)
             .and_then(Option::as_ref)
             .unwrap_or(&Damage::Full);
-        let mut since = damages.since_over(held.filter(|_| image.kept), frame, changed, pool);
+        let mut since =
+            damages.since_over(held.filter(|_| image.holds_picture()), frame, changed, pool);
         let Damage::Part(ref mut rects) = since.damage else {
             return since;
         };
@@ -230,7 +271,7 @@ impl SwapchainHistory {
     /// frame did not draw there whole.
     pub(crate) fn record(
         &mut self,
-        image: PresentedImage,
+        image: wgpu::SurfaceImage,
         held: Option<Held>,
         pool: &mut DamageRectsPool,
     ) {

@@ -381,11 +381,28 @@ impl StableIndex {
         generation
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn insert_fresh(&mut self, id: NodeId, slot: DenseSlot) {
         debug_assert!(slot.is_live(), "insert_fresh requires a live DenseSlot");
-        let rel = id.0.wrapping_sub(self.low_base);
-        if rel < self.low.len() {
+        let len = self.low.len();
+        if id.0 == self.low_base.wrapping_add(len)
+            && len < self.low.capacity()
+            && id.0 < self.low_cap_limit
+        {
+            self.low.push(Entry { slot, meta: 0 });
+            self.low_occupied += 1;
+            self.live += 1;
+            return;
+        }
+        self.insert_fresh_slow(id, slot);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_fresh_slow(&mut self, id: NodeId, slot: DenseSlot) {
+        if let Some(rel) = id.0.checked_sub(self.low_base)
+            && rel < self.low.len()
+        {
             let entry = &mut self.low[rel];
             let was_vacant = entry.is_vacant();
             let had_live = entry.slot.is_live();
@@ -398,12 +415,6 @@ impl StableIndex {
             }
             return;
         }
-        self.insert_fresh_grow(id, slot);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn insert_fresh_grow(&mut self, id: NodeId, slot: DenseSlot) {
         self.update(id, |entry| {
             entry.slot = slot;
             entry.meta = 0;
@@ -474,6 +485,19 @@ impl StableIndex {
             return true;
         }
         false
+    }
+
+    pub(crate) fn release_all_lent(&mut self) {
+        let release = |entry: &mut Entry| {
+            if entry.slot.is_lent() {
+                entry.slot = DenseSlot::EMPTY;
+                entry.meta = (entry.generation() + 1).min(GEN_MASK);
+            }
+        };
+        for entry in &mut self.low {
+            release(entry);
+        }
+        self.far.for_each_held_mut(|_, entry| release(entry));
     }
 
     // Removes a live node, returning its slot and origin while advancing its

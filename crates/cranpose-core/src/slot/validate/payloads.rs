@@ -9,41 +9,18 @@ pub(super) fn validate_group_payloads(
     checks: &mut impl SlotTreeChecks,
     group_index: usize,
     group: &GroupRecord,
-    expected_payload_start: usize,
 ) -> Result<usize, SlotInvariantError> {
     let payload_start = group.payload_start as usize;
-    if payload_start != expected_payload_start {
-        return Err(view.payload_start_mismatch(
-            group_index,
-            expected_payload_start,
-            payload_start,
-        ));
-    }
-
     let payload_len = group.payload_len as usize;
-    let payload_end = payload_start.saturating_add(payload_len);
-    if payload_end > view.payloads.item_count() {
-        return Err(view.payload_out_of_range(
-            group_index,
-            payload_start,
-            payload_len,
-            view.payloads.item_count(),
-        ));
-    }
-
     for payload_index in 0..payload_len {
-        let Some(payload) = view.payloads.item(payload_start + payload_index) else {
-            return Err(view.payload_out_of_range(
-                group_index,
-                payload_start,
-                payload_len,
-                view.payloads.item_count(),
-            ));
+        let place = payload_start.saturating_add(payload_index);
+        let Some(&Some(payload)) = view.payloads.get(place) else {
+            return Err(view.payload_out_of_range(group_index, payload_start, payload_len));
         };
         checks.validate_payload(group_index, group, payload_index, payload)?;
     }
 
-    Ok(payload_end)
+    Ok(payload_len)
 }
 
 pub(super) fn validate_active_payload_anchor(

@@ -19,6 +19,8 @@ use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{Announcement, LiveRegionMode};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
+#[cfg(target_os = "linux")]
+use super::atspi::PlatformAdapter;
 use crate::{
     accessibility::{self, AccessibilityElement, Replaced},
     accessibility_publish_policy::AccessibilityPublishPolicy,
@@ -82,6 +84,7 @@ pub(crate) struct DesktopAccessibilityBridge {
     adapter: PlatformAdapter,
     actions: Arc<Mutex<Vec<ActionRequest>>>,
     reader_connected: Arc<AtomicBool>,
+    reader_semantics: bool,
     tree_owed: Arc<AtomicBool>,
     policy: AccessibilityPublishPolicy,
     pending_custom_actions: Vec<(NodeId, usize)>,
@@ -122,6 +125,7 @@ pub(crate) fn take_options_probe(
 impl DesktopAccessibilityBridge {
     pub(crate) fn new(
         window: &dyn Window,
+        scale_factor: f64,
         waker: EventLoopProxy,
         options: super::accessibility_options::OptionsProbe,
     ) -> Self {
@@ -146,6 +150,7 @@ impl DesktopAccessibilityBridge {
             adapter,
             actions,
             reader_connected,
+            reader_semantics: false,
             tree_owed,
             policy: AccessibilityPublishPolicy::new(),
             pending_custom_actions: Vec::new(),
@@ -161,7 +166,7 @@ impl DesktopAccessibilityBridge {
             announcement: None,
             announcement_turn: false,
             options,
-            scale_factor: window.scale_factor(),
+            scale_factor,
             window_title: window.title(),
             geometry_changed: true,
         }
@@ -187,6 +192,10 @@ impl DesktopAccessibilityBridge {
     /// the reader acts. With no reader connected nothing is built.
     pub(crate) fn sync(&mut self, shell: &mut AppShell<WgpuRenderer>) {
         let reader_connected = self.reader_connected.load(Ordering::Relaxed);
+        if reader_connected != self.reader_semantics {
+            self.reader_semantics = reader_connected;
+            shell.set_semantics_enabled(reader_connected);
+        }
         let reader_on = cranpose_services::AccessibilityState {
             screen_reader_on: reader_connected,
         };
@@ -261,13 +270,7 @@ impl DesktopAccessibilityBridge {
     /// a request changed the app, so the window needs a frame.
     pub(crate) fn serve(&mut self, shell: &mut AppShell<WgpuRenderer>, now: Instant) -> bool {
         let mut activated = self.apply_platform_options(shell);
-        for (node_id, canvas_key) in self.drain_clicks() {
-            activated |= shell.accessibility_activate(node_id, canvas_key);
-        }
-        activated |= self.run_custom_actions(shell);
-        activated |= self.run_value_requests(shell);
-        activated |= self.run_scroll_requests(shell);
-        activated |= self.run_focus_requests(shell);
+        activated |= self.run_requests(shell);
         if self.tree_owed.load(Ordering::Relaxed)
             || self
                 .policy
@@ -279,12 +282,25 @@ impl DesktopAccessibilityBridge {
         activated
     }
 
+    // Whether a request changed the app.
+    pub(crate) fn run_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+        let mut activated = false;
+        for (node_id, canvas_key) in self.drain_clicks() {
+            activated |= shell.accessibility_activate(node_id, canvas_key);
+        }
+        activated |= self.run_custom_actions(shell);
+        activated |= self.run_value_requests(shell);
+        activated |= self.run_scroll_requests(shell);
+        activated |= self.run_focus_requests(shell);
+        activated
+    }
+
     /// When the loop must wake to publish a change the interval held back.
     pub(crate) fn wake_deadline(&self) -> Option<Instant> {
         self.policy.wake_deadline()
     }
 
-    pub(crate) fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
+    fn drain_clicks(&mut self) -> Vec<(cranpose_core::NodeId, Option<u64>)> {
         let requests =
             std::mem::take(&mut *self.actions.lock().unwrap_or_else(PoisonError::into_inner));
         if !requests.is_empty() {
@@ -307,7 +323,7 @@ impl DesktopAccessibilityBridge {
             Action::Click => {
                 let element = self.element_for(target)?;
                 return (element.enabled && element.clickable)
-                    .then_some((element.node_id, element.canvas_key));
+                    .then_some((element.node_id, element.canvas_key()));
             }
             Action::Focus => self.pending_focus.push(target),
             Action::Expand => self.pending_expansions.push((target, true)),
@@ -362,7 +378,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves app focus onto the element a screen reader asked for, so the two
     /// agree on what holds focus. Answers whether focus moved.
-    pub(crate) fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_focus_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_focus.is_empty() {
             return false;
         }
@@ -379,7 +395,7 @@ impl DesktopAccessibilityBridge {
         moved
     }
 
-    pub(crate) fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_custom_actions(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_custom_actions.is_empty() {
             return false;
         }
@@ -389,7 +405,7 @@ impl DesktopAccessibilityBridge {
             let Some(element) = self.element_for(target) else {
                 continue;
             };
-            let (node_id, canvas_key) = (element.node_id, element.canvas_key);
+            let (node_id, canvas_key) = (element.node_id, element.canvas_key());
             let named = accessibility::reader_actions(element).len();
             ran |= accessibility::run_reader_action(shell, |root| {
                 accessibility::perform_listed_action(root, node_id, canvas_key, named, index)
@@ -400,7 +416,7 @@ impl DesktopAccessibilityBridge {
 
     /// Pages a scroll container a screen reader asked to move on or back.
     /// Answers whether one moved.
-    pub(crate) fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_scroll_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         if self.pending_scrolls.is_empty() {
             return false;
         }
@@ -437,7 +453,7 @@ impl DesktopAccessibilityBridge {
 
     /// Moves the value of an adjustable control a screen reader asked to
     /// change. Answers whether one took the new value.
-    pub(crate) fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
+    fn run_value_requests(&mut self, shell: &mut AppShell<WgpuRenderer>) -> bool {
         let mut moved = false;
         for (target, value) in std::mem::take(&mut self.pending_values) {
             let Some(node_id) = self.node_id_for(target) else {
@@ -539,7 +555,7 @@ fn tree_update(
         }
     };
     for (index, (id, element)) in ids.iter().zip(elements).enumerate() {
-        let mut below = if element.canvas_key.is_none() {
+        let mut below = if element.canvas_key().is_none() {
             nested.remove(&Some(element.node_id)).unwrap_or_default()
         } else {
             Vec::new()
@@ -548,7 +564,7 @@ fn tree_update(
             replaced.was[index].is_some_and(|old| replaced.elements[old] == *element)
                 && old_nested
                     .get(&Some(element.node_id))
-                    .filter(|_| element.canvas_key.is_none())
+                    .filter(|_| element.canvas_key().is_none())
                     .map_or(below.is_empty(), |old_below| *old_below == below)
         });
         if unchanged {
@@ -598,7 +614,7 @@ fn nested_children(
 ) -> HashMap<Option<cranpose_core::NodeId>, Vec<NodeId>> {
     let containers: HashSet<cranpose_core::NodeId> = elements
         .iter()
-        .filter(|element| element.canvas_key.is_none())
+        .filter(|element| element.canvas_key().is_none())
         .map(|element| element.node_id)
         .collect();
     let mut nested: HashMap<Option<cranpose_core::NodeId>, Vec<NodeId>> = HashMap::default();
@@ -730,53 +746,6 @@ impl PlatformAdapter {
     }
 }
 
-#[cfg(target_os = "linux")]
-struct PlatformAdapter(accesskit_unix::Adapter);
-
-#[cfg(target_os = "linux")]
-impl PlatformAdapter {
-    fn new(
-        _window: &dyn Window,
-        activation: impl 'static + ActivationHandler + Send,
-        actions: impl 'static + ActionHandler + Send,
-        deactivation: impl 'static + DeactivationHandler + Send,
-    ) -> Self {
-        Self(accesskit_unix::Adapter::new(
-            activation,
-            actions,
-            deactivation,
-        ))
-    }
-
-    fn process_event(&mut self, window: &dyn Window, event: &WindowEvent) {
-        match event {
-            WindowEvent::Moved(_) | WindowEvent::SurfaceResized(_) => {
-                let Ok(outer_origin) = window.outer_position() else {
-                    return;
-                };
-                let surface_origin = window.surface_position();
-                let outer_position = (outer_origin.x as f64, outer_origin.y as f64);
-                let outer_size: (_, _) = window.outer_size().cast::<f64>().into();
-                let inner_position = (
-                    (outer_origin.x + surface_origin.x) as f64,
-                    (outer_origin.y + surface_origin.y) as f64,
-                );
-                let inner_size: (_, _) = window.surface_size().cast::<f64>().into();
-                self.0.set_root_window_bounds(
-                    Rect::from_origin_size(outer_position, outer_size),
-                    Rect::from_origin_size(inner_position, inner_size),
-                );
-            }
-            WindowEvent::Focused(focused) => self.0.update_window_focus_state(*focused),
-            _ => {}
-        }
-    }
-
-    fn update_if_active(&mut self, update: impl FnOnce() -> TreeUpdate) {
-        self.0.update_if_active(update);
-    }
-}
-
 /// One stretch of a field's text that accesskit reads as a text run: where it
 /// starts and ends in bytes, and where it starts in characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -873,7 +842,8 @@ fn text_run_owner(id: NodeId) -> Option<(i32, usize)> {
 /// where the user asks. A control that is not a field, or one that holds a
 /// secret, has none.
 fn text_run_nodes(field_id: i32, element: &AccessibilityElement) -> Vec<(NodeId, Node)> {
-    let (Some(value), Some(_)) = (&element.value, element.details().text_selection) else {
+    let details = element.details();
+    let (Some(value), Some(_)) = (&details.value, details.text_selection) else {
         return Vec::new();
     };
     (0u32..)
@@ -929,8 +899,8 @@ fn text_position(
 /// Puts the caret, or the picked stretch of text, on the accesskit node of an
 /// editable field, in the characters of its text runs.
 fn apply_text_selection(node: &mut Node, field_id: i32, element: &AccessibilityElement) {
-    let (Some(value), Some((anchor, focus))) = (&element.value, element.details().text_selection)
-    else {
+    let details = element.details();
+    let (Some(value), Some((anchor, focus))) = (&details.value, details.text_selection) else {
         return;
     };
     let runs = text_runs(value);
@@ -966,7 +936,7 @@ fn selection_chars(
         None => i32::try_from(target.0).ok()?,
     };
     let element = snapshot.element(field_id)?;
-    let value = element.value.as_deref()?;
+    let value = element.details().value.as_deref()?;
     let runs = text_runs(value);
     if let Some((_, index)) = text_run_owner(target) {
         runs.get(index)?;

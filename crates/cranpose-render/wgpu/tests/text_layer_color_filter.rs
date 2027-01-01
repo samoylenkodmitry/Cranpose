@@ -23,9 +23,12 @@ struct WgpuFrames {
     _lock: MutexGuard<'static, ()>,
 }
 
-impl FilteredFrames for WgpuFrames {
-    fn compose(content: impl FnMut() + 'static) -> Self {
-        let (lock, mut renderer) = support::headless_renderer_parts().expect("text renderer");
+impl WgpuFrames {
+    fn drawn_by(
+        parts: Result<(MutexGuard<'static, ()>, WgpuRenderer), String>,
+        content: impl FnMut() + 'static,
+    ) -> Self {
+        let (lock, mut renderer) = parts.expect("text renderer");
         let context = cranpose_ui::AppContext::new();
         renderer.attach_app_context_services(&context);
         let shell = AppShell::new_with_size(
@@ -41,6 +44,12 @@ impl FilteredFrames for WgpuFrames {
             _lock: lock,
         }
     }
+}
+
+impl FilteredFrames for WgpuFrames {
+    fn compose(content: impl FnMut() + 'static) -> Self {
+        Self::drawn_by(support::headless_renderer_parts(), content)
+    }
 
     fn rgba(&mut self) -> Vec<u8> {
         self.shell.update();
@@ -51,6 +60,23 @@ impl FilteredFrames for WgpuFrames {
             .capture_frame(WIDTH, HEIGHT)
             .expect("text frame");
         frame.pixels
+    }
+}
+
+// The frames of a device without storage buffers, as WebGL is: the shape shader
+// reads its placements from another table there.
+struct UniformFrames(WgpuFrames);
+
+impl FilteredFrames for UniformFrames {
+    fn compose(content: impl FnMut() + 'static) -> Self {
+        Self(WgpuFrames::drawn_by(
+            support::headless_renderer_parts_without_storage(),
+            content,
+        ))
+    }
+
+    fn rgba(&mut self) -> Vec<u8> {
+        self.0.rgba()
     }
 }
 
@@ -77,6 +103,7 @@ fn a_changed_layer_color_filter_repaints_the_color_of_a_span() {
 #[test]
 fn a_layers_paint_falls_on_all_it_draws() {
     painted_subtree::a_layers_paint_falls_on_all_it_draws::<WgpuFrames>();
+    painted_subtree::a_layers_paint_falls_on_all_it_draws::<UniformFrames>();
 }
 
 #[test]

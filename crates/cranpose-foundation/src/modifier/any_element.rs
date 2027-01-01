@@ -137,6 +137,7 @@ impl NodeHeld {
         (self.0.element_type)()
     }
 
+    #[inline]
     pub(crate) fn node_type(self) -> TypeId {
         (self.0.node_type)()
     }

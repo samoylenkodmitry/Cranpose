@@ -7,15 +7,17 @@ A rows file holds one value a line, `ROW METRIC VALUE`; the budget file one
 budget a line, `ROW METRIC BUDGET SPREAD`.
 
   valgrind --trace-malloc=yes ... 2>&1 | steady_ledger.py trace > LOG
-  steady_ledger.py rows RUN_DIR FRAMES START_ROW GROUPS TREE > ROWS
-  steady_ledger.py instructions RUN_DIR FRAMES START_ROW > ROWS
+  steady_ledger.py rows RUN_DIR FRAMES START_ROWS GROUPS TREE > ROWS
+  steady_ledger.py instructions RUN_DIR FRAMES START_ROWS > ROWS
   steady_ledger.py compare ROWS BUDGET GROUPS PHASED
   steady_ledger.py spread ROWS...
+  steady_ledger.py lower BUDGET PHASED ROWS...
   steady_ledger.py diff BUDGET GROUPS BASE_ROWS HEAD_ROWS
-  steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROW
+  steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROWS
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -90,6 +92,7 @@ STEADY = (
     "movable_content::steady_frames",
     "subcompose_chain::steady_frames",
     "scene_lower::steady_frames",
+    "stand_ins::steady_frames",
 )
 # The outermost frame of a whole stack: a thread's entry. valgrind keeps
 # the innermost 500 frames, so a deep layout's stack can end before it.
@@ -257,20 +260,9 @@ def group_sums(path, groups, tree):
 
 # The instructions that an A/B counts under callgrind; the nightly does not.
 INSTRUCTIONS = "instructions"
-TOTALS = re.compile(r"^(?:totals|summary): (\d+)")
 
 
-def instructions(path):
-    """The instructions of the callgrind profile at PATH."""
-    with open(path) as handle:
-        for line in handle:
-            total = TOTALS.match(line)
-            if total:
-                return int(total.group(1))
-    raise SystemExit(f"steady_ledger: no totals in {path}")
-
-
-def profiles(run, frames, start_row):
+def profiles(run, frames, start_rows):
     """The callgrind profiles that a run made: each one's row, its path and
     the frames that it counts. The start counts nodes, which come from the
     count of the row."""
@@ -280,15 +272,15 @@ def profiles(run, frames, start_row):
                  (row, f"{base}.instr.out")]
         yield from ((name, path, frames) for name, path in found if os.path.exists(path))
         start = f"{base}.instr-start.out"
-        if row == start_row and os.path.exists(start):
+        if row in start_rows.split() and os.path.exists(start):
             yield f"{row}-start", start, bench_counts(f"{base}.count")["nodes"]
 
 
-def instruction_rows(run, frames, start_row):
+def instruction_rows(run, frames, start_rows):
     """The instructions rows of a run that made only its callgrind profiles,
     and the start row's counts, which give its nodes."""
-    return [(row, INSTRUCTIONS, instructions(path) / count)
-            for row, path, count in profiles(run, frames, start_row)]
+    return [(row, INSTRUCTIONS, sum(instructions(path).values()) / count)
+            for row, path, count in profiles(run, frames, start_rows)]
 
 
 # A name of a callgrind profile: `(ID) NAME` where it comes first, then `(ID)`.
@@ -298,14 +290,25 @@ NAMED = re.compile(r"\((\d+)\)(?: (.*))?")
 ADDED = re.compile(r"\.llvm\.\d+|\[[0-9a-f]{16}\]|::h[0-9a-f]{16}\b|'\d+$")
 
 
-def self_instructions(path):
-    """The instructions that each function of the callgrind profile at PATH
-    ran by itself, with what the compiler inlined into it. The functions of a
-    library without symbols count together under its name."""
+# The libraries whose work belongs to the function that calls them. All else
+# that a present row runs is the software GPU driver: its library, the code
+# that it compiles and the threads that run it.
+RUNTIME = re.compile(r"(libc|libm|libgcc_s|ld-linux[^.]*)\.so\b")
+COMMAND = re.compile(r"cmd: +(\S+)")
+# The C library's caller of `main`, whose calls are the whole program.
+# callgrind names it by itself where the C library has no symbols.
+MAIN_CALLER = re.compile(r"\(below main\)|__libc_start_")
+
+
+def instructions(path):
+    """The instructions that each function of the measured program in the
+    callgrind profile at PATH ran by itself, with what the compiler inlined
+    into it, and those of each function of the C library that the program
+    calls, with all that this one calls."""
     objects, functions = {}, {}
-    # The object and the name of the function whose lines come, and the
-    # object of its next callee.
-    here = function = there = None
+    # The program, the object and the name of the function whose lines come,
+    # and those of its next callee.
+    program = here = function = there = callee = target = None
     of_call = False
     own = Counter()
 
@@ -320,6 +323,9 @@ def self_instructions(path):
     def plain_in(library):
         return lambda name: os.path.basename(library or "") if name.startswith("0x") else ADDED.sub("", name)
 
+    def works_for_caller():
+        return RUNTIME.match(os.path.basename(target or "")) and not MAIN_CALLER.match(callee)
+
     with open(path, errors="replace") as handle:
         for line in handle:
             key, _, value = line.rstrip("\n").partition("=")
@@ -330,13 +336,17 @@ def self_instructions(path):
             elif key == "fn":
                 function = names(functions, value, plain_in(here))
             elif key == "cfn":
-                names(functions, value, plain_in(there))
+                callee = names(functions, value, plain_in(there))
             elif key == "calls":
-                of_call, there = True, here
+                of_call, target, there = True, there, here
             elif line[0] in "0123456789+-*":
-                if not of_call:
-                    own[function] += sum(int(cost) for cost in line.split()[1:2])
+                if os.path.basename(here or "") == program and (not of_call or works_for_caller()):
+                    own[callee if of_call else function] += sum(int(cost) for cost in line.split()[1:2])
                 of_call = False
+            elif command := COMMAND.match(line):
+                program = os.path.basename(command[1])
+    if not own:
+        raise SystemExit(f"steady_ledger: no function of the program in {path}")
     return own
 
 
@@ -344,16 +354,18 @@ def self_instructions(path):
 FUNCTIONS_SHOWN = 12
 
 
-def functions(base_run, head_run, frames, start_row):
-    """For each row whose instructions changed, the functions whose own
+def functions(base_run, head_run, frames, start_rows):
+    """For each row whose instructions changed, the functions whose
     instructions changed most."""
-    bases = {row: (path, count) for row, path, count in profiles(base_run, frames, start_row)}
+    bases = {row: (path, count) for row, path, count in profiles(base_run, frames, start_rows)}
     print("the functions behind each change of the instructions: base, head, diff")
-    for row, path, count in profiles(head_run, frames, start_row):
-        if row not in bases or instructions(path) / count == instructions(bases[row][0]) / bases[row][1]:
+    for row, path, count in profiles(head_run, frames, start_rows):
+        if row not in bases:
             continue
-        base, head = (Counter({name: own / counted for name, own in self_instructions(profile).items()})
+        base, head = (Counter({name: own / counted for name, own in instructions(profile).items()})
                       for profile, counted in (bases[row], (path, count)))
+        if base == head:
+            continue
         changes = {name: head[name] - base[name] for name in base.keys() | head.keys()}
         print(f"{row} {sum(changes.values()):+,.1f}")
         changed = sorted((name for name in changes if changes[name]), key=lambda name: (-abs(changes[name]), name))
@@ -366,7 +378,7 @@ def functions(base_run, head_run, frames, start_row):
     return 0
 
 
-def rows(run, frames, start_row, groups_path, tree):
+def rows(run, frames, start_rows, groups_path, tree):
     """The rows of a run: every steady row, the start row and its groups, and
     the framebuffer rows. TREE is the source tree of the build."""
     tree = tree.rstrip("/") + "/"
@@ -405,7 +417,7 @@ def rows(run, frames, start_row, groups_path, tree):
         # A base built before the bench counted its busiest frame has none.
         if PEAK in counts:
             out.append((row, PEAK, counts[PEAK]))
-        if row == start_row:
+        if row in start_rows.split():
             nodes = counts["nodes"]
             started = copies(f"{base}.copy.json", START)
             if started.cut_outside or started.cut_inside:
@@ -428,7 +440,7 @@ def rows(run, frames, start_row, groups_path, tree):
             out.append((f"{row}-start", HELD, held.total() / nodes))
             for name in list(groups) + ["other"]:
                 out.append((f"{row}-start", HELD_GROUP + name, held[name] / nodes))
-    return out + instruction_rows(run, frames, start_row)
+    return out + instruction_rows(run, frames, start_rows)
 
 
 def read_rows(path):
@@ -533,6 +545,32 @@ def spread(paths):
     return 0
 
 
+def lower(budget_path, phased, rows_paths):
+    """Writes the budget file with each budget that all the runs stay below,
+    as `compare` counts it, cut to their highest value. The spreads stay."""
+    runs, phased = [read_rows(path) for path in rows_paths], set(phased.split())
+    lines, lowered = [], 0
+    for line in open(budget_path):
+        fields = line.split()
+        if len(fields) == 4 and not line.startswith("#"):
+            row, metric, budget, spread = fields
+            limit = float(budget)
+            seen = [run[row][metric] for run in runs if metric in run.get(row, {})]
+            if (len(seen) == len(runs) and not (metric == "live" and row in phased)
+                    and max(seen) < limit - float(spread) - slack(metric, limit)):
+                # Rounded up, as the budget is the highest value and no less.
+                step = 1 if in_bytes(metric) else 100
+                high = math.ceil(round(max(seen) * step, 4)) / step
+                text = f"{high:.0f}" if in_bytes(metric) else f"{high:.2f}"
+                line = f"{row:<16} {metric:<20} {text:>12} {spread:>10}\n"
+                lowered += 1
+        lines.append(line)
+    with open(budget_path, "w") as out:
+        out.writelines(lines)
+    print(f"{lowered} budgets lowered in {budget_path}")
+    return 0
+
+
 def diff(budget_path, groups_path, base_path, head_path):
     """The head's values and head minus base a row; `*` marks a change past
     the spread in the budget file."""
@@ -604,6 +642,8 @@ def main(argv):
         return compare(argv[2], argv[3], argv[4], argv[5])
     if command == "spread":
         return spread(argv[2:])
+    if command == "lower":
+        return lower(argv[2], argv[3], argv[4:])
     if command == "diff":
         return diff(argv[2], argv[3], argv[4], argv[5])
     if command == "functions":

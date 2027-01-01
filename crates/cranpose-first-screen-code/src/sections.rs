@@ -21,7 +21,11 @@ const ORDER: [u8; 13] = [
 const HEADER: usize = 8;
 
 // How the names of the sections that hold offsets into the code begin.
-const OF_CODE_OFFSETS: [&str; 2] = [".debug", "metadata.code."];
+const OF_CODE_OFFSETS: [&str; 3] = [".debug", "metadata.code.", "sourceMappingURL"];
+
+pub(crate) fn holds_code_offsets(section: &str) -> bool {
+    OF_CODE_OFFSETS.iter().any(|name| section.starts_with(name))
+}
 
 pub(crate) fn place(range: &Range<u64>) -> Range<usize> {
     offset(range.start)..offset(range.end)
@@ -46,9 +50,7 @@ impl<'a> Sections<'a> {
         for payload in Parser::new(0).parse_all(wasm) {
             let payload = payload?;
             if let Payload::CustomSection(section) = &payload
-                && OF_CODE_OFFSETS
-                    .iter()
-                    .any(|name| section.name().starts_with(name))
+                && holds_code_offsets(section.name())
             {
                 return Err(Error::CodeOffsets(section.name().to_owned()));
             }

@@ -22,6 +22,9 @@ struct Recorder {
 }
 impl Notifier for Recorder {
     fn request_permission(&self) {}
+    fn allowed(&self) -> bool {
+        true
+    }
     fn notify(&self, request: NotifyRequest) {
         self.posted.lock().push(request.id);
     }

@@ -159,12 +159,16 @@ impl RecordTables {
 
     // Empty tables with room for `shapes` shapes in `segments` segments.
     pub(super) fn with_capacity(shapes: usize, segments: usize) -> Self {
-        Self::with_parts(shapes, segments, None)
+        Self::with_parts(ShapeRecords::with_capacity(shapes), segments, None)
     }
 
-    fn with_parts(shapes: usize, segments: usize, gradients: Option<Box<GradientTables>>) -> Self {
+    fn with_parts(
+        shapes: ShapeRecords,
+        segments: usize,
+        gradients: Option<Box<GradientTables>>,
+    ) -> Self {
         Self {
-            shapes: ShapeRecords::with_capacity(shapes),
+            shapes,
             segments: Vec::with_capacity(segments),
             gradients,
             fingerprint: OnceLock::new(),
@@ -175,7 +179,7 @@ impl RecordTables {
     // while a scene still holds the last one grows nothing.
     pub(super) fn with_capacity_of(&self) -> Self {
         Self::with_parts(
-            self.shapes.capacity(),
+            self.shapes.with_capacity_of(),
             self.segments.capacity(),
             self.gradients
                 .as_deref()
@@ -191,6 +195,7 @@ impl RecordTables {
             hasher.write(bytemuck::cast_slice(self.shapes.bodies()));
             hasher.write(bytemuck::cast_slice(self.shapes.curves()));
             hasher.write(self.shapes.source_bytes());
+            hasher.write(bytemuck::cast_slice(self.shapes.sides()));
             hasher.write(bytemuck::cast_slice(self.brushes()));
             hasher.write(bytemuck::cast_slice(self.stops()));
             hasher.write(bytemuck::cast_slice(self.explicit_stops()));

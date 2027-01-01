@@ -25,6 +25,15 @@ fi
 
 readonly TARGETS="${RUNNER_WORKSPACE:?}/targets"
 kept="$TARGETS/${GITHUB_JOB:?}"
+# A host that lost its power leaves the last files it wrote empty, and cargo
+# takes an empty library for a built one. Healthy targets hold empty libraries
+# too, so a target from before the last start of the host goes whole.
+readonly LAST_START="$kept/.host-start"
+host_start="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.bootsessionuuid)"
+if [ -e "$LAST_START" ] && [ "$(cat "$LAST_START")" != "$host_start" ]; then
+    echo "keep_target: the host started since the last run of this job, so its build starts from nothing" >&2
+    rm -rf "${kept:?}"
+fi
 mkdir -p "$kept"
 touch "$kept"
 used_gb() { echo "$(( $(du -sk "$TARGETS" | cut -f1) / 1048576 ))"; }
@@ -58,5 +67,6 @@ find "$kept" -maxdepth 4 -name .cargo-lock -print | while IFS= read -r lock; do
     find "$(dirname "$lock")" -mindepth 1 -maxdepth 1 -type d ! -name .fingerprint ! -name build \
         ! -name deps ! -name examples ! -name incremental -exec rm -rf {} +
 done
+echo "$host_start" > "$LAST_START"
 ln -sfn "$kept" target
 echo "keep_target: building into $kept; the targets of this runner take $(used_gb) GB" >&2

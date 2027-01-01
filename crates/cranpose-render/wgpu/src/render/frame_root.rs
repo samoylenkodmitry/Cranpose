@@ -191,6 +191,16 @@ fn copy_is_conversion(
     reason = "the frame's root in its file"
 )]
 impl GpuRenderer {
+    // Ends a frame that drew into `composition`, kept for the next ones, or
+    // straight into its image. After `crate::idle_pool::IDLE_FRAMES` of the
+    // latter the kept target goes.
+    pub(super) fn keep_composition_target(&mut self, composition: Option<CompositionTarget>) {
+        if let Some(composition) = composition {
+            self.composition_target.put(composition, 1, u64::MAX, |_| 0);
+        }
+        self.composition_target.end_frame();
+    }
+
     // Where the frame of `packet` renders, into `image` of the surface of
     // `surface_epoch`: straight into an image that can take it, unless the
     // image's pixels may not be known to the renderer and the composition
@@ -202,10 +212,10 @@ impl GpuRenderer {
         packet: &FramePacket,
         surface_epoch: u64,
     ) -> FrameRoot {
-        if let ImageContent::Numbered(_) = output.image {
+        if let ImageContent::Numbered(image) = output.image {
             self.damage
                 .swapchain
-                .begin(surface_epoch, &mut self.damage.pool);
+                .begin((surface_epoch, image), &mut self.damage.pool);
         }
         if let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)

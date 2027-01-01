@@ -18,14 +18,14 @@ mod payload_slab;
 mod payload_store;
 mod ranges;
 mod root_before;
+mod runs;
 mod scopes;
-mod segments;
 mod small_u64_map;
 mod table;
 mod types;
 mod validate;
 mod writer;
-pub(crate) use writer::FinalizedPassLeftovers;
+pub(crate) use writer::{FinalizedPassLeftovers, FoundNodeRecord};
 
 #[cfg(test)]
 mod tests;
@@ -35,9 +35,7 @@ pub(crate) use anchors::AnchorRegistry;
 pub(crate) use anchors::AnchorState;
 pub(crate) use branch_folds::{BranchFolds, FoldToken};
 pub(crate) use checked::checked_usize_to_u32;
-pub(in crate::slot) use checked::{
-    CheckedU32Delta, checked_u32_delta, checked_usize_to_i64, shift_u32_values,
-};
+pub(in crate::slot) use checked::{CheckedU32Delta, checked_u32_delta, checked_usize_to_i64};
 pub(crate) use debug::SlotLifecycleDebugStats;
 #[cfg(any(test, feature = "leak-debug"))]
 pub use debug::SlotTableMutationDebugStats;
@@ -49,7 +47,7 @@ pub(crate) use detach::{
     PendingNodeDisposal, dispose_fresh_subtree_roots, dispose_pending_node_now,
     dispose_remaining_roots,
 };
-use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData};
+use groups::{DetachedGroup, ExplicitKeyMap, GroupRecord, GroupSideData, LARGE_NODE_LEN_SENTINEL};
 pub(crate) use lifecycle::{DeferredDrop, SlotLifecycleCoordinator};
 pub(crate) use movable::{
     MOVABLE_PLACEHOLDER_STATIC_KEY, MOVABLE_STATIC_KEY, MovableAttachment, MovableIndex,
@@ -59,10 +57,7 @@ pub(crate) use payload::{PayloadInit, payload_make, payload_make_owned};
 pub(crate) use payload_anchors::PayloadAnchorLifecycle;
 pub(crate) use payload_anchors::PayloadAnchorRegistry;
 pub(crate) use payload_slab::{DetachedOwned, PayloadSlabs, PayloadValue};
-pub(in crate::slot) use ranges::{
-    DirectChildRange, GroupNodeRange, GroupPayloadRange, GroupRange, NodeRange, PayloadRange,
-    SubtreeRange,
-};
+pub(in crate::slot) use ranges::{DirectChildRange, GroupRange, SubtreeRange};
 pub(crate) use root_before::RootBefore;
 pub use table::SlotTable;
 #[cfg(test)]
@@ -73,7 +68,9 @@ pub(crate) use types::{
     FinishGroupResult, GroupKey, GroupKeySeed, GroupStart, GroupStartKind, NodeLifecycle,
     NodeSlotUpdate, PayloadAnchor, PayloadKind, RootNodeIds, SlotPassMode, ValueSlotId,
 };
-use types::{NodeRecord, PayloadRecord, PayloadType};
+use types::{
+    NODE_RECORD_CHILD_GROUPS_SPILL, NODE_SOURCE_SPILL_ID, NodeRecord, PayloadRecord, PayloadType,
+};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use validate::SlotInvariantError;
 #[cfg(test)]

@@ -1,9 +1,8 @@
 // A layer of a frame's scenes as its readers see it: its part of every
 // list of its bank.
 
-use std::sync::Arc;
-
 use cranpose_ui_graphics::RenderEffect;
+use smallvec::SmallVec;
 
 use super::{
     LayerIndex,
@@ -14,7 +13,7 @@ use crate::{
     retained_pass::{RetainedChunkRef, RetainedSpan},
     scene::{
         BackdropLayer, DrawOp, EffectLayer, ImageDraw, RRectShadowDraw, RunDraw, ShadowDraw,
-        TextDraw,
+        SolidFillDraw, TextDraw,
     },
 };
 
@@ -86,6 +85,11 @@ impl<'a> SceneView<'a> {
     }
 
     #[inline]
+    pub(crate) fn solid_fills(self) -> &'a [SolidFillDraw] {
+        self.part(&self.bank.solid_fills, |marks| marks.solid_fills)
+    }
+
+    #[inline]
     pub(crate) fn images(self) -> &'a [ImageDraw] {
         self.part(&self.bank.images, |marks| marks.images)
     }
@@ -135,10 +139,52 @@ impl<'a> SceneView<'a> {
         self.part(&self.bank.children, |marks| marks.children)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn glyph_count(self) -> usize {
+        let text_glyphs: usize = self
+            .texts()
+            .iter()
+            .map(|text| text.layout.glyph_count())
+            .sum();
+        let shadow_glyphs: usize = self
+            .shadow_draws()
+            .iter()
+            .filter(|draw| !draw.requires_surface())
+            .flat_map(|draw| draw.texts.iter())
+            .map(|text| text.layout.glyph_count())
+            .sum();
+        text_glyphs + shadow_glyphs
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn shape_record_count(self) -> usize {
+        let run_records: usize = self
+            .runs()
+            .iter()
+            .map(|run| run.record_count() as usize)
+            .sum();
+        let shadow_records: usize = self
+            .shadow_draws()
+            .iter()
+            .filter(|draw| !draw.requires_surface())
+            .filter_map(|draw| draw.shapes.as_ref())
+            .map(|shapes| shapes.record_count() as usize)
+            .sum();
+        run_records + self.solid_fills().len() + shadow_records
+    }
+
     // The run a draw op of the layer names.
     #[inline]
     pub(crate) fn run(self, index: DrawIndex) -> &'a RunDraw {
         &self.bank.runs[index.index()]
+    }
+
+    // The compact solid fill a draw op of the layer names.
+    #[inline]
+    pub(crate) fn solid_fill(self, index: DrawIndex) -> &'a SolidFillDraw {
+        &self.bank.solid_fills[index.index()]
     }
 
     // The image a draw op of the layer names.
@@ -226,8 +272,10 @@ impl<'a> SceneView<'a> {
     // The meshes of `child` when it is a mesh surface in a scene, its owner
     // first; empty for a flat layer.
     #[inline]
-    pub(crate) fn mesh(self, child: &ChildLayer) -> &'a [Arc<MeshChild>] {
-        self.extras(child).map_or(&[], |extras| &extras.mesh)
+    pub(crate) fn mesh(self, child: &ChildLayer) -> &'a [MeshChild] {
+        self.extras(child)
+            .and_then(|extras| extras.mesh.as_deref())
+            .map_or(&[], SmallVec::as_slice)
     }
 }
 

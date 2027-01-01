@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 //! The Wear OS Data Layer, through `CranposeWearable` and
 //! `CranposeWearableService`, which an application carries only when it
 //! declares the `wearable` service in its Gradle build.
@@ -19,16 +17,32 @@ use jni::{
     sys::jbyte,
 };
 
-use super::jni::{AndroidContext, clear_pending_android_jni_exception};
+use super::{
+    jni::{AndroidContext, CachedClass, clear_pending_android_jni_exception, natives},
+    process::Moment,
+};
+use crate::capabilities::Backend;
 
-const WEARABLE_CLASS: &str = "dev/cranpose/android/CranposeWearable";
+static WEARABLE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeWearable");
+static WEARABLE_SERVICE_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeWearableService",
+    natives! {
+        fn native_on_message(peer: JString, path: JString, data: jbyte[]);
+        fn native_on_stream(peer: JString, path: JString, stream: java.io.InputStream);
+    },
+);
 const CHUNK: usize = 8192;
 
-pub(crate) fn register(context: &'static AndroidContext) {
-    if context.call_class(WEARABLE_CLASS, |_, _, _| Ok(())).is_ok() {
+#[doc(hidden)]
+pub const WEARABLE: Backend = Backend::new(|host| match host.0 {
+    Moment::Process(context) => {
         set_platform_wearable_link(Some(Arc::new(AndroidWearableLink { context })));
     }
-}
+    // Google Play services starts the listener, which calls these methods
+    // with no call from Rust before.
+    Moment::SystemService(context) => context.prepare(&WEARABLE_SERVICE_CLASS),
+    Moment::Activity(_) => {}
+});
 
 struct AndroidWearableLink {
     context: &'static AndroidContext,
@@ -40,11 +54,11 @@ impl AndroidWearableLink {
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> jni::errors::Result<T>,
     ) -> Result<T, WearableError> {
         self.context
-            .call_class(WEARABLE_CLASS, run)
+            .call_class(&WEARABLE_CLASS, run)
             .map_err(WearableError::Failed)
     }
 }
@@ -242,11 +256,7 @@ impl Drop for JavaInputStream {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeWearableService_nativeOnMessage<
-    'local,
->(
+fn native_on_message<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     peer: JString<'local>,
@@ -265,11 +275,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeWearableService_
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeWearableService_nativeOnStream<
-    'local,
->(
+fn native_on_stream<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     peer: JString<'local>,

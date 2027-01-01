@@ -13,7 +13,7 @@ use cranpose_core::{
 use cranpose_foundation::{PointerButton, PointerButtons, PointerEvent, PointerEventKind};
 use cranpose_services::HttpClientRef;
 use cranpose_testing::robot::{create_headless_robot_test, RobotTestRule, TestRenderer};
-use cranpose_ui::{LayoutBox, SemanticsAction, SemanticsNode, SemanticsRole};
+use cranpose_ui::{LayoutBox, SemanticsNode, SemanticsRole};
 use serde_json::json;
 
 use super::{
@@ -312,11 +312,7 @@ fn semantics_contains_text(node: &SemanticsNode, text: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn find_clickable_node_with_text(node: &SemanticsNode, text: &str) -> Option<NodeId> {
-    let has_click = node
-        .actions
-        .iter()
-        .any(|action| matches!(action, SemanticsAction::Click { .. }));
-    if has_click && semantics_contains_text(node, text) {
+    if node.clickable && semantics_contains_text(node, text) {
         return Some(node.node_id);
     }
 

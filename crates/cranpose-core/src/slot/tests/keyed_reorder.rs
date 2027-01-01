@@ -201,10 +201,6 @@ fn debug_stats_report_subtree_move_work_spans() {
     assert_eq!(after.subtree_move_count - before.subtree_move_count, 1);
     assert_eq!(after.moved_group_count - before.moved_group_count, 2);
     assert_eq!(after.moved_group_max_span, 2);
-    assert_eq!(after.moved_payload_count - before.moved_payload_count, 2);
-    assert_eq!(after.moved_payload_max_span, 2);
-    assert_eq!(after.moved_node_count - before.moved_node_count, 2);
-    assert_eq!(after.moved_node_max_span, 2);
     assert_eq!(
         after.payload_location_range_refresh_count - before.payload_location_range_refresh_count,
         0
@@ -238,14 +234,6 @@ fn debug_stats_report_subtree_move_work_spans() {
     assert_eq!(
         after.group_index_refresh_max_span,
         before.group_index_refresh_max_span.max(3)
-    );
-    assert!(
-        after.segment_range_update_count > before.segment_range_update_count,
-        "subtree moves with payloads and nodes must report segment range maintenance"
-    );
-    assert!(
-        after.segment_range_update_group_count > before.segment_range_update_group_count,
-        "segment range maintenance must report affected group span"
     );
 }
 

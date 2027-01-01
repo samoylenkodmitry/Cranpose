@@ -18,7 +18,6 @@ the rest of the run does, and the frames of every second are kept.
 import argparse
 import bisect
 import contextlib
-import hashlib
 import json
 import math
 import os
@@ -36,7 +35,8 @@ HERE = Path(__file__).resolve().parent
 # file by its path.
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
-from timelines import STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
+from kept_build import kept_build  # noqa: E402
+from timelines import STARTS, per_second  # noqa: E402,F401  (STARTS: the harnesses' starts)
 import versions  # noqa: E402
 APPS = {
     'cranpose': {
@@ -151,6 +151,8 @@ HEAVY = {
     # The default scenarios leave it out, as the Cranpose and Compose apps
     # alone hold it; `--scenarios charts` runs it.
     'charts': '--ei charts 28 --ei points 200',
+    # As `charts`; `--extra '--es mode staggered'` or `pager` picks another list.
+    'flings': '--es mode grid --ei fcols 4 --ef speed 6000',
     # gpui-fast's trading workspace, 16 quotes every 16 ms.
     'workspace': '--es mode quotes',
     # Every stage at once; the tier is calibrated per device (README).
@@ -254,6 +256,11 @@ class Device:
         # device's shell: quote each, so a layer name with spaces stays one.
         return self.adb('shell', *(shlex.quote(arg) for arg in args), timeout=timeout, check=check)
 
+    def shell_command(self, *args):
+        """The command on this machine that runs `args` on the device, for a
+        caller that reads its output as it comes."""
+        return ['adb', '-s', self.serial, 'shell', *(shlex.quote(arg) for arg in args)]
+
     def apk_bytes(self, app):
         package = APPS[app]['package']
         paths = self.shell('pm', 'path', package, check=False).splitlines()
@@ -274,6 +281,9 @@ class Device:
     def temperatures(self):
         return thermal_reading(self.shell('dumpsys', 'thermalservice'))
 
+    def accessibility_bound(self):
+        return accessibility_bound(self.shell('dumpsys', 'accessibility'))
+
     def screen(self):
         """The views on the screen, as `uiautomator dump` writes them."""
         self.shell('uiautomator', 'dump', '/sdcard/window.xml', timeout=30, check=False)
@@ -284,6 +294,13 @@ class Device:
         result = self.shell('pm', 'clear', package, check=False)
         if 'Success' not in result:
             raise RuntimeError(f'pm clear {package} failed: {result.strip()}')
+
+    def write_back(self):
+        """Has the device write to its flash what it still holds in memory, as
+        the last step before a start. An app's start creates files, and the
+        file system holds that up while it writes many others: 3 of 12 first
+        starts on a Mi TV Stick waited for 0.5 to 1 s, none of 8 after this."""
+        self.shell('sync')
 
 
 # Hardware clock ceilings of the Kirin 980 domains the window samples, in the
@@ -304,6 +321,15 @@ def thermal_reading(text):
     reading.update({'cooling_' + name: int(value) for value, name in
                     re.findall(r'mValue=(\d+), mType=\d+, mName=(\w+)', cooling)})
     return reading
+
+
+def accessibility_bound(text):
+    """Whether `dumpsys accessibility` names a bound service, None where it has
+    no such line. An app builds its accessibility tree for a bound service,
+    which costs memory and CPU, and a service that is switched on is not bound
+    while its process is dead."""
+    services = re.findall(r'\bBound services:\{(.?)', text)
+    return any(first != '}' for first in services) if services else None
 
 
 def thermal_series(output):
@@ -333,7 +359,7 @@ def parse_snap(lines):
     process = 0
     threads = {}
     for line in lines:
-        if not line.startswith(('STAT ', 'TASK ')):
+        if not line.startswith(('STAT ', 'TASK ', 'SPEED ')):
             break
         if line.startswith('STAT ') and len(line) > 5:
             process += parse_stat(line[5:])[1]
@@ -342,6 +368,56 @@ def parse_snap(lines):
             name, ticks = parse_stat(line[5:])
             threads[tid] = (name, ticks)
     return process, threads
+
+
+# The least share of a run's CPU time whose clock the kernel told that gives
+# the run cycles: below it, the mean clock of the threads still living stands for
+# too much of the time. Milliseconds then judge the run.
+LEAST_CLOCK_TOLD = 0.8
+
+
+def cpu_cycles(lines, ticks_per_s):
+    """The cycles the processes of the block at the start of `lines` (as
+    `parse_snap` reads it) spent since they started, by the cores that share a
+    clock, and the share of their CPU time whose clock the kernel told. None for
+    the cycles where that share is below `LEAST_CLOCK_TOLD`, and for both where it
+    told no clock.
+
+    A process's own ticks are the time that `parse_snap` counts, so the cycles
+    are of the same time as the milliseconds. Its threads tell the clocks. The
+    kernel drops a thread's clocks with the thread and keeps its ticks in the
+    process. That time counts at the mean clock of the process's living
+    threads, on the same cores in the same shares. A process with no thread
+    that ran long enough to tell a clock counts as all the others together."""
+    processes = []
+    for line in lines:
+        if not line.startswith(('STAT ', 'TASK ', 'SPEED ')):
+            break
+        if line.startswith('STAT ') and len(line) > 5:
+            processes.append((parse_stat(line[5:])[1], {}))
+        elif line.startswith('SPEED ') and processes:
+            fields = line.split()[2:]
+            processes[-1][1].update({cores: (int(ticks), int(at_khz)) for cores, ticks, at_khz
+                                     in zip(fields[::3], fields[1::3], fields[2::3])})
+    everywhere = {}
+    for _, clocks in processes:
+        for cores, (ticks, at_khz) in clocks.items():
+            seen = everywhere.get(cores, (0, 0))
+            everywhere[cores] = (seen[0] + ticks, seen[1] + at_khz)
+    if not sum(ticks for ticks, _ in everywhere.values()):
+        return None, None
+    cycles = dict.fromkeys(sorted(everywhere), 0.0)
+    told = 0
+    for spent, clocks in processes:
+        living = sum(ticks for ticks, _ in clocks.values())
+        told += min(living, spent)
+        if not living:
+            clocks, living = everywhere, sum(ticks for ticks, _ in everywhere.values())
+        for cores, (_, at_khz) in clocks.items():
+            cycles[cores] += spent / ticks_per_s * at_khz * 1e3 / living
+    spent = sum(ticks for ticks, _ in processes)
+    share = told / spent if spent else 1.0
+    return cycles if share >= LEAST_CLOCK_TOLD else None, share
 
 
 PENDING = 9223372036854775807
@@ -355,8 +431,11 @@ def app_log(device, app):
 
 def focused_window(device):
     """The package of the window with the input focus, or the window's own
-    name when no package owns it; None when no window has the focus."""
-    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', device.shell('dumpsys', 'window'))
+    name when no package owns it; None when no window has the focus.
+    The whole `dumpsys window` starts with the focus as the last ANR found
+    it, so this asks for the displays alone."""
+    windows = device.shell('dumpsys', 'window', 'displays')
+    match = re.search(r'mCurrentFocus=Window\{\S+ u\d+ ([^/}]+)', windows)
     return match.group(1) if match else None
 
 
@@ -473,8 +552,8 @@ def first_poll_full(output):
     return held >= LATENCY_HISTORY - 1
 
 
-def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
-    """The frames presented from `t0`, the launch, to `t1`, the run's end, in
+def frame_stats(frames, launched, run_s, vsync_ms, content_after=None):
+    """The frames presented in the `run_s` seconds from `launched`, in
     seconds on SurfaceFlinger's clock. When `content_after` is given (for a
     browser page whose shell paints blank frames before the app draws),
     `first_frame_s` is the first present at or after `content_after`, none
@@ -482,7 +561,7 @@ def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
     `first_present_s` keeps the raw first present and `fps_by_second` still
     counts every present from launch. A run of fewer than two frames, an app
     that took most of it to start, has no intervals to report."""
-    times = sorted(time for time in frames if t0 * 1e9 <= time <= t1 * 1e9)
+    times = sorted(time for time in frames if launched * 1e9 <= time <= (launched + run_s) * 1e9)
     intervals = [(later - earlier) / 1e6 for earlier, later in zip(times, times[1:])]
     desired_to_present = []
     desired_to_ready = []
@@ -492,38 +571,32 @@ def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
             desired_to_present.append((actual - desired) / 1e6)
             if 0 < ready < PENDING:
                 desired_to_ready.append((ready - desired) / 1e6)
-    # Whole seconds only: the run ends a little past its length, and a part
-    # of a second would read as a drop.
-    per_second = [0] * int(t1 - t0)
-    for time in times:
-        second = int(time / 1e9 - t0)
-        if second < len(per_second):
-            per_second[second] += 1
-    first_present_s = times[0] / 1e9 - t0 if times else None
+    by_second = per_second([time / 1e9 for time in times], launched, run_s)
+    first_present_s = times[0] / 1e9 - launched if times else None
     if content_after is None:
         first_index = 0 if times else None
     else:
         index = bisect.bisect_left(times, content_after * 1e9)
         first_index = index if index < len(times) else None
-    first_frame_s = times[first_index] / 1e9 - t0 if first_index is not None else None
+    first_frame_s = times[first_index] / 1e9 - launched if first_index is not None else None
     first_second = int(first_frame_s) if first_frame_s is not None else None
     return {
         # When each frame was presented, in milliseconds since the launch:
         # every frame of the run, its start included.
-        'frame_ms': [round(time / 1e6 - t0 * 1e3, 1) for time in times],
-        # Frames presented in each whole second from the launch.
-        'fps_by_second': per_second,
+        'frame_ms': [round(time / 1e6 - launched * 1e3, 1) for time in times],
+        # Frames presented in each second from the launch.
+        'fps_by_second': by_second,
         'first_frame_s': first_frame_s,
         # First compositor present of the layer, before content for browser
         # shells that paint blank frames ahead of the app's first draw.
         'first_present_s': first_present_s,
         # Whole seconds after the first frame without a single present: a
         # stall, or content that stopped changing.
-        'stalled_seconds': sum(count == 0 for count in per_second[first_second:]) if first_second is not None else None,
+        'stalled_seconds': sum(count == 0 for count in by_second[first_second:]) if first_second is not None else None,
         'frames': len(times),
         # Frames over the whole run, from the start command: the launch and
         # the first seconds count.
-        'fps': len(times) / (t1 - t0),
+        'fps': len(times) / run_s,
         'interval_p50_ms': percentile(intervals, 0.50),
         'interval_p90_ms': percentile(intervals, 0.90),
         'interval_p99_ms': percentile(intervals, 0.99),
@@ -562,6 +635,19 @@ def meminfo(device, package):
     return result
 
 
+# How many readings of a running app's memory a run takes. The kernel's Mali
+# driver counts a screen image as the app's only while the GPU works on it, so
+# one reading of one app says 33 or 42 MB by the instant at which it falls.
+MEMORY_READINGS = 6
+
+
+def mean_memory(readings):
+    """The mean of each row over several `meminfo` readings; a row that a
+    reading lacks held nothing then."""
+    rows = {row for reading in readings for row in reading}
+    return {row: sum(reading.get(row, 0) for reading in readings) / len(readings) for row in rows}
+
+
 def memory_mb(memory):
     """What `meminfo` read, in MB: the app's PSS, and the part of it the GPU's
     buffers hold (GL and EGL mtrack)."""
@@ -570,12 +656,13 @@ def memory_mb(memory):
 
 
 def ready_to_launch(device):
-    """Stops every app of the comparison, wakes the screen and empties the
-    log, as each launch starts."""
+    """Stops every app of the comparison, wakes the screen, empties the log
+    and leaves nothing for the flash to write, as each launch starts."""
     device.shell('sh', '-c', '; '.join(f'am force-stop {spec["package"]}' for spec in APPS.values()))
     time.sleep(1.0)
     device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
     device.adb('logcat', '-c')
+    device.write_back()
 
 
 def app_start_args(app, scenario, extra):
@@ -704,18 +791,11 @@ def current_mali_cycles(abi):
     """The Mali cycle reader for devices of `abi`, built again when its source
     changed since the kept build; None, with the reason printed, where it does
     not build."""
-    source = HERE / 'mali_cycles'
-    digest = hashlib.sha256((source / 'mali_cycles.cpp').read_bytes()
-                            + (source / 'CMakeLists.txt').read_bytes()).hexdigest()
     folder = MALI_CYCLES_BUILD / abi
-    built = folder / 'source-sha256'
-    if not built.exists() or built.read_text().strip() != digest:
-        result = subprocess.run(['sh', str(source / 'build.sh'), abi, str(folder)],
-                                capture_output=True, text=True)
-        if result.returncode:
-            print(f'mali_cycles did not build, so the legs read no GPU cycles: {result.stderr.strip()[-300:]}',
-                  flush=True)
-            return None
+    failure = kept_build(HERE / 'mali_cycles', ['mali_cycles.cpp', 'CMakeLists.txt'], folder, abi)
+    if failure:
+        print(f'{failure}; the legs read no GPU cycles', flush=True)
+        return None
     return folder / 'mali_cycles'
 
 
@@ -969,6 +1049,7 @@ class PageTarget:
         device.shell('am', 'force-stop', CHROME)
         time.sleep(1.0)
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
+        device.write_back()
         self.mark = self.server.mark()
 
     def start_args(self, scenario, extras):
@@ -1081,7 +1162,8 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     browser."""
     target = AppTarget(app) if isinstance(app, str) else app
     run_s = run_s or args.run
-    run = {'app': target.name, 'scenario': scenario, 'temperature_before': device.temperatures()}
+    run = {'app': target.name, 'scenario': scenario, 'temperature_before': device.temperatures(),
+           'accessibility_before': device.accessibility_bound()}
     extras = load_extras(scenario, args)
     run['extras'] = extras
     launched_host = time.monotonic()
@@ -1109,6 +1191,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     t1 = float(next(line for line in lines if line.startswith('T1 ')).split()[1])
     whole_index = next(i for i, line in enumerate(lines) if line == 'WHOLE')
     whole_cpu, whole_threads = parse_snap(lines[whole_index + 1:])
+    cycles, clock_told = cpu_cycles(lines[whole_index + 1:], args.clock_ticks)
     # The counters were read at `t1`, as close past the run's end as the
     # script reads them; the frames count up to the end itself, so every leg
     # spans `run_s` seconds from its start command.
@@ -1116,7 +1199,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     frames, vsync_ms, poll_gaps = presents(output)
     offset, offset_spread = clock_offset(output)
     content_after = target.first_frame_at(device) if isinstance(target, PageTarget) else None
-    stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms,
+    stats = frame_stats(frames, launched - offset, run_s, vsync_ms,
                         content_after=content_after)
     frame_times = [actual / 1e9 + offset for actual in frames]
     freqs = clock_samples(lines)
@@ -1143,6 +1226,15 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         cpu_pct=100.0 * cpu_s / elapsed,
         cpu_cores=cpu_s / elapsed,
         cpu_ms_per_frame=1000.0 * cpu_s / stats['frames'] if stats['frames'] else None,
+        # The same CPU time in cycles, where the kernel tells each thread's
+        # clocks: a phone runs the same work longer at a lower clock. A core of
+        # another kind does another amount of work in a cycle, so the cycles of
+        # each kind stand beside the sum.
+        cpu_mcycles_per_frame=(sum(cycles.values()) / 1e6 / stats['frames']
+                               if cycles is not None and stats['frames'] else None),
+        cpu_mcycles_by_cores=({cores: round(spent / 1e6) for cores, spent in cycles.items()}
+                              if cycles is not None else None),
+        cpu_clock_told=clock_told,
         # The GPU's active cycles per frame presented, where the phone has the
         # Mali reader: work a frame that no clock changes.
         gpu_mcycles_per_frame=active / 1e6 / stats['frames'] if active is not None and stats['frames'] else None,
@@ -1151,7 +1243,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         **clock_summary(freqs),
         **mali_clock_summary(freqs, mali_khz),
         thermal=thermal_summary(thermal_series(output)),
-        memory=target.memory(device, pids),
+        memory=mean_memory([target.memory(device, pids) for _ in range(MEMORY_READINGS)]),
     )
     run['throttled'] = (min(run['cap_pct'].values(), default=100.0) < 100.0
                         or any(value['max'] > 0 for name, value in run['thermal'].items()
@@ -1167,6 +1259,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
                 subprocess.run(['adb', '-s', device.serial, 'exec-out', 'screencap', '-p'],
                                stdout=handle, check=True, timeout=30)
     run['temperature_after'] = device.temperatures()
+    run['accessibility_after'] = device.accessibility_bound()
     target.stop(device)
     return run
 

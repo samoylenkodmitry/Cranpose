@@ -50,8 +50,8 @@ use cranpose_render_common::{
     scene_builder::build_from_applier,
 };
 use cranpose_ui::{
-    LayoutBox, LayoutEngine, LayoutTree, Rect, SemanticsAction, SemanticsNode, SemanticsRole,
-    SemanticsWidgetRole, Size, build_layout_tree_from_applier, build_semantics_tree_from_applier,
+    LayoutBox, LayoutEngine, LayoutTree, Rect, SemanticsNode, SemanticsRole, SemanticsWidgetRole,
+    Size, build_layout_tree_from_applier, build_semantics_tree_from_applier,
 };
 
 use crate::AppShell;
@@ -279,10 +279,7 @@ fn join(
             .map(std::borrow::Cow::into_owned)
             .or_else(|| node.merges_accessibility_descendants().then(String::new)),
         state_description: details.state_description.clone(),
-        clickable: node
-            .actions
-            .iter()
-            .any(|action| matches!(action, SemanticsAction::Click { .. })),
+        clickable: node.clickable,
         interactive: touch_bounds.contains_key(&node.node_id),
         toggled: node.toggled,
         selected: node.selected,

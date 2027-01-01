@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 use std::sync::Arc;
 
 use cranpose_services::{
@@ -8,59 +6,65 @@ use cranpose_services::{
     publish_camera_state, publish_camera_still, record_dropped_camera_frame, set_platform_camera,
 };
 use jni::{
-    EnvUnowned, Outcome, jni_sig, jni_str,
-    objects::{JByteArray, JClass, JObject, JString, JValue},
+    Env, EnvUnowned, JValueOwned, Outcome, jni_sig, jni_str,
+    objects::{JByteArray, JClass, JString, JValue},
+    signature::MethodSignature,
+    strings::JNIStr,
     sys::{jint, jlong},
 };
 
-use super::jni::{clear_pending_android_jni_exception, with_android_activity_env};
+use super::jni::{CachedClass, call_cranpose_class, natives};
+use crate::capabilities::Backend;
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_camera(Arc::new(AndroidCamera { app }));
-}
+static CAMERA_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeCamera",
+    natives! {
+        fn native_on_camera_frame(nv12: jbyte[], width: jint, height: jint, rotation_degrees: jint, sequence: jlong);
+        fn native_on_camera_frame_dropped();
+        fn native_on_camera_state(kind: jint, detail: JString);
+        fn native_on_camera_still(jpeg: jbyte[], error: JString);
+        fn native_on_camera_lenses(list: JString, active: JString);
+    },
+);
+
+#[doc(hidden)]
+pub const CAMERA: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_camera(Arc::new(AndroidCamera { app }));
+    }
+});
 
 struct AndroidCamera {
     app: android_activity::AndroidApp,
 }
 
 impl AndroidCamera {
-    fn call_void(&self, name: &'static jni::strings::JNIStr) -> Result<(), String> {
-        with_android_activity_env(&self.app, |env, activity| {
-            env.call_method(&activity, name, jni_sig!("()V"), &[])
-                .map(|_| ())
-                .map_err(|error| {
-                    clear_pending_android_jni_exception(env);
-                    error.to_string()
-                })
+    // Calls a camera method of the activity, which owns the session because
+    // it owns the permission question.
+    fn call<T>(
+        &self,
+        name: &'static JNIStr,
+        signature: MethodSignature<'static, 'static>,
+        argument: Option<JValue<'_>>,
+        read: impl for<'local> FnOnce(&mut Env<'local>, JValueOwned<'local>) -> jni::errors::Result<T>,
+    ) -> Result<T, String> {
+        call_cranpose_class(&self.app, &CAMERA_CLASS, |env, activity, _| {
+            let answer = env.call_method(activity, name, signature, argument.as_slice())?;
+            read(env, answer)
         })
     }
 
-    fn call_bool(&self, name: &'static jni::strings::JNIStr) -> bool {
-        with_android_activity_env(&self.app, |env, activity| {
-            env.call_method(&activity, name, jni_sig!("()Z"), &[])
-                .and_then(jni::JValueOwned::z)
-                .map_err(|error| {
-                    clear_pending_android_jni_exception(env);
-                    error.to_string()
-                })
-        })
-        .unwrap_or(false)
+    fn command(&self, name: &'static JNIStr) -> Result<(), String> {
+        self.call(name, jni_sig!("()V"), None, |_, answer| answer.v())
     }
 
-    fn call_string(&self, name: &'static jni::strings::JNIStr) -> Option<String> {
-        with_android_activity_env(&self.app, |env, activity| {
-            let value = env
-                .call_method(&activity, name, jni_sig!("()Ljava/lang/String;"), &[])
-                .and_then(jni::JValueOwned::l)
-                .map_err(|error| {
-                    clear_pending_android_jni_exception(env);
-                    error.to_string()
-                })?;
-            JString::cast_local(env, value)
-                .map_err(|error| error.to_string())?
-                .try_to_string(env)
-                .map_err(|error| error.to_string())
-        })
+    fn text(&self, name: &'static JNIStr) -> Option<String> {
+        self.call(
+            name,
+            jni_sig!("()Ljava/lang/String;"),
+            None,
+            |env, answer| JString::cast_local(env, answer.l()?)?.try_to_string(env),
+        )
         .ok()
         .filter(|value| !value.is_empty())
     }
@@ -68,49 +72,53 @@ impl AndroidCamera {
 
 impl Camera for AndroidCamera {
     fn start(&self) -> Result<(), CameraError> {
-        self.call_void(jni_str!("cranposeCameraStart"))
+        self.command(jni_str!("cranposeCameraStart"))
             .map_err(CameraError::Failed)
     }
 
     fn stop(&self) {
-        let _ = self.call_void(jni_str!("cranposeCameraStop"));
+        let _ = self.command(jni_str!("cranposeCameraStop"));
     }
 
     fn request_still(&self) -> Result<(), CameraError> {
-        self.call_void(jni_str!("cranposeCameraRequestStill"))
+        self.command(jni_str!("cranposeCameraRequestStill"))
             .map_err(CameraError::Failed)
     }
 
     fn lenses(&self) -> Vec<CameraLens> {
         parse_lenses(
             &self
-                .call_string(jni_str!("cranposeCameraLenses"))
+                .text(jni_str!("cranposeCameraLenses"))
                 .unwrap_or_default(),
         )
     }
 
     fn lens(&self) -> Option<String> {
-        self.call_string(jni_str!("cranposeCameraLens"))
+        self.text(jni_str!("cranposeCameraLens"))
     }
 
     fn use_lens(&self, id: &str) -> bool {
-        with_android_activity_env(&self.app, |env, activity| {
-            let id = env.new_string(id).map_err(|error| error.to_string())?;
-            let id: &JObject = id.as_ref();
+        call_cranpose_class(&self.app, &CAMERA_CLASS, |env, activity, _| {
+            let id = env.new_string(id)?;
             env.call_method(
-                &activity,
+                activity,
                 jni_str!("cranposeCameraUseLens"),
                 jni_sig!("(Ljava/lang/String;)Z"),
-                &[JValue::Object(id)],
-            )
-            .and_then(jni::JValueOwned::z)
-            .map_err(|error| error.to_string())
+                &[JValue::Object(id.as_ref())],
+            )?
+            .z()
         })
         .unwrap_or(false)
     }
 
     fn has_flash(&self) -> bool {
-        self.call_bool(jni_str!("cranposeCameraHasFlash"))
+        self.call(
+            jni_str!("cranposeCameraHasFlash"),
+            jni_sig!("()Z"),
+            None,
+            |_, answer| answer.z(),
+        )
+        .unwrap_or(false)
     }
 
     fn set_flash(&self, mode: FlashMode) -> bool {
@@ -119,16 +127,12 @@ impl Camera for AndroidCamera {
             FlashMode::Auto => 1,
             FlashMode::On => 2,
         };
-        with_android_activity_env(&self.app, |env, activity| {
-            env.call_method(
-                &activity,
-                jni_str!("cranposeCameraSetFlash"),
-                jni_sig!("(I)Z"),
-                &[JValue::Int(mode)],
-            )
-            .and_then(jni::JValueOwned::z)
-            .map_err(|error| error.to_string())
-        })
+        self.call(
+            jni_str!("cranposeCameraSetFlash"),
+            jni_sig!("(I)Z"),
+            Some(JValue::Int(mode)),
+            |_, answer| answer.z(),
+        )
         .unwrap_or(false)
     }
 }
@@ -153,11 +157,7 @@ fn parse_lenses(text: &str) -> Vec<CameraLens> {
         .collect()
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnCameraFrame<
-    'local,
->(
+fn native_on_camera_frame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     nv12: JByteArray<'local>,
@@ -185,20 +185,11 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnCameraFrameDropped(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-) {
+fn native_on_camera_frame_dropped(_env: EnvUnowned<'_>, _class: JClass<'_>) {
     record_dropped_camera_frame();
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnCameraState<
-    'local,
->(
+fn native_on_camera_state<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     kind: jint,
@@ -227,11 +218,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     publish_camera_state(state);
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnCameraStill<
-    'local,
->(
+fn native_on_camera_still<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     jpeg: JByteArray<'local>,
@@ -258,11 +245,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     });
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnCameraLenses<
-    'local,
->(
+fn native_on_camera_lenses<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     list: JString<'local>,

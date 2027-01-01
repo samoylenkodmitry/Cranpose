@@ -1,6 +1,7 @@
 mod accessibility_actions;
 mod alert_dialog;
 mod bottom_sheet;
+mod color_picker;
 mod confirmation_dialog;
 mod containers;
 mod context_menu;
@@ -18,6 +19,7 @@ mod provided_colors;
 mod pull_to_refresh;
 mod reader;
 mod refused_changes;
+mod resized_controls;
 mod scroll_edge_effect;
 mod segmented_press;
 mod segmented_style;

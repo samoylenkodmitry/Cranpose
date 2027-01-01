@@ -70,6 +70,9 @@ struct StencilWrite {
 /// The tracked state; `None` is a value the tracker does not know.
 #[derive(Default)]
 pub(super) struct GlState {
+    /// Whether a draw came since [`take_drew`](Self::take_drew).
+    #[cfg(any(webgl, Emscripten))]
+    drew: bool,
     array_buffer: Option<glow::Buffer>,
     attributes: [Attribute; MAX_VERTEX_ATTRIBUTES],
     /// Attributes an `UnsetVertexAttribute` turned off, which stay enabled
@@ -270,6 +273,10 @@ impl GlState {
             // only the attributes a program reads, and an attribute left
             // enabled keeps the live buffer it was pointed at.
             C::Draw { first_instance: value, .. } | C::DrawIndexed { first_instance: value, .. } => {
+                #[cfg(any(webgl, Emscripten))]
+                {
+                    self.drew = true;
+                }
                 if let Some(location) = first_instance {
                     unsafe { self.set_first_instance(gl, location, value) };
                 }
@@ -307,6 +314,12 @@ impl GlState {
         unsafe { self.disable_pending(gl) };
     }
 
+    /// Whether the command buffers since the last call drew anything.
+    #[cfg(any(webgl, Emscripten))]
+    pub(super) fn take_drew(&mut self) -> bool {
+        core::mem::take(&mut self.drew)
+    }
+
     /// Forgets everything, as a new command buffer starts with the context
     /// in an unknown state, and keeps the lists' storage.
     pub(super) fn reset(&mut self) {
@@ -317,6 +330,8 @@ impl GlState {
         *self = Self {
             texture_levels,
             first_instances,
+            #[cfg(any(webgl, Emscripten))]
+            drew: self.drew,
             ..Self::default()
         };
     }

@@ -1,6 +1,6 @@
 // Compact inline representation of two direct plain layout modifiers
-// (`Size`, `Padding`, `Fill`), fitting inside `CoordinatorNodes` (24 B)
-// without a heap allocation.
+// (`Size`, `Padding`, `Fill`, `IntrinsicSize`), fitting inside
+// `CoordinatorNodes` (24 B) without a heap allocation.
 //
 // Two storage encodings share the 8-byte `values: [u32; 2]` payload:
 // - Exact mode (up to 2 total `f32` values across both halves, with `fill(1.0)`
@@ -36,6 +36,7 @@ const KIND_UNIFORM_PADDING: u8 = 3;
 const KIND_SYMMETRIC_PADDING: u8 = 4;
 const KIND_FILL: u8 = 5;
 const KIND_FILL_FULL: u8 = 6;
+const KIND_INTRINSIC_SIZE: u8 = 7;
 
 const FILL_FRACTION_SCALE: f32 = 32_768.0;
 
@@ -90,6 +91,7 @@ impl PackedHalf {
             DirectLayoutKind::Size => Self::pack_size(prepared),
             DirectLayoutKind::Padding => Self::pack_padding(prepared),
             DirectLayoutKind::Fill => Self::pack_fill(prepared),
+            DirectLayoutKind::IntrinsicSize => Self::pack_intrinsic(prepared),
             DirectLayoutKind::Offset
             | DirectLayoutKind::FractionalOffset
             | DirectLayoutKind::PassThrough
@@ -181,10 +183,22 @@ impl PackedHalf {
         })
     }
 
+    fn pack_intrinsic(prepared: &[u32; PLAIN_WORDS_MAX]) -> Option<Self> {
+        let [axis, size, ..] = *prepared;
+        if axis > 1 || size > 1 {
+            return None;
+        }
+        let bits = u8::try_from(axis | (size << 1)).ok()?;
+        Some(Self {
+            meta: KIND_INTRINSIC_SIZE | (bits << FLAG_SHIFT),
+            words: [0, 0],
+        })
+    }
+
     #[inline]
     fn float_count(self) -> usize {
         match self.meta & KIND_MASK {
-            KIND_FILL_FULL => 0,
+            KIND_FILL_FULL | KIND_INTRINSIC_SIZE => 0,
             KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING | KIND_FILL => 1,
             _ => 2,
         }
@@ -195,13 +209,14 @@ impl PackedHalf {
         match self.meta & KIND_MASK {
             KIND_FIXED_SIZE | KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT => DirectLayoutKind::Size,
             KIND_UNIFORM_PADDING | KIND_SYMMETRIC_PADDING => DirectLayoutKind::Padding,
+            KIND_INTRINSIC_SIZE => DirectLayoutKind::IntrinsicSize,
             _ => DirectLayoutKind::Fill,
         }
     }
 
     fn encode_q16(self) -> Option<u32> {
         let (lo, hi) = match self.meta & KIND_MASK {
-            KIND_FILL_FULL => (0, 0),
+            KIND_FILL_FULL | KIND_INTRINSIC_SIZE => (0, 0),
             KIND_FILL => (encode_fraction_q15(self.words[0])?, 0),
             KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING => {
                 (encode_dim_q16(self.words[0])?, 0)
@@ -219,7 +234,7 @@ impl PackedHalf {
         let lo = (packed & 0xFFFF) as u16;
         let hi = (packed >> 16) as u16;
         let words = match meta & KIND_MASK {
-            KIND_FILL_FULL => [0, 0],
+            KIND_FILL_FULL | KIND_INTRINSIC_SIZE => [0, 0],
             KIND_FILL => [decode_fraction_q15(lo), 0],
             KIND_FIXED_WIDTH | KIND_FIXED_HEIGHT | KIND_UNIFORM_PADDING => [decode_dim_q16(lo), 0],
             _ => [decode_dim_q16(lo), decode_dim_q16(hi)],
@@ -227,7 +242,6 @@ impl PackedHalf {
         Self { meta, words }
     }
 
-    #[inline]
     fn unpack_words(self) -> (DirectLayoutKind, [u32; PLAIN_WORDS_MAX]) {
         let flag = u32::from((self.meta & FLAG_MASK) >> FLAG_SHIFT);
         match self.meta & KIND_MASK {
@@ -263,6 +277,10 @@ impl PackedHalf {
             KIND_FILL_FULL => (
                 DirectLayoutKind::Fill,
                 [flag & 3, 1.0_f32.to_bits(), 0, 0, 0],
+            ),
+            KIND_INTRINSIC_SIZE => (
+                DirectLayoutKind::IntrinsicSize,
+                [flag & 1, (flag >> 1) & 1, 0, 0, 0],
             ),
             _ => (DirectLayoutKind::Fill, [flag & 3, self.words[0], 0, 0, 0]),
         }
@@ -336,6 +354,37 @@ impl DirectPair {
         })
     }
 
+    #[inline]
+    pub(in crate::layout) fn try_from_fixed_size_and_padding(
+        padding_index: u8,
+        (width, height): (f32, f32),
+        (pad_h, pad_v): (f32, f32),
+    ) -> Option<Self> {
+        let w_q16 = encode_inset_q16(width)?;
+        let h_q16 = if height.to_bits() == width.to_bits() {
+            w_q16
+        } else {
+            encode_inset_q16(height)?
+        };
+        let p0 = u32::from(w_q16) | (u32::from(h_q16) << 16);
+        let ph_q16 = encode_inset_q16(pad_h)?;
+        let (p1, meta1) = if pad_h.to_bits() == pad_v.to_bits() {
+            (u32::from(ph_q16), KIND_UNIFORM_PADDING | (1 << FLAG_SHIFT))
+        } else {
+            let pv_q16 = encode_inset_q16(pad_v)?;
+            (
+                u32::from(ph_q16) | (u32::from(pv_q16) << 16),
+                KIND_SYMMETRIC_PADDING | (1 << FLAG_SHIFT),
+            )
+        };
+        Some(Self {
+            inner_measured_size: Cell::new(Size::default()),
+            values: [p0, p1],
+            indices: [0, padding_index],
+            meta: [KIND_FIXED_SIZE | MODE_Q16_BIT, meta1],
+        })
+    }
+
     pub(in crate::layout) fn try_from_prepared(
         first: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
         second: (usize, DirectLayoutKind, &[u32; PLAIN_WORDS_MAX]),
@@ -398,6 +447,52 @@ impl DirectPair {
     #[inline]
     pub(in crate::layout) fn inner_measured_size(&self) -> &Cell<Size> {
         &self.inner_measured_size
+    }
+
+    // Decodes a `(FixedSize, UniformPadding)` pair directly without unpacking
+    // full `PLAIN_WORDS_MAX` element arrays.
+    #[inline]
+    pub(in crate::layout) fn fixed_size_and_uniform_padding(&self) -> Option<(Size, f32)> {
+        if (self.meta[0] & KIND_MASK) != KIND_FIXED_SIZE
+            || (self.meta[1] & KIND_MASK) != KIND_UNIFORM_PADDING
+        {
+            return None;
+        }
+        let h0 = self.half(0);
+        let h1 = self.half(1);
+        Some((
+            Size {
+                width: f32::from_bits(h0.words[0]),
+                height: f32::from_bits(h0.words[1]),
+            },
+            f32::from_bits(h1.words[0]),
+        ))
+    }
+
+    // Whether coordinator 0 adds zero padding offset and coordinator 1's offset
+    // is finite, so `accumulated_offset(0) - accumulated_offset(1) == (0, 0)`.
+    #[inline]
+    pub(in crate::layout) fn has_zero_outer_offset(&self) -> bool {
+        if matches!(
+            self.meta[0] & KIND_MASK,
+            KIND_UNIFORM_PADDING | KIND_SYMMETRIC_PADDING
+        ) {
+            return false;
+        }
+        if (self.meta[0] & MODE_Q16_BIT) != 0 {
+            return true;
+        }
+        if (self.meta[1] & KIND_MASK) == KIND_UNIFORM_PADDING {
+            return f32::from_bits(self.half(1).words[0]).is_finite();
+        }
+        self.has_finite_inner_padding()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_finite_inner_padding(&self) -> bool {
+        let inner = self.half(1).padding_offset();
+        inner.x.is_finite() && inner.y.is_finite()
     }
 
     // Accumulated offset of coordinator `slot`: inner coordinator's offset is

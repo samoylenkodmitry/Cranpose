@@ -25,8 +25,6 @@ struct ChainContent {
     own: AlignmentLines,
     // From the content of the measure policy to the edge of the last of them.
     offset: f32,
-    // Scratch for `ChildPlacements`.
-    placement_indices: Vec<usize>,
 }
 
 // The modifier chains that measure, each one in a child of the one before.
@@ -75,8 +73,7 @@ impl OpenChains {
         };
         let mut lines = AlignmentLines::default();
         if let Some(node) = live_layout_node(applier, content.node) {
-            let mut placements =
-                ChildPlacements::new(&content.placements, &mut content.placement_indices);
+            let mut placements = ChildPlacements::new(&content.placements);
             node.for_each_child(|child_id| {
                 if let Some(child) = live_layout_node(applier, child_id)
                     && child.parts().record().measured_this_pass()
@@ -126,7 +123,7 @@ fn read_in_pass(
 
 // The baselines of the node `node_id`, which its parent measured.
 #[cold]
-pub(super) fn lines_of_node(node_id: NodeId) -> AlignmentLines {
+pub(in crate::layout) fn lines_of_node(node_id: NodeId) -> AlignmentLines {
     read_in_pass(|_, applier| {
         live_layout_node(applier, node_id).map_or_default(|node| lines_of(applier, &node))
     })

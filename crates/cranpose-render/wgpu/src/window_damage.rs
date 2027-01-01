@@ -53,11 +53,25 @@ const COPY_LIMIT: CopyLimit = CopyLimit {
 };
 // Past it a frame drawn whole for the sake of its swapchain image is copied
 // for the other images, a window of memory more. Below it each of them draws
-// the page whole. On the Mi TV Stick that costs a page of 432 items over 4.4
-// windows no frame and one of 805 items over 4.5 windows two.
+// the page whole.
+#[cfg(not(target_os = "android"))]
 const SWAPCHAIN_COPY_LIMIT: CopyLimit = CopyLimit {
     items: 512,
     windows: 5.0,
+};
+// A Mali driver keeps the memory of a copy that lived for four frames as long
+// as the app runs. On the Mi TV Stick that was 8.8 of the gauntlet's 16.1 MB
+// of GPU memory, and the first second of a start shows no frame less without
+// the copy.
+#[cfg(target_os = "android")]
+const SWAPCHAIN_COPY_LIMIT: CopyLimit = FIRST_COPY_LIMIT;
+// Past it a start keeps a copy of its first frame for images that come
+// cleared, for which the first picture waits. Below it the second frame that
+// changes a part of the page draws it whole again. In Chrome on a Mate 20 X the
+// copy takes 17 ms, as long as the page's thread takes for 6,000 items.
+const FIRST_COPY_LIMIT: CopyLimit = CopyLimit {
+    items: 6000,
+    windows: f32::INFINITY,
 };
 /// The packets back whose damages the renderer keeps.
 const HISTORY: usize = 8;
@@ -82,6 +96,11 @@ impl Damage {
     // Whether the damage holds no pixel.
     pub(crate) fn is_none(&self) -> bool {
         matches!(self, Self::Part(rects) if rects.is_empty())
+    }
+
+    // Whether the damage holds the rects of `part`, in their order.
+    pub(crate) fn is_part(&self, part: &DamageRects) -> bool {
+        matches!(self, Self::Part(rects) if rects.as_slice() == part.as_slice())
     }
 
     // Takes in the pixels `other` changes too, in a window of `viewport`.
@@ -217,16 +236,6 @@ impl Repaint {
     }
 }
 
-/// A swapchain image a frame draws into, as the surface handed it out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PresentedImage {
-    pub(crate) index: u32,
-    /// Whether it holds what it last presented.
-    pub(crate) kept: bool,
-    // How many images the surface hands out.
-    pub(crate) images: u32,
-}
-
 /// What the renderer knows of the pixels a presentable image holds when a
 /// frame draws into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +243,7 @@ pub(crate) enum ImageContent {
     /// A texture the caller hands in, drawn whole.
     Untracked,
     /// A swapchain image its surface tells apart from the others.
-    Numbered(PresentedImage),
+    Numbered(wgpu::SurfaceImage),
     /// An image of a surface that hands every image out cleared, as a
     /// WebGPU canvas does.
     Cleared,
@@ -244,13 +253,7 @@ impl ImageContent {
     /// What `frame` holds: a surface that does not tell its images apart
     /// hands them out cleared.
     pub(crate) fn of(frame: &wgpu::SurfaceTexture) -> Self {
-        frame.image().map_or(Self::Cleared, |image| {
-            Self::Numbered(PresentedImage {
-                index: image.index,
-                kept: image.kept,
-                images: image.images,
-            })
-        })
+        frame.image().map_or(Self::Cleared, Self::Numbered)
     }
 }
 

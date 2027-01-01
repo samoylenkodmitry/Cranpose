@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_render_common::scene_store::SceneVersion;
-use cranpose_ui_graphics::{BlendMode, Rect};
+use cranpose_ui_graphics::{BlendMode, Rect, whole};
 use web_time::Instant;
 
 use crate::{
@@ -21,19 +21,18 @@ use crate::{
     fixed_pipeline::FixedPipeline,
     frame::{ImageContent, Repaint, StageSideScratch},
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
-        UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec, UploadMode,
     },
     frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
-    geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
+    geometry::{SnapScale, anchored_device_rect, canonicalize_device_coordinate},
     gpu_stats::{self, gpu_stats_enabled},
     layer_cache::LayerCache,
     lazy_resource::Pending,
-    offscreen::{COMPOSITION_BYTES_PER_PIXEL, OffscreenTarget},
+    offscreen::OffscreenTarget,
     output_conversion::OutputConverter,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
-    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
+    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables, window_draws},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
     shape_pipelines::{DemandedPaint, PipelineDemand, ShapePipelines},
@@ -146,29 +145,12 @@ pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
 
 /// Where a text draws in the scene, snapped, and the scale its glyphs
 /// raster at; `None` for a text that draws nothing.
+#[inline]
 pub(crate) fn text_logical_geometry_for_draw(
     text_draw: &TextDraw,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    if !text_draw.has_glyphs()
-        || text_draw.rect.width <= 0.0
-        || text_draw.rect.height <= 0.0
-        || !root_scale.is_finite()
-        || root_scale <= 0.0
-    {
-        return None;
-    }
-
-    let text_scale = text_draw.scale() * root_scale;
-    if !text_scale.is_finite() || text_scale <= 0.0 {
-        return None;
-    }
-
-    let snap_delta = text_draw
-        .snap_anchor()
-        .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    let logical_rect = text_draw.rect.translate(snap_delta.x, snap_delta.y);
-    Some((logical_rect, text_scale))
+    text_draw.logical_geometry(SnapScale::of(root_scale))
 }
 
 pub(crate) fn text_raster_geometry_for_draw(
@@ -199,11 +181,11 @@ fn text_raster_geometry_at(
         raster_rect.y = canonicalize_device_coordinate(raster_rect.y);
     }
     if static_text_motion {
-        raster_rect.x = raster_rect.x.round();
-        raster_rect.y = raster_rect.y.round();
+        raster_rect.x = whole::round(raster_rect.x);
+        raster_rect.y = whole::round(raster_rect.y);
     }
-    raster_rect.width = raster_rect.width.ceil().max(1.0);
-    raster_rect.height = raster_rect.height.ceil().max(1.0);
+    raster_rect.width = whole::ceil(raster_rect.width).max(1.0);
+    raster_rect.height = whole::ceil(raster_rect.height).max(1.0);
     (
         logical_rect,
         raster_rect,
@@ -232,15 +214,17 @@ pub(crate) fn image_draw_bounds(image: &ImageDraw, root_scale: f32) -> Option<Re
 
 /// The logical geometry of `text` (see [`text_logical_geometry_for_draw`])
 /// when it draws any pixel inside `viewport_rect`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
 pub(crate) fn text_draw_geometry_in_rect(
     text: &TextDraw,
     viewport_rect: Rect,
     root_scale: f32,
 ) -> Option<(Rect, f32)> {
-    text_logical_geometry_for_draw(text, root_scale).filter(|(logical_rect, _)| {
-        text_reach_bounds(text, *logical_rect)
-            .is_some_and(|bounds| bounds.intersect(viewport_rect).is_some())
-    })
+    crate::draw_pass::text_draw_geometry_in_box(
+        text,
+        crate::draw_pass::rect_box(viewport_rect),
+        SnapScale::of(root_scale),
+    )
 }
 
 /// The vertex entry point of every fullscreen strip.
@@ -277,7 +261,7 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth1
 const PASS_DEPTH_STEP: f32 = 1.0 / 65_535.0;
 
 /// The depth of the draw at `index` in its pass's order, as the shaders'
-/// `record_depth` and `batch_depth` place it: later draws nearer.
+/// `record_depth`, `batch_depth` and `place_depth` place it: later draws nearer.
 pub(crate) fn pass_order_depth(index: u32) -> f32 {
     (1.0 - (index as f32 + 1.0) * PASS_DEPTH_STEP).max(0.0)
 }
@@ -337,7 +321,7 @@ pub(crate) struct GpuRenderer {
     renderer_epoch: u64,
     #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
-    composition_target: Option<CompositionTarget>,
+    composition_target: crate::idle_pool::IdlePool<CompositionTarget>,
     output_converter: OutputConverter,
     screenshot_converter: OutputConverter,
     pub(crate) pipelines: RendererPipelines,
@@ -357,7 +341,6 @@ pub(crate) struct GpuRenderer {
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
     pub(crate) copy_free: UploadMode,
-    pub(crate) anv_fast_clear: AnvFastClear,
     pub(crate) stage_side_scratch: StageSideScratch,
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
@@ -465,7 +448,7 @@ impl GpuRenderer {
             &device,
             pipeline_compiler.clone(),
             cache.clone(),
-            composition_format,
+            (composition_format, anv_fast_clear),
             adapter_backend,
             recorder.clone(),
         );
@@ -503,13 +486,12 @@ impl GpuRenderer {
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
 
         let mut renderer = Self {
-            anv_fast_clear,
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,
             #[cfg(not(target_arch = "wasm32"))]
             display_format,
-            composition_target: None,
+            composition_target: crate::idle_pool::IdlePool::default(),
             output_converter,
             screenshot_converter,
             pipelines: RendererPipelines {
@@ -654,7 +636,7 @@ impl GpuRenderer {
     }
 
     fn take_composition_target(&mut self, width: u32, height: u32) -> CompositionTarget {
-        if let Some(target) = self.composition_target.take()
+        if let Some(target) = self.composition_target.take(|_| true)
             && target.target.width == width
             && target.target.height == height
         {
@@ -763,9 +745,7 @@ impl GpuRenderer {
         self.pipelines
             .compiler
             .finish_frame(frame_guard, outcome.as_ref().ok());
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         let after_graph = render_start.map(|_| Instant::now());
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
@@ -781,49 +761,18 @@ impl GpuRenderer {
 
     fn begin_frame_state(
         &mut self,
-        viewport: (u32, u32),
+        size: (u32, u32),
         packet: &FramePacket,
     ) -> crate::frame::StandInMark {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
-        self.pipelines.recorder.begin_frame(viewport);
+        self.pipelines.recorder.begin_frame(size, packet.root_scale);
         let stand_ins_at_start = self.begin_kept_frame(packet);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_frame(packet);
         self.begin_retained_frame();
         stand_ins_at_start
-    }
-
-    // Notes the sizes of the caches and pools the frame left.
-    pub(super) fn record_pool_sizes(&self, executor: &WgpuFrameGraphExecutor) {
-        let stats = &self.frame_stats;
-        stats.layer_cache_size.set(self.layer_cache.len() as u32);
-        self.frame_stats
-            .layer_cache_bytes
-            .set(self.layer_cache.bytes());
-        self.frame_stats.offscreen_pool_size.set(
-            self.effect_renderer
-                .retained_offscreen_count()
-                .saturating_add(executor.retained_texture_count())
-                .saturating_add(self.surface_atlases.len())
-                .saturating_add(usize::from(self.composition_target.is_some())) as u32,
-        );
-        self.frame_stats.offscreen_pool_bytes.set(
-            (self.effect_renderer.retained_offscreen_bytes() as u64)
-                .saturating_add(executor.retained_texture_bytes())
-                .saturating_add(self.surface_atlases.bytes())
-                .saturating_add(self.composition_target.as_ref().map_or(0, |target| {
-                    u64::from(target.target.width)
-                        .saturating_mul(u64::from(target.target.height))
-                        .saturating_mul(COMPOSITION_BYTES_PER_PIXEL)
-                })),
-        );
-        self.shadow_surfaces.record_bytes(&self.frame_stats);
-        self.text.record_cache_sizes(&self.frame_stats);
-        self.frame_stats
-            .image_cache_size
-            .set(self.images.len() as u32);
     }
 
     // Takes the frame's stats, logs and prints them as asked, and resets
@@ -925,7 +874,10 @@ impl GpuRenderer {
             texture: None,
             image: ImageContent::Untracked,
         };
-        self.render(submit, viewport, packet, surface_epoch, returns, output)?;
+        let paints = self.begin_capture();
+        let drawn = self.render(submit, viewport, packet, surface_epoch, returns, output);
+        self.end_capture(paints);
+        drawn?;
         if returns.outcome != PresentOutcome::Presented {
             return Err(format!(
                 "Screenshot rendering did not complete: {:?}",
@@ -958,10 +910,8 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
-        let mut graph = WgpuFrameGraph::new(Some("Screenshot Copy Encoder"));
-        let source = graph.import_surface("screenshot-copy-source");
-        graph.add_fallible_command_pass(Some("Screenshot Copy Pass"), &[source], &[], |context| {
-            context.encoder.copy_texture_to_buffer(
+        let execution = submit.execute_commands(Some("Screenshot Copy Encoder"), |encoder| {
+            encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: output_texture,
                     mip_level: 0,
@@ -982,11 +932,8 @@ impl GpuRenderer {
                     depth_or_array_layers: 1,
                 },
             );
-            Ok(())
         });
-        let execution = submit.execute(graph);
         self.recall_frame_uploads();
-        let execution = execution.map_err(|error| error.to_string())?;
         let submission_index = execution.submission;
         let copy_stats = execution.stats;
         self.history.add_command_stats(copy_stats);
@@ -1036,6 +983,7 @@ impl GpuRenderer {
     fn recall_frame_uploads(&mut self) {
         self.viewport_uniforms.uploads.recall();
         self.run_store.recall();
+        crate::retired::destroy();
     }
 
     pub(crate) fn stage_frame_uploads(&mut self, recorder: &mut impl FrameCommandRecorder) {
@@ -1051,7 +999,9 @@ impl GpuRenderer {
     /// Whether `run` draws from retained buffers keyed by its command.
     #[inline]
     pub(crate) fn run_is_stored(&self, run: &RunDraw) -> bool {
-        self.run_store.is_stored(run)
+        // Where one pipeline stands in for all, it draws paths from records of
+        // the arena.
+        self.run_store.is_stored(run) && !self.pipelines.shape_pipelines.stands_in()
     }
 
     /// Brings a stored run's tables up to date and appends its draws, under
@@ -1122,7 +1072,8 @@ impl GpuRenderer {
             viewport,
             PlacementData::of(&run.placement, root_scale, viewport.transform, [0.0; 2]),
             RunTier::Store,
-        );
+        )
+        .with_bodies_start(tables.bodies_start);
         let uniform_slot = self.viewport_uniforms.claim(
             &self.device,
             &self.pipelines.uniform_bind_group_layout,
@@ -1137,75 +1088,6 @@ impl GpuRenderer {
             uniform_slot,
             draws: start..draws.len(),
             clip: scissor,
-        }
-    }
-
-    pub(crate) fn open_arena(&mut self) -> usize {
-        self.run_store.open_arena()
-    }
-
-    /// The records the open arena chunk holds so far.
-    pub(crate) fn open_arena_records(&self) -> u32 {
-        self.run_store.open_arena_records()
-    }
-
-    pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
-        self.run_store.arena_accepts(chunk, run)
-    }
-
-    // Appends `window` of `run`'s records to the open arena chunk under `turn`,
-    // `shift`, and `depth_skip`, recording needed pipelines in `pipelines`.
-    // `clip` selects shader vs scissor clip testing (rounded clips stay in-shader).
-    pub(crate) fn append_arena_run(
-        &mut self,
-        chunk: usize,
-        run: &RunDraw,
-        window: std::ops::Range<u32>,
-        (at, depth_skip): (ArenaPlacement, u32),
-        clip: SegmentClip,
-        (pipelines, mut depth_keys): (&mut PipelineDemand, Option<&mut PipelineDemand>),
-    ) -> u32 {
-        let placement = &run.placement;
-        let ablation = self.ablation.shape;
-        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
-        let turn = viewport.transform;
-        self.run_store.append_arena(
-            chunk,
-            run,
-            window,
-            (at.space.scale, turn, at.shift, depth_skip),
-            |segment| {
-                let key = |depth| {
-                    ShapePipelineKey::of_run(
-                        segment,
-                        placement,
-                        RunTier::Arena,
-                        ablation,
-                        turns,
-                        (depth, clip),
-                        snap,
-                    )
-                };
-                if let Some(keys) = depth_keys.as_deref_mut() {
-                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
-                }
-                key(depth)
-            },
-            pipelines,
-        )
-    }
-
-    /// Moves the open chunk's draws since its last cut onto `out`, keeping
-    /// it open.
-    pub(crate) fn cut_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
-        self.run_store.cut_arena(&self.device, chunk, out);
-    }
-
-    /// Uploads the open chunk and moves its draws since its last cut onto
-    /// `out`.
-    pub(crate) fn close_arena(&mut self, chunk: usize, out: &mut Vec<RunDrawCall>) {
-        if let Some(fill) = self.run_store.close_arena(&self.device, chunk, out) {
-            self.frame_stats.add_shape_fill(fill);
         }
     }
 
@@ -1250,63 +1132,40 @@ impl GpuRenderer {
         pass: &mut TrackedPass<'_, '_>,
         image_slot: &ImageSlot,
         uniform_slot: usize,
-        cmds: &[ImageDrawCmd],
-        (blend_mode, depth): (BlendMode, PassDepth),
+        (cmds, range): (&[ImageDrawCmd], std::ops::Range<usize>),
+        (blend_mode, frame): (BlendMode, PassFrame),
         bound: Option<(u32, u32, u32, u32)>,
     ) -> Result<(), String> {
-        if cmds.is_empty() {
+        if range.is_empty() {
             return Ok(());
         }
         self.frame_stats.bump_images();
-        self.frame_stats.add_draw_calls(cmds.len() as u32);
         let mut bound_pipeline = None;
         self.viewport_uniforms.bind(pass, uniform_slot)?;
         pass.set_index_buffer(image_slot.indices.slice(), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, image_slot.vertices.slice());
-        let mut clips_bound = false;
-        for cmd in cmds {
-            let Some((x, y, width, height)) = bounded_scissor(cmd.scissor, bound) else {
-                continue;
-            };
+        if let Some(clips) = &image_slot.clips {
+            pass.set_vertex_buffer(1, clips.slice());
+        }
+        for run in image_runs(cmds, range, frame, bound) {
+            let (x, y, width, height) = run.scissor;
             pass.set_scissor_rect(x, y, width, height);
-            let variant = ImageVariant {
-                depth,
-                alpha_mask: cmd.image.alpha_mask,
-                rounded: cmd.clip.is_some(),
-            };
-            if bound_pipeline != Some(variant) {
+            if bound_pipeline != Some(run.variant) {
                 match self
                     .pipelines
-                    .image_pipeline(&self.frame_stats, blend_mode, variant)
+                    .image_pipeline(&self.frame_stats, blend_mode, run.variant)
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels());
+                        stand_in.bind(pass, run.variant.texels());
                     }
                     FixedDraw::LeftOut => continue,
                 }
-                bound_pipeline = Some(variant);
+                bound_pipeline = Some(run.variant);
             }
-            pass.set_bind_group(1, &cmd.image.bind_group, &[]);
-            let instance = match cmd.clip {
-                Some(clip) => {
-                    if !clips_bound {
-                        let clips = image_slot
-                            .clips
-                            .as_ref()
-                            .ok_or_else(|| "rounded image without clip instances".to_string())?;
-                        pass.set_vertex_buffer(1, clips.slice());
-                        clips_bound = true;
-                    }
-                    clip
-                }
-                None => 0,
-            };
-            pass.draw_indexed(
-                cmd.index_start..(cmd.index_start + 6),
-                0,
-                instance..instance + 1,
-            );
+            pass.set_bind_group(1, run.bind_group, &[]);
+            self.frame_stats.add_draw_calls(1);
+            pass.draw_indexed(run.indices, 0, 0..1);
         }
         Ok(())
     }
@@ -1374,18 +1233,18 @@ impl GpuRenderer {
                     }
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
-                GlyphDrawStep::Retained { run, viewport, .. } => {
-                    let RunViewport::Placed(retained_slot) = viewport else {
+                GlyphDrawStep::Retained(step) => {
+                    let RunViewport::Placed(retained_slot) = step.viewport else {
                         return Err("a retained glyph run drawn outside a placed batch".to_string());
                     };
                     shared_bound = None;
                     self.viewport_uniforms.bind(pass, retained_slot)?;
-                    let instances = run.span.instance_buffer();
-                    if bound_run_instances != Some(instances) {
-                        pass.set_vertex_buffer(0, instances.slice(..));
-                        bound_run_instances = Some(instances);
+                    let buf = step.run.span.instance_buffer();
+                    if bound_run_instances != Some(buf) {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        bound_run_instances = Some(buf);
                     }
-                    pass.draw(0..GLYPH_QUAD_CORNERS, run.span.instances());
+                    pass.draw(0..GLYPH_QUAD_CORNERS, step.instances);
                 }
             }
         }
@@ -1402,6 +1261,18 @@ impl GpuRenderer {
             &self.device,
             bytemuck::cast_slice(instances),
         )
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn upload_glyph_chunks<C: FrameCommandRecorder>(
+        &self,
+        recorder: &mut C,
+        first: &[GlyphInstance],
+        chunks: &mut PlainGlyphChunks,
+    ) -> BufferUpload {
+        recorder.upload_glyph_chunks(glyph_instance_spec(), &self.device, first, chunks)
     }
 
     pub(crate) fn upload_turned_glyphs<C: FrameCommandRecorder>(
@@ -1446,10 +1317,10 @@ pub(crate) fn scissor_rect_for_rect(
     }
     target_rect_between(
         [
-            cranpose_ui_graphics::whole::floor(left - viewport.offset[0]),
-            cranpose_ui_graphics::whole::floor(top - viewport.offset[1]),
-            cranpose_ui_graphics::whole::ceil(right - viewport.offset[0]),
-            cranpose_ui_graphics::whole::ceil(bottom - viewport.offset[1]),
+            whole::floor(left - viewport.offset[0]),
+            whole::floor(top - viewport.offset[1]),
+            whole::ceil(right - viewport.offset[0]),
+            whole::ceil(bottom - viewport.offset[1]),
         ],
         (viewport.width, viewport.height),
     )
@@ -1468,52 +1339,45 @@ fn scissor_rect_for_layer(
     scissor_rect_for_rect(clipped_rect, root_scale, viewport)
 }
 
-/// Cuts the run draws from `start` on to `window` of their records, counted
-/// across them in order, and drops the draws left with none.
-fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::Range<u32>) {
-    let mut relative = 0u32;
-    let mut kept = start;
-    for index in start..draws.len() {
-        let draw = &mut draws[index];
-        let count = draw.records.end - draw.records.start;
-        let first = relative;
-        relative += count;
-        let keep_start = window.start.max(first).min(first + count);
-        let keep_end = window.end.min(first + count).max(keep_start);
-        draw.records =
-            draw.records.start + (keep_start - first)..draw.records.start + (keep_end - first);
-        if draw.records.start < draw.records.end {
-            draws.swap(kept, index);
-            kept += 1;
-        }
-    }
-    draws.truncate(kept);
-}
-
 pub(crate) mod blend_modes;
 pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
 mod glyph_draws;
+mod glyph_instance;
 pub(crate) mod pipeline_builds;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod plain_glyph_chunks;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
-    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphKind, GlyphQuads,
-    GlyphQuadsSet, RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstances, GlyphKind, GlyphQuads, GlyphQuadsSet,
+    RunViewport, SharedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
+pub(crate) use glyph_instance::GlyphInstance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
 pub(crate) use pipeline_builds::{
     build_for_capture, build_pipeline_logged, create_render_pipeline_logged,
 };
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use plain_glyph_chunks::{PlainChunksMark, PlainGlyphChunks, PlainGlyphUpload};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
 };
+pub(crate) use text_glyph_cache::GlyphCmdSink;
 pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 pub(crate) mod frame_txn;
 mod glyph_atlas;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) mod glyph_snapshot;
+mod glyph_table;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use glyph_table::GLYPH_TABLE_SLOTS_WORDS;
+mod glyph_writer;
 mod landings;
+mod painting;
+mod pool_sizes;
 mod renderer_pipelines;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod scene_families;
@@ -1524,7 +1388,7 @@ use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, S
 use crate::mesh_fallback::MESH_FALLBACK_PIPELINES;
 mod draw_space;
 mod interior_run_draws;
-mod run_draws;
+pub(crate) mod run_draws;
 #[cfg(test)]
 pub(crate) use interior_run_draws::interior_run_draws;
 use interior_run_draws::iter_interior_run_draws;
@@ -1536,6 +1400,8 @@ mod image_textures;
 pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
+mod glyph_cut;
+mod paragraph_glyph_cache;
 mod text_glyph_cache;
 mod text_image_cache;
 mod text_item_cache;
@@ -1572,36 +1438,33 @@ mod shadow_cache;
 pub(crate) use shadow_cache::{ShadowSurfaces, shadow_composite_mask, shadow_draw_bounds};
 mod shape_pipeline;
 use glyph_atlas::{
-    GlyphAtlasEntry, GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas,
-    create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
+    GlyphSamplers, TEXT_GLYPH_ATLAS_MIN_SIZE, TextGlyphAtlas, create_glyph_atlas_pipeline,
 };
 use glyph_draws::{
-    GLYPH_QUAD_CORNERS, GlyphExtent, TurnedGlyph, for_each_visible_glyph, glyph_cut_edges,
-    glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
+    GlyphExtent, glyph_cut_edges, glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip,
+    turned_glyph_spec,
 };
+use glyph_instance::{GLYPH_QUAD_CORNERS, TurnedGlyph};
 use image_draws::{
-    ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline, sampling_under,
+    ImageBindGroups, ImageBinding, ImageVariant, create_image_pipeline, image_runs, sampling_under,
 };
 #[cfg(test)]
 pub(crate) use shape_pipeline::ShapeVariant;
 pub(crate) use shape_pipeline::{
-    LINE_KINDS, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ViewportSnap,
-    create_shape_pipeline,
+    LINE_KINDS, PackedShapeKey, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+    ShapeVariants, ViewportSnap, create_shape_pipeline,
 };
 use text_glyph_cache::{
-    CachedGpuTextGlyphRun, GlyphRunBounds, GlyphRunQuads, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
-    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TEXT_GLYPH_RUN_IDLE_FRAMES,
-    TextGlyphRunDraw, TextGlyphRunLookup, cached_text_glyph_instance,
-    cached_text_glyph_quad_is_visible_in_viewport, log_text_atlas_fallback,
+    CachedGpuTextGlyphRun, GlyphRunBounds, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
+    RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, log_text_atlas_fallback,
 };
 
+#[cfg(test)]
+#[path = "tests/frame_clear_tests.rs"]
+mod frame_clear_tests;
 #[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
 #[cfg(test)]
 #[path = "tests/render_text_bounds_tests.rs"]
 mod text_bounds_tests;
-
-#[cfg(test)]
-#[path = "tests/frame_clear_tests.rs"]
-mod frame_clear_tests;

@@ -33,6 +33,45 @@ pub fn known_system_theme() -> Option<SystemTheme> {
     })
 }
 
+/// Returns the system theme named by environment overrides
+/// (`GTK_THEME`, `QT_STYLE_OVERRIDE`, `XDG_CURRENT_DESKTOP`), if any.
+pub fn env_system_theme() -> Option<SystemTheme> {
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        feature = "system-theme"
+    ))]
+    {
+        detect_env_theme()
+    }
+    #[cfg(not(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        feature = "system-theme"
+    )))]
+    {
+        None
+    }
+}
+
+/// Resolves and caches the fallback system theme on Linux after a caller has
+/// already queried GNOME settings and found no theme.
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+pub fn resolve_linux_fallback_system_theme() -> SystemTheme {
+    known_system_theme().unwrap_or_else(|| {
+        #[cfg(feature = "system-theme")]
+        let theme = detect_env_theme()
+            .or_else(detect_kde_theme)
+            .unwrap_or(SystemTheme::Light);
+        #[cfg(not(feature = "system-theme"))]
+        let theme = SystemTheme::Light;
+        crate::thread_state::with(|state| state.detected_system_theme.set(Some(theme)));
+        theme
+    })
+}
+
 /// Returns the system theme from the platform report or an earlier detection. When there is none,
 /// it detects the theme once and keeps the result. Detection yields `Light` where the platform
 /// cannot tell.
@@ -130,13 +169,20 @@ fn detect_platform_theme() -> Option<SystemTheme> {
         )
         .and_then(|value| theme_from_text(&value))
     })
-    .or_else(|| {
-        command_stdout(
-            "kreadconfig6",
-            &["--group", "General", "--key", "ColorScheme"],
-        )
-        .and_then(|value| theme_from_text(&value))
-    })
+    .or_else(detect_kde_theme)
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "system-theme"
+))]
+fn detect_kde_theme() -> Option<SystemTheme> {
+    command_stdout(
+        "kreadconfig6",
+        &["--group", "General", "--key", "ColorScheme"],
+    )
+    .and_then(|value| theme_from_text(&value))
     .or_else(|| {
         command_stdout(
             "kreadconfig5",
@@ -196,13 +242,9 @@ fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    feature = "system-theme"
-))]
-fn theme_from_text(value: &str) -> Option<SystemTheme> {
+/// Parses a desktop theme string (such as a `gsettings` or `kreadconfig` value
+/// or `GTK_THEME`) into a [`SystemTheme`].
+pub fn theme_from_text(value: &str) -> Option<SystemTheme> {
     let value = value.to_ascii_lowercase();
     if value.contains("dark") {
         Some(SystemTheme::Dark)

@@ -43,7 +43,8 @@ window.
 - **Frames and intervals:** `perf_window.sh` polls
   `dumpsys SurfaceFlinger --latency <layer>` on the device. Frame counts,
   `first_frame_s`, and intervals come from SurfaceFlinger presentation
-  timestamps.
+  timestamps. Which present is the first frame comes from
+  [starts of their own](#content).
 - **Clock:** The start command is stamped with `/proc/uptime`, which counts the
   time since the boot. SurfaceFlinger's clock stops while the phone sleeps. The
   header of `dumpsys gfxinfo` holds both clocks, read by one process at one
@@ -57,6 +58,12 @@ window.
   on the Galaxy Tab S7+ and 10 to 25 ms on the Mate 20 X. The error differed
   from launch to launch. The published files of those runs do not hold the
   polls, so nobody can correct them.
+- **Pending writes:** Before each start the device writes to its flash what it
+  still holds in memory (`sync`), for every app and page alike. An app's start
+  creates files. Android's file system holds that up while it writes a large
+  checkpoint for another process. On the Mi TV Stick 3 of 12 first starts
+  waited for 0.5 to 1 s, none of 8 after a `sync`. The protocol's
+  `written_back` is true for these runs, from 2026-12-26 on.
 - **Cold starts:** `am start -W` names the launch state. A leg whose app ran
   before the start fails with that state as its reason.
 - **Order:** Main and the release run one after the other and change places
@@ -81,10 +88,28 @@ Two patterns appear in every app and are not measurement logic:
    framework therefore performs the same work per frame.
 2. **One-shot lifecycle markers:**
    - `PERF first_frame` logs once, while the app builds its first frame. On
-     native desktop and Android, `first_frame_s` comes from `FrameCount.app`
-     (`showsContent`), from the X server on Linux (`presentwatch`: the app's
+     native desktop, `first_frame_s` comes from `FrameCount.app`
+     (`showsContent`) or from the X server on Linux (`presentwatch`: the app's
      first present that shows more than one color, or its first such change
-     when its windows had no present) or from SurfaceFlinger.
+     when its windows had no present).
+   - <a id="content"></a>On Android, `first_frame_s` is an app's first present
+     with content, by the same rule of colors. SurfaceFlinger dates every
+     present and says nothing of its picture. Cranpose first presents a cleared
+     image, React Native an empty view. So after the measured starts each app
+     starts at least twice more, while
+     [`ScreenWatch`](../benchmarks/compose-vs-cranpose/screenwatch/ScreenWatch.java)
+     copies the screen at a twentieth of its size. These starts tell how many
+     presents come before the content and how long that takes. Their own times
+     count nowhere, because the copy costs the phone work.
+     [`first_content.py`](../benchmarks/compose-vs-cranpose/first_content.py)
+     takes the measured start's present at that place as its first frame and
+     writes the time before it as `blank_s`. A present under Android's starting
+     window is no first frame either: the present on the screen when the window
+     goes counts. A third start decides when two disagree. The result stays with
+     the hash of the app's package, so a build is watched once. The protocol's
+     `first_frame_reader` is 5 for runs with this rule. Runs up to 2026-12-25
+     counted the first present of any kind. So does a run on a phone whose
+     screen no shell command can copy. Such a run has no `first_frame_reader`.
    - A page of the harness has its first frame at its first picture of the app,
      by one rule in the script that the harness adds to every page
      (`PERF_SCRIPT` in
@@ -107,6 +132,15 @@ Two patterns appear in every app and are not measurement logic:
      app's line, on the phone up to 1.2 s before the app
      showed. Phone runs before 2026-12-21 counted from Chrome's first present
      of any kind.
+   - The harness serves every page's files itself. It sends scripts, WebAssembly,
+     fonts and texts compressed with gzip to a browser that takes it, as a web
+     host does. The rule is the same for every framework. The server compresses
+     the files before the first start and never during a run. The content type
+     stays, so a browser compiles WebAssembly while it arrives. Runs with
+     `page_files` in their protocol follow this rule. Earlier runs sent the
+     files without compression, which delays the first start of a large page the
+     most. Do not compare a page's first start across that change. `app_bytes`
+     counts the files on the disk, as before.
    - On the phone a page's leg is measured once more when the page was hidden or
      when Chrome stopped its frames for good. A frame request then waited for
      more than 2 s at the leg's end, on a shown page whose timers ran. The first

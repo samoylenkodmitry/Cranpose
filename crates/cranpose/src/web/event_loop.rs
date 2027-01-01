@@ -295,8 +295,6 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
         if unchanged && requested.is_none() {
             return;
         }
-        canvas.set_width(buffer_width);
-        canvas.set_height(buffer_height);
         {
             let mut app_mut = app.borrow_mut();
             match &target {
@@ -315,6 +313,8 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
                 }
                 #[cfg(feature = "renderer-pixels")]
                 WebReshapeTarget::Pixels(presenter) => {
+                    canvas.set_width(buffer_width);
+                    canvas.set_height(buffer_height);
                     presenter.resize(buffer_width, buffer_height, render_scale as f32);
                 }
             }
@@ -328,6 +328,18 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
         surface_dirty.set(true);
         request_frame();
     })
+}
+
+fn configure_web_app(
+    app: &mut AppShell<WebRenderer>,
+    window: &web_sys::Window,
+    settings: &AppSettings,
+) {
+    app.set_semantics_enabled(settings.web_accessibility_on_start);
+    if super::context_click::is_apple_host(window) {
+        app.set_text_editing_platform(cranpose_ui::TextEditingPlatform::MacOs);
+    }
+    settings.developer_tools.install(app);
 }
 
 /// Runs a web Compose application with WebGPU, WebGL2, or CPU 2D canvas rendering.
@@ -418,9 +430,7 @@ pub async fn run(
         (css_width as f32, css_height as f32),
         initial_display_scale(&window, unpacked.effective_scale as f32),
     )));
-    app.borrow_mut()
-        .set_semantics_enabled(settings.web_accessibility_on_start);
-    settings.developer_tools.install(&mut app.borrow_mut());
+    configure_web_app(&mut app.borrow_mut(), &window, &settings);
     let platform = Rc::new(RefCell::new(WebPlatform::default()));
     platform.borrow_mut().set_scale_factor(scale_factor);
 
@@ -615,7 +625,7 @@ fn install_post_first_present(args: PostFirstPresentArgs) {
         }
     }
     super::clipboard::install(&app, Rc::clone(&request_frame));
-    if let Err(error) = super::drop::install(&canvas, Rc::clone(&request_frame)) {
+    if let Err(error) = super::drop::install(&canvas, Rc::clone(&app), Rc::clone(&request_frame)) {
         log::error!("web drop listener install failed: {error:?}");
     }
     super::power::start_battery_probe(Rc::clone(&request_frame));
@@ -683,6 +693,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn(FrameInvocation)> {
         platform_env,
     } = args;
     let render_loop_for_deadline = Rc::clone(&render_loop);
+    let frame_guard = (Rc::clone(&app), Rc::clone(&frame_pending));
     #[cfg(feature = "webview")]
     let request_frame_for_loop = Rc::clone(&request_frame);
     let cursors = RefCell::new(super::cursor::WebCursors::new(&canvas, custom_cursor_size));
@@ -731,6 +742,7 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn(FrameInvocation)> {
         // floating window only resizes itself in answer to one.
         if let Some(size) = super::host_surface::take_requested_size() {
             reshape(Some(size));
+            app.borrow_mut().update_without_frame();
         }
         if let Some(icon) = app.borrow().take_pointer_icon_change() {
             sync_pointer_icon_change(&cursors, &document, &canvas, icon);
@@ -763,13 +775,30 @@ fn install_frame_loop(args: FrameLoopArgs) -> Rc<dyn Fn(FrameInvocation)> {
         }
     });
 
-    {
-        let run_frame = Rc::clone(&run_frame);
-        *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
-            run_frame(FrameInvocation::AnimationFrame);
-        }) as Box<dyn FnMut()>));
-    }
+    run_on_animation_frames(&run_frame, &render_loop, frame_guard);
     run_frame
+}
+
+/// Runs `run_frame` in each animation frame of the browser.
+///
+/// WebKit runs animation frames while `window.open` waits for the new window.
+/// The click that opens the window still holds the app then. Such a frame draws
+/// nothing and asks for the next one.
+fn run_on_animation_frames(
+    run_frame: &Rc<dyn Fn(FrameInvocation)>,
+    render_loop: &RenderLoop,
+    (app, frame_pending): (Rc<RefCell<AppShell<WebRenderer>>>, Rc<Cell<bool>>),
+) {
+    let run_frame = Rc::clone(run_frame);
+    let next = Rc::clone(render_loop);
+    *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
+        if app.try_borrow_mut().is_ok() {
+            run_frame(FrameInvocation::AnimationFrame);
+        } else {
+            frame_pending.set(false);
+            request_web_frame(&frame_pending, &next, None);
+        }
+    }) as Box<dyn FnMut()>));
 }
 
 #[inline(never)]
@@ -877,7 +906,7 @@ fn woken_task_pump(app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>) -> impl F
         }
         let queued = Rc::clone(&queued);
         let app = std::rc::Weak::clone(&app);
-        wasm_bindgen_futures::spawn_local(async move {
+        super::task::spawn(async move {
             queued.set(false);
             if let Some(app) = app.upgrade()
                 && let Ok(mut app) = app.try_borrow_mut()

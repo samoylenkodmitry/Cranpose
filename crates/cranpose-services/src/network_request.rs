@@ -257,7 +257,8 @@ pub trait NetworkRequester: Send + Sync {
 /// Shared handle to a [`NetworkRequester`].
 pub type NetworkRequesterRef = Arc<dyn NetworkRequester>;
 
-static PLATFORM_NETWORK_REQUESTER: ServiceRegistry<dyn NetworkRequester> = ServiceRegistry::new();
+static PLATFORM_NETWORK_REQUESTER: ServiceRegistry<dyn NetworkRequester> =
+    ServiceRegistry::declared("Use::network_request()");
 
 struct Entry {
     id: NetworkRequestId,

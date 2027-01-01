@@ -58,12 +58,6 @@ impl<T> ChunkedSlots<T> {
         self.len
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub(in crate::slot) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
     pub(in crate::slot) fn capacity(&self) -> usize {
         self.chunks.iter().map(Vec::capacity).sum()
     }
@@ -78,12 +72,7 @@ impl<T> ChunkedSlots<T> {
         let index = self.len;
         let chunk_idx = index >> CHUNK_SHIFT;
         if chunk_idx == self.chunks.len() {
-            let cap = if chunk_idx == 0 {
-                FIRST_CHUNK_CAP
-            } else {
-                CHUNK_LEN
-            };
-            self.chunks.push(Vec::with_capacity(cap));
+            self.alloc_chunk(chunk_idx);
         }
         let chunk = &mut self.chunks[chunk_idx];
         if chunk.len() == chunk.capacity() {
@@ -92,6 +81,17 @@ impl<T> ChunkedSlots<T> {
         chunk.push(value);
         self.len = index + 1;
         index
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_chunk(&mut self, chunk_idx: usize) {
+        let cap = if chunk_idx == 0 {
+            FIRST_CHUNK_CAP
+        } else {
+            CHUNK_LEN
+        };
+        self.chunks.push(Vec::with_capacity(cap));
     }
 
     #[inline]

@@ -283,6 +283,15 @@ impl super::Device {
         }
     }
 
+    /// How many programs that the page linked before this backend started no
+    /// pipeline took yet. A pipeline made of such a program starts no link.
+    pub fn programs_linked_ahead(&self) -> u32 {
+        #[cfg(webgl)]
+        return self.shared.context.programs_linked_ahead();
+        #[cfg(not(webgl))]
+        0
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile` / `ARB_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {
@@ -840,7 +849,7 @@ impl super::Device {
                     ));
                 }
                 let glsl = template
-                    .expand(stage.constants)
+                    .expand(&|name| stage.constants.get(name).copied())
                     .map_err(|msg| crate::PipelineError::PipelineConstants(stages, msg))?;
                 context.consume_template(template);
                 Ok(Cow::Owned(glsl))
@@ -1027,6 +1036,17 @@ impl super::Device {
         // The only place that destroys a pipeline is also locking on `program_cache`
         if let Some(program) = guard.get(&key) {
             return Ok(Arc::clone(program));
+        }
+
+        let from_naga = |&(_, stage): &ShaderStage| {
+            matches!(stage.module.source, super::ShaderModuleSource::Naga(_))
+        };
+        if let (Some(hear), [(_, vertex, _), (_, fragment, _)]) =
+            (crate::OWN_PROGRAMS.get(), &stages[..])
+        {
+            if shaders.iter().any(from_naga) {
+                hear(vertex, fragment);
+            }
         }
 
         #[cfg(webgl)]

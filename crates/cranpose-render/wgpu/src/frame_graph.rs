@@ -1,12 +1,16 @@
 mod buffer_uploads;
+#[cfg(test)]
+pub(crate) mod checked_submit;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
+mod submit;
 pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
 mod transient_pool;
 
-use std::{fmt, rc::Rc};
+use std::{rc::Rc, sync::Arc};
 
 use buffer_uploads::{BeforePassWriter, BufferUploads};
 pub(crate) use mapped_pool::{
@@ -14,15 +18,15 @@ pub(crate) use mapped_pool::{
     mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer, PassTiming};
+use submit::{FrameCuts, submit_frame};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use texture_copies::BufferToTextureCopy;
 pub(crate) use texture_copies::{
     TextureCopyStats, TextureRegionCopy, copy_compatible, upload_texture,
 };
 pub(crate) use transient_pool::TransientTexturePool;
-use web_time::Instant;
 
-use crate::{idle_pool::RecentPeak, offscreen::OffscreenTarget};
+use crate::{draw_cost::DrawClock, idle_pool::RecentPeak, offscreen::OffscreenTarget};
 
 #[derive(Default)]
 pub(crate) struct WgpuFrameGraphExecutor {
@@ -41,6 +45,8 @@ pub(crate) struct FrameCommandStats {
     pub(crate) retained_texture_bytes: u64,
     pub(crate) upload_bytes: u64,
     pub(crate) upload_writes: u32,
+    // Writes to mapped memory that did not take place.
+    pub(crate) refused_writes: u32,
     pub(crate) copy_count: u32,
     pub(crate) copy_pixels: u64,
     pub(crate) transient_acquires: u32,
@@ -57,6 +63,7 @@ impl std::ops::AddAssign for FrameCommandStats {
         self.retained_texture_bytes += other.retained_texture_bytes;
         self.upload_bytes += other.upload_bytes;
         self.upload_writes += other.upload_writes;
+        self.refused_writes += other.refused_writes;
         self.copy_count += other.copy_count;
         self.copy_pixels += other.copy_pixels;
         self.transient_acquires += other.transient_acquires;
@@ -70,179 +77,16 @@ pub(crate) struct FrameGraphExecution {
     pub(crate) stats: FrameCommandStats,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum FrameGraphError {
-    EmptyGraph,
+    #[error("frame graph declares no WGPU passes")]
     NoDeclaredPasses,
-    ScheduledPassTwice {
-        pass_index: usize,
-    },
-    CyclicPassDependencies {
-        scheduled: usize,
-        total: usize,
-    },
+    #[error("frame graph pass {} failed: {message}", .label.unwrap_or("<unnamed>"))]
     PassFailed {
-        pass_index: usize,
         label: Option<&'static str>,
         message: String,
     },
-}
-
-impl fmt::Display for FrameGraphError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyGraph => f.write_str("frame graph contains no passes"),
-            Self::NoDeclaredPasses => f.write_str("frame graph declares no WGPU passes"),
-            Self::ScheduledPassTwice { pass_index } => {
-                write!(f, "frame graph scheduled pass {pass_index} more than once")
-            }
-            Self::CyclicPassDependencies { scheduled, total } => write!(
-                f,
-                "frame graph scheduled {scheduled} of {total} passes; dependency cycle detected"
-            ),
-            Self::PassFailed {
-                pass_index,
-                label: Some(label),
-                message,
-            } => write!(
-                f,
-                "frame graph pass {pass_index} ({label}) failed: {message}"
-            ),
-            Self::PassFailed {
-                pass_index,
-                label: None,
-                message,
-            } => write!(f, "frame graph pass {pass_index} failed: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for FrameGraphError {}
-
-pub(crate) struct WgpuFrameGraph<'graph> {
-    label: Option<&'static str>,
-    passes: Vec<PassNode<'graph>>,
-    resources: ResourceGraph,
-}
-
-type PassEncodeResult = Result<(), String>;
-
-impl<'graph> WgpuFrameGraph<'graph> {
-    pub(crate) fn new(label: Option<&'static str>) -> Self {
-        Self {
-            label,
-            passes: Vec::new(),
-            resources: ResourceGraph::default(),
-        }
-    }
-
-    pub(crate) fn import_surface(&mut self, label: &'static str) -> TextureHandle {
-        self.resources.import_texture(label)
-    }
-
-    pub(crate) fn add_fallible_command_pass(
-        &mut self,
-        label: Option<&'static str>,
-        reads: &[TextureHandle],
-        writes: &[TextureHandle],
-        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult + 'graph,
-    ) {
-        self.passes.push(PassNode::Command(CommandPassNode {
-            label,
-            reads: reads.to_vec(),
-            writes: writes.to_vec(),
-            declared_pass_count: 1,
-            encode: Box::new(encode),
-        }));
-    }
-
-    pub(crate) fn node_count(&self) -> usize {
-        self.passes.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn declared_pass_count(&self) -> u32 {
-        self.passes.iter().map(PassNode::declared_pass_count).sum()
-    }
-}
-
-pub(crate) enum PassNode<'graph> {
-    Command(CommandPassNode<'graph>),
-}
-
-pub(crate) struct CommandPassNode<'graph> {
-    label: Option<&'static str>,
-    reads: Vec<TextureHandle>,
-    writes: Vec<TextureHandle>,
-    declared_pass_count: u32,
-    encode: Box<dyn for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult + 'graph>,
-}
-
-impl CommandPassNode<'_> {
-    fn reads(&self) -> &[TextureHandle] {
-        &self.reads
-    }
-
-    fn writes(&self) -> &[TextureHandle] {
-        &self.writes
-    }
-
-    fn declared_pass_count(&self) -> u32 {
-        self.declared_pass_count
-    }
-}
-
-impl PassNode<'_> {
-    fn label(&self) -> Option<&'static str> {
-        match self {
-            Self::Command(pass) => pass.label,
-        }
-    }
-
-    fn reads(&self) -> &[TextureHandle] {
-        match self {
-            Self::Command(pass) => pass.reads(),
-        }
-    }
-
-    fn writes(&self) -> &[TextureHandle] {
-        match self {
-            Self::Command(pass) => pass.writes(),
-        }
-    }
-
-    fn declared_pass_count(&self) -> u32 {
-        match self {
-            Self::Command(pass) => pass.declared_pass_count(),
-        }
-    }
-
-    fn encode(
-        self,
-        pass_index: usize,
-        context: &mut PassContext<'_>,
-    ) -> Result<u32, FrameGraphError> {
-        let declared_pass_count = self.declared_pass_count();
-        match self {
-            Self::Command(pass) => {
-                let pass_label = pass.label;
-                (pass.encode)(context).map_err(|message| FrameGraphError::PassFailed {
-                    pass_index,
-                    label: pass_label,
-                    message,
-                })?;
-            }
-        }
-        Ok(context.recorded_pass_count().max(declared_pass_count))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TextureHandle(usize);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextureResource {
-    label: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,27 +133,17 @@ impl FrameTextureDescriptor {
     }
 }
 
+// What a frame's passes leave for its end: the bytes transient textures took,
+// the copies made and the parts of heavy draws.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-pub(crate) struct ResourceGraph {
-    textures: Vec<TextureResource>,
-}
-
-impl ResourceGraph {
-    fn import_texture(&mut self, label: &'static str) -> TextureHandle {
-        let handle = TextureHandle(self.textures.len());
-        self.textures.push(TextureResource { label });
-        handle
-    }
-}
-
-// What a frame's passes leave for its end: the bytes transient textures took
-// and the copies made.
-#[derive(Clone, Copy, Default)]
 struct FrameTally {
     transient_bytes: u64,
     copies: TextureCopyStats,
+    cuts: FrameCuts,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PassContext<'pass> {
     device: &'pass wgpu::Device,
     pub(crate) encoder: &'pass mut wgpu::CommandEncoder,
@@ -446,8 +280,33 @@ impl WgpuFrameGraphExecutor {
             transient_releases: PendingTransientReleases::new(&mut self.transient_textures),
             transient_texture_bytes: 0,
             copies: TextureCopyStats::default(),
+            cuts: FrameCuts::default(),
             pass_count: 0,
             pass_timer: self.pass_timing.timer(),
+        }
+    }
+
+    // Submits what `record` puts into an encoder of its own.
+    pub(crate) fn execute_commands(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: Option<&'static str>,
+        record: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> FrameGraphExecution {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut frame = self.begin(device, queue, label);
+            record(&mut frame.encoder);
+            frame.record_passes(1);
+            frame.finish()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _profile_frame = fence_profile::enabled().then(|| fence_profile::FrameRecording);
+            let mut encoder = Self::create_command_encoder(device, label);
+            record(&mut encoder);
+            self.finish_recorded(device, queue, encoder, FrameTally::default(), 1)
         }
     }
 
@@ -457,55 +316,34 @@ impl WgpuFrameGraphExecutor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         label: Option<&'static str>,
-        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult,
+        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<(), String>,
     ) -> Result<FrameGraphExecution, FrameGraphError> {
         let _profile_frame = fence_profile::enabled().then(|| fence_profile::FrameRecording);
         let mut tally = FrameTally::default();
         let mut encoder = Self::create_command_encoder(device, label);
-        let fail = |message| FrameGraphError::PassFailed {
-            pass_index: 0,
-            label,
-            message,
+        let pass_timing = frame_graph_pass_telemetry_threshold_ms()
+            .map(|threshold_ms| (web_time::Instant::now(), threshold_ms));
+        let mut context = PassContext {
+            device,
+            encoder: &mut encoder,
+            uploads: &mut self.upload_allocators,
+            transient_textures: &mut self.transient_textures,
+            tally: &mut tally,
+            pass_count: 0,
+            pass_timer: self.pass_timing.timer(),
         };
-        let pass_count =
-            self.run_pass_context(device, &mut encoder, &mut tally, (0, label), |ctx| {
-                encode(ctx).map(|()| ctx.pass_count).map_err(fail)
-            })?;
-        self.finish_recorded(device, queue, encoder, tally, pass_count)
+        encode(&mut context).map_err(|message| FrameGraphError::PassFailed { label, message })?;
+        let pass_count = context.pass_count;
+        if let Some((pass_start, threshold_ms)) = pass_timing {
+            pass_timing::log_frame_graph_pass_timing(pass_start, threshold_ms, label);
+        }
+        if pass_count == 0 {
+            return Err(FrameGraphError::NoDeclaredPasses);
+        }
+        Ok(self.finish_recorded(device, queue, encoder, tally, pass_count))
     }
 
-    pub(crate) fn execute_recorded_graph(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        graph: WgpuFrameGraph<'_>,
-    ) -> Result<FrameGraphExecution, FrameGraphError> {
-        if graph.node_count() == 0 {
-            return Err(FrameGraphError::EmptyGraph);
-        }
-        let _profile_frame = fence_profile::enabled().then(|| fence_profile::FrameRecording);
-        let mut pass_count = 0u32;
-        let mut tally = FrameTally::default();
-        let mut encoder = Self::create_command_encoder(device, graph.label);
-        let ordered_passes = build_pass_schedule(&graph.passes)?;
-        let mut passes = graph.passes.into_iter().map(Some).collect::<Vec<_>>();
-        for pass_index in ordered_passes {
-            let Some(pass) = passes[pass_index].take() else {
-                return Err(FrameGraphError::ScheduledPassTwice { pass_index });
-            };
-            let label = pass.label();
-            let recorded = self.run_pass_context(
-                device,
-                &mut encoder,
-                &mut tally,
-                (pass_index, label),
-                |ctx| pass.encode(pass_index, ctx),
-            )?;
-            pass_count = pass_count.saturating_add(recorded);
-        }
-        self.finish_recorded(device, queue, encoder, tally, pass_count)
-    }
-
+    #[cfg(not(target_arch = "wasm32"))]
     fn finish_recorded(
         &mut self,
         device: &wgpu::Device,
@@ -513,28 +351,21 @@ impl WgpuFrameGraphExecutor {
         mut encoder: wgpu::CommandEncoder,
         tally: FrameTally,
         pass_count: u32,
-    ) -> Result<FrameGraphExecution, FrameGraphError> {
-        if pass_count == 0 {
-            return Err(FrameGraphError::NoDeclaredPasses);
-        }
-        let uploads = self.upload_allocators.encode_pending(device);
-        self.upload_allocators.buffers.finish();
-        self.upload_allocators.finish_frame();
-        let mut before_passes = self.upload_allocators.buffers.take_before_passes();
-        let encoder_count = 1 + u32::from(before_passes.is_some());
+    ) -> FrameGraphExecution {
+        let (uploads, mut before_passes) = self.upload_allocators.finish_writes(device);
         if fence_profile::enabled() {
             fence_profile::end_frame(device, queue, &mut encoder, before_passes.take());
         }
-        let (submission, upload_writes) =
-            Self::submit_frame(queue, encoder, before_passes, self.pass_timing.timer());
+        let parts = (tally.cuts, encoder);
+        let submitted = submit_frame(queue, before_passes, parts, self.pass_timing.timer());
         self.upload_allocators.recall();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
-        Ok(FrameGraphExecution {
-            submission,
+        FrameGraphExecution {
+            submission: submitted.submission,
             stats: FrameCommandStats {
-                encoder_count,
-                submit_count: 1,
+                encoder_count: submitted.command_buffers,
+                submit_count: submitted.submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes: tally.transient_bytes,
@@ -542,111 +373,21 @@ impl WgpuFrameGraphExecutor {
                 copy_count: tally.copies.count,
                 copy_pixels: tally.copies.pixels,
                 upload_bytes: uploads.upload_bytes,
-                upload_writes: upload_writes + uploads.upload_writes,
+                upload_writes: submitted.upload_writes + uploads.upload_writes,
+                refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
             },
-        })
-    }
-
-    fn run_pass_context(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        tally: &mut FrameTally,
-        (pass_index, pass_label): (usize, Option<&'static str>),
-        run: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<u32, FrameGraphError>,
-    ) -> Result<u32, FrameGraphError> {
-        let pass_timing = frame_graph_pass_telemetry_threshold_ms()
-            .map(|threshold_ms| (Instant::now(), threshold_ms));
-        let mut context = PassContext {
-            device,
-            encoder,
-            uploads: &mut self.upload_allocators,
-            transient_textures: &mut self.transient_textures,
-            tally,
-            pass_count: 0,
-            pass_timer: self.pass_timing.timer(),
-        };
-        let result = run(&mut context);
-        let recorded_pass_count = result?;
-        if let Some((pass_start, threshold_ms)) = pass_timing {
-            log_frame_graph_pass_timing(pass_start, threshold_ms, pass_label, pass_index);
         }
-        Ok(recorded_pass_count)
     }
 
     fn create_command_encoder(
         device: &wgpu::Device,
         label: Option<&'static str>,
     ) -> wgpu::CommandEncoder {
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label })
-    }
-
-    /// Submits the frame and returns how many buffer writes it carried.
-    fn submit(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let submission = queue.submit(
-            before_passes
-                .map(wgpu::CommandEncoder::finish)
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
-        (submission, take_upload_write_calls())
-    }
-
-    fn submit_with_timing(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
-            return Self::submit(queue, encoder, before_passes);
-        };
-        let finish_start = Instant::now();
-        let before_passes = before_passes.map(wgpu::CommandEncoder::finish);
-        let command_buffer = encoder.finish();
-        let submit_start = Instant::now();
-        let submission = queue.submit(
-            before_passes
-                .into_iter()
-                .chain(std::iter::once(command_buffer)),
-        );
-        let submit_end = Instant::now();
-
-        let finish_ms = submit_start.duration_since(finish_start).as_secs_f64() * 1000.0;
-        let submit_ms = submit_end.duration_since(submit_start).as_secs_f64() * 1000.0;
-        let upload_writes = take_upload_write_calls();
-        let pass_labels = take_render_pass_labels();
-        if finish_ms + submit_ms >= threshold_ms {
-            let pass_total: u32 = pass_labels.iter().map(|(_, count)| count).sum();
-            let mut split = String::new();
-            for (label, count) in &pass_labels {
-                use std::fmt::Write;
-                let _ = write!(split, " [{label}]={count}");
-            }
-            log::warn!(
-                "[wgpu-render-stage:submit] finish_ms={finish_ms:.3} submit_ms={submit_ms:.3} \
-                 upload_writes={upload_writes} passes={pass_total}{split}"
-            );
-        }
-        (submission, upload_writes)
-    }
-
-    fn submit_frame(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-        pass_timer: Option<&PassTimer>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let submitted = Self::submit_with_timing(queue, encoder, before_passes);
-        if let Some(timer) = pass_timer {
-            timer.frame_submitted(queue);
-        }
-        submitted
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: pass_timing::tool_label(label),
+        })
     }
 }
 
@@ -675,7 +416,7 @@ pub(crate) fn note_render_pass(descriptor: &wgpu::RenderPassDescriptor<'_>) {
             u64::from(texture.width()) * u64::from(texture.height())
         });
     let telemetry = frame_graph_pass_telemetry_threshold_ms().is_some();
-    let label = telemetry.then(|| fence_profile::bucket_label(descriptor));
+    let label = telemetry.then(|| pass_timing::sized_label(descriptor));
     crate::thread_state::with(|state| {
         let total = &state.render_pass_pixels;
         total.set(total.get().saturating_add(pixels));
@@ -713,8 +454,7 @@ fn take_render_pass_labels() -> Vec<(String, u32)> {
     crate::thread_state::with(|state| state.render_pass_labels.take())
 }
 
-pub(crate) use pass_timing::frame_graph_pass_telemetry_threshold_ms;
-use pass_timing::{color_attachment, log_frame_graph_pass_timing};
+pub(crate) use pass_timing::{color_attachment, frame_graph_pass_telemetry_threshold_ms};
 
 pub(crate) trait FrameCommandRecorder {
     fn stage_frame_buffer_copy(
@@ -733,12 +473,19 @@ pub(crate) trait FrameCommandRecorder {
         bytes: &[u8],
     ) -> FrameCommandStats;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_buffer(&mut self, source: &wgpu::Buffer, destination: &wgpu::Buffer, size: u64);
+
     fn begin_timed_render_pass(
         &mut self,
         descriptor: &wgpu::RenderPassDescriptor<'_>,
     ) -> wgpu::RenderPass<'_>;
 
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>);
+
+    // Ends a submit with what is recorded, the last of it a part of the draw
+    // that `clock` times.
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>);
 
     fn record_empty_color_pass(
         &mut self,
@@ -836,6 +583,14 @@ pub(crate) trait FrameCommandRecorder {
         device: &wgpu::Device,
         bytes: &[u8],
     ) -> BufferUpload;
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+    ) -> BufferUpload;
     fn acquire_transient_offscreen(
         &mut self,
         device: &wgpu::Device,
@@ -854,7 +609,6 @@ pub(crate) trait FrameCommandRecorder {
     fn record_pass(&mut self) {
         self.record_passes(1);
     }
-    fn recorded_pass_count(&self) -> u32;
 }
 
 fn compute_pass_descriptor(label: &'static str) -> wgpu::ComputePassDescriptor<'static> {
@@ -864,6 +618,7 @@ fn compute_pass_descriptor(label: &'static str) -> wgpu::ComputePassDescriptor<'
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FrameCommandRecorder for PassContext<'_> {
     fn stage_frame_buffer_copy(
         &mut self,
@@ -896,13 +651,18 @@ impl FrameCommandRecorder for PassContext<'_> {
         }
     }
 
+    fn copy_buffer(&mut self, source: &wgpu::Buffer, destination: &wgpu::Buffer, size: u64) {
+        self.encoder
+            .copy_buffer_to_buffer(source, 0, destination, 0, size);
+    }
+
     fn begin_timed_render_pass(
         &mut self,
         descriptor: &wgpu::RenderPassDescriptor<'_>,
     ) -> wgpu::RenderPass<'_> {
         if fence_profile::enabled() {
             self.uploads.buffers.finish();
-            let bucket = fence_profile::bucket_label(descriptor);
+            let bucket = pass_timing::sized_label(descriptor);
             fence_profile::split(self.device, self.encoder, Some(&bucket));
         }
         pass_timing::begin_timed_render_pass(self.pass_timer, self.encoder, descriptor)
@@ -911,10 +671,17 @@ impl FrameCommandRecorder for PassContext<'_> {
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
         if fence_profile::enabled() {
             self.uploads.buffers.finish();
-            let bucket = fence_profile::bucket_label(descriptor);
+            let bucket = pass_timing::sized_label(descriptor);
             fence_profile::split(self.device, self.encoder, Some(&bucket));
         }
         pass_timing::record_empty_render_pass(self.pass_timer, self.encoder, descriptor);
+    }
+
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>) {
+        // The profile submits each pass by itself.
+        if !fence_profile::enabled() {
+            self.tally.cuts.cut(device, self.encoder, clock);
+        }
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
@@ -953,6 +720,18 @@ impl FrameCommandRecorder for PassContext<'_> {
         self.uploads.upload_buffer(spec, device, bytes, device)
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+    ) -> BufferUpload {
+        self.uploads
+            .upload_glyph_chunks(spec, device, first, chunks, device)
+    }
+
     fn acquire_transient_offscreen(
         &mut self,
         device: &wgpu::Device,
@@ -986,10 +765,6 @@ impl FrameCommandRecorder for PassContext<'_> {
     fn record_passes(&mut self, count: u32) {
         self.pass_count = self.pass_count.saturating_add(count);
     }
-
-    fn recorded_pass_count(&self) -> u32 {
-        self.pass_count
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1000,6 +775,7 @@ pub(crate) struct WgpuFrameEncoder<'a> {
     transient_releases: PendingTransientReleases<'a>,
     transient_texture_bytes: u64,
     copies: TextureCopyStats,
+    cuts: FrameCuts,
     pass_count: u32,
     pass_timer: Option<&'a PassTimer>,
 }
@@ -1019,26 +795,17 @@ impl WgpuFrameEncoder<'_> {
         let transient_texture_bytes = self.transient_texture_bytes;
         let copies = self.copies;
         let mut transient_releases = self.transient_releases;
-        let uploads = self.uploads.encode_pending(self.queue);
-        self.uploads.buffers.flush_queued(self.queue);
-        self.uploads.buffers.finish();
-        self.uploads.finish_frame();
-        let before_passes = self.uploads.buffers.take_before_passes();
-        let encoder_count = 1 + u32::from(before_passes.is_some());
-        let (submission, upload_writes) = WgpuFrameGraphExecutor::submit_frame(
-            self.queue,
-            self.encoder,
-            before_passes,
-            self.pass_timer,
-        );
+        let (uploads, before_passes) = self.uploads.finish_writes(self.queue);
+        let parts = (self.cuts, self.encoder);
+        let submitted = submit_frame(self.queue, before_passes, parts, self.pass_timer);
         self.uploads.recall();
         let retained_texture_bytes = transient_releases.retained_texture_bytes();
         let (transient_acquires, transient_news) = transient_releases.take_counts();
         FrameGraphExecution {
-            submission,
+            submission: submitted.submission,
             stats: FrameCommandStats {
-                encoder_count,
-                submit_count: 1,
+                encoder_count: submitted.command_buffers,
+                submit_count: submitted.submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes,
@@ -1046,7 +813,8 @@ impl WgpuFrameEncoder<'_> {
                 copy_count: copies.count,
                 copy_pixels: copies.pixels,
                 upload_bytes: uploads.upload_bytes,
-                upload_writes: upload_writes + uploads.upload_writes,
+                upload_writes: submitted.upload_writes + uploads.upload_writes,
+                refused_writes: uploads.refused_writes,
                 transient_acquires,
                 transient_news,
             },
@@ -1099,8 +867,9 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
             .stage_frame_buffer_copy(self.queue, buffer, offset, bytes)
     }
 
-    /// In command order, through the staging belt: a queue write would land
-    /// before the passes already recorded.
+    // Ahead of the frame's passes too. A page writes so the meshes alone. The
+    // scene holds all that the frame draws, so none gives its buffers up to
+    // another in between.
     fn stage_buffer_copy(
         &mut self,
         device: &wgpu::Device,
@@ -1108,17 +877,7 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
         offset: u64,
         bytes: &[u8],
     ) -> FrameCommandStats {
-        FrameCommandStats {
-            upload_bytes: self.uploads.buffers.write(
-                device,
-                Some(&mut self.encoder),
-                buffer,
-                offset,
-                bytes,
-            ),
-            upload_writes: u32::from(!bytes.is_empty()),
-            ..FrameCommandStats::default()
-        }
+        self.stage_frame_buffer_copy(device, buffer, offset, bytes)
     }
 
     fn begin_timed_render_pass(
@@ -1130,6 +889,10 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
 
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
         pass_timing::record_empty_render_pass(self.pass_timer, &mut self.encoder, descriptor);
+    }
+
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>) {
+        self.cuts.cut(device, &mut self.encoder, clock);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
@@ -1195,93 +958,11 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
     fn record_passes(&mut self, count: u32) {
         Self::record_passes(self, count);
     }
-
-    fn recorded_pass_count(&self) -> u32 {
-        Self::recorded_pass_count(self)
-    }
 }
 
 pub(crate) fn align_u64_to(value: u64, alignment: u64) -> u64 {
     debug_assert!(alignment > 0);
     value.div_ceil(alignment) * alignment
-}
-
-fn build_pass_schedule(passes: &[PassNode<'_>]) -> Result<Vec<usize>, FrameGraphError> {
-    let mut dependency_count = vec![0usize; passes.len()];
-    let mut dependents = vec![Vec::new(); passes.len()];
-    let mut last_access = Vec::<Option<usize>>::new();
-    let mut last_writer = Vec::<Option<usize>>::new();
-
-    for (pass_index, pass) in passes.iter().enumerate() {
-        for handle in pass.reads() {
-            if handle.0 >= last_writer.len() {
-                last_writer.resize(handle.0 + 1, None);
-            }
-            if let Some(writer) = last_writer[handle.0] {
-                add_pass_dependency(&mut dependency_count, &mut dependents, pass_index, writer);
-            }
-        }
-        for handle in pass.writes() {
-            if handle.0 >= last_access.len() {
-                last_access.resize(handle.0 + 1, None);
-            }
-            if let Some(accessor) = last_access[handle.0] {
-                add_pass_dependency(&mut dependency_count, &mut dependents, pass_index, accessor);
-            }
-        }
-        for handle in pass.reads() {
-            if handle.0 >= last_access.len() {
-                last_access.resize(handle.0 + 1, None);
-            }
-            last_access[handle.0] = Some(pass_index);
-        }
-        for handle in pass.writes() {
-            if handle.0 >= last_writer.len() {
-                last_writer.resize(handle.0 + 1, None);
-            }
-            last_writer[handle.0] = Some(pass_index);
-            last_access[handle.0] = Some(pass_index);
-        }
-    }
-
-    let mut ready = dependency_count
-        .iter()
-        .enumerate()
-        .filter_map(|(index, count)| (*count == 0).then_some(index))
-        .collect::<Vec<_>>();
-    let mut ordered = Vec::with_capacity(passes.len());
-
-    while let Some(pass_index) = ready.first().copied() {
-        ready.remove(0);
-        ordered.push(pass_index);
-        for dependent in &dependents[pass_index] {
-            dependency_count[*dependent] -= 1;
-            if dependency_count[*dependent] == 0 {
-                ready.push(*dependent);
-            }
-        }
-    }
-
-    if ordered.len() != passes.len() {
-        return Err(FrameGraphError::CyclicPassDependencies {
-            scheduled: ordered.len(),
-            total: passes.len(),
-        });
-    }
-    Ok(ordered)
-}
-
-fn add_pass_dependency(
-    dependency_count: &mut [usize],
-    dependents: &mut [Vec<usize>],
-    pass_index: usize,
-    dependency: usize,
-) {
-    if dependency == pass_index || dependents[dependency].contains(&pass_index) {
-        return;
-    }
-    dependency_count[pass_index] += 1;
-    dependents[dependency].push(pass_index);
 }
 
 /// One upload of a frame's uniform block: the arena's bind group over the
@@ -1435,6 +1116,16 @@ pub(crate) fn place_upload(
     }
 }
 
+/// A device whose draws read buffers that the CPU maps. No browser has one, so
+/// the type has no value there: the compiler leaves all code of the mapped mode
+/// out of a page.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MapsDrawnBuffers;
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapsDrawnBuffers {}
+
 /// How a frame's uploads reach the GPU: written by the CPU into buffers it
 /// keeps mapped, on devices that read their vertex and uniform buffers
 /// from host memory at full speed, or written into device buffers
@@ -1442,31 +1133,60 @@ pub(crate) fn place_upload(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadMode {
     Copied,
-    Mapped,
+    Mapped(MapsDrawnBuffers),
 }
 
 impl UploadMode {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const MAPPED: Self = Self::Mapped(MapsDrawnBuffers);
+
+    #[inline]
+    pub(crate) fn is_mapped(self) -> bool {
+        matches!(self, Self::Mapped(_))
+    }
+
+    /// The buffers out of use that wait for their maps, which only the mapped
+    /// mode has.
+    pub(crate) fn pool<T>(self) -> Option<MappedPool<T>> {
+        match self {
+            Self::Copied => None,
+            Self::Mapped(maps) => Some(MappedPool::new(maps)),
+        }
+    }
+
     /// `usage` with the way the CPU writes a buffer in this mode.
     pub(crate) fn writable(self, usage: wgpu::BufferUsages) -> wgpu::BufferUsages {
         match self {
             Self::Copied => usage | wgpu::BufferUsages::COPY_DST,
-            Self::Mapped => usage | wgpu::BufferUsages::MAP_WRITE,
+            Self::Mapped(_) => usage | wgpu::BufferUsages::MAP_WRITE,
+        }
+    }
+
+    /// `alignment` of an upload, or more where the CPU maps its place.
+    pub(crate) fn alignment(self, alignment: u64) -> u64 {
+        match self {
+            Self::Copied => alignment,
+            Self::Mapped(_) => alignment.max(wgpu::MAP_ALIGNMENT),
         }
     }
 
     /// The mode of a device, from the features `optional_device_features`
     /// asked for it. The fence profile submits parts of a frame as they
     /// are recorded, which a mapped buffer cannot join: it copies.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_variables, reason = "a browser's device copies")
+    )]
     pub(crate) fn for_device(device: &wgpu::Device) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         if !fence_profile::enabled()
             && device
                 .features()
                 .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
         {
-            Self::Mapped
-        } else {
-            Self::Copied
+            return Self::MAPPED;
         }
+        Self::Copied
     }
 
     /// The mode of the frame's run tables and retained glyph runs, which
@@ -1540,22 +1260,14 @@ impl UploadRing {
         writes: RingWrites,
         mode: UploadMode,
     ) -> Self {
-        let (usage, alignment, chunks) = match mode {
-            UploadMode::Copied => (usage | wgpu::BufferUsages::COPY_DST, alignment, None),
-            UploadMode::Mapped => (
-                usage | wgpu::BufferUsages::MAP_WRITE,
-                alignment.max(wgpu::MAP_ALIGNMENT),
-                Some(MappedPool::default()),
-            ),
-        };
         Self {
-            usage,
+            usage: mode.writable(usage),
             label,
-            alignment,
+            alignment: mode.alignment(alignment),
             writes,
             generations: Vec::new(),
             staging: Vec::new(),
-            chunks,
+            chunks: mode.pool(),
             requests: MapRequests::default(),
             last_total: 0,
             frame_need: MIN_UPLOAD_BUFFER_BYTES,
@@ -1600,8 +1312,9 @@ impl UploadRing {
         );
         let (slot, offset) = self.place(device, binding, bytes.len() as u64);
         if self.chunks.is_some() {
-            self.written.upload_bytes +=
-                write_mapped(&self.generations[slot].buffer, offset, bytes).upload_bytes;
+            let written = write_mapped(&self.generations[slot].buffer, offset, bytes);
+            self.written.upload_bytes += written.upload_bytes;
+            self.written.refused_writes += written.refused_writes;
         } else {
             self.staging
                 .resize(self.generations[slot].staged_at + offset as usize, 0);
@@ -1631,6 +1344,76 @@ impl UploadRing {
             write_aligned(write, buffer, offset, bytes)
         };
         (slot, offset)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cold]
+    #[inline(never)]
+    fn write_glyph_chunks(
+        &mut self,
+        device: &wgpu::Device,
+        binding: u64,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+        write: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]) -> u64,
+    ) -> (usize, u64, u64) {
+        debug_assert!(
+            self.writes == RingWrites::Direct,
+            "a staged ring writes when the frame is staged"
+        );
+        const {
+            assert!(
+                (size_of::<crate::render::GlyphInstance>() as u64)
+                    .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+                "GlyphInstance size must be a multiple of COPY_BUFFER_ALIGNMENT"
+            );
+        }
+        let crate::render::PlainGlyphUpload {
+            buffers,
+            slices,
+            len: chunk_items,
+        } = chunks.take_for_upload();
+        let total_items = first.len() + chunk_items;
+        let total_bytes = total_items * size_of::<crate::render::GlyphInstance>();
+        let (slot, offset) = self.place(device, binding, total_bytes as u64);
+        let buffer = &self.generations[slot].buffer;
+        self.written += if self.chunks.is_some() {
+            let mut parts = std::iter::once(bytemuck::cast_slice(first))
+                .chain(
+                    slices
+                        .iter()
+                        .map(|(buf, range)| bytemuck::cast_slice(&buffers[*buf][range.clone()])),
+                )
+                .filter(|bytes| !bytes.is_empty());
+            write_mapped_parts_dyn(buffer, offset, total_bytes, &mut parts)
+        } else {
+            let mut cursor = offset;
+            let mut upload_bytes = 0u64;
+            let mut upload_writes = 0u32;
+            if !first.is_empty() {
+                let bytes = bytemuck::cast_slice(first);
+                upload_bytes += write(buffer, cursor, bytes);
+                upload_writes += 1;
+                cursor += bytes.len() as u64;
+            }
+            for (buf, range) in &slices {
+                let slice = &buffers[*buf][range.clone()];
+                if !slice.is_empty() {
+                    let bytes = bytemuck::cast_slice(slice);
+                    upload_bytes += write(buffer, cursor, bytes);
+                    upload_writes += 1;
+                    cursor += bytes.len() as u64;
+                }
+            }
+            FrameCommandStats {
+                upload_bytes,
+                upload_writes,
+                ..FrameCommandStats::default()
+            }
+        };
+        drop(slices);
+        drop(buffers);
+        (slot, offset, total_bytes as u64)
     }
 
     /// A buffer for an upload of `span` bytes. A copied ring makes one of
@@ -1704,7 +1487,7 @@ impl UploadRing {
         }
         let mut stats = std::mem::take(&mut self.written);
         if self.chunks.is_some() {
-            self.finish_frame();
+            mapped_pool::finish_mapped_ring(self);
         } else if self.writes == RingWrites::Staged {
             let mut generations = self.generations.iter().peekable();
             while let Some(generation) = generations.next() {
@@ -1718,10 +1501,6 @@ impl UploadRing {
             }
         }
         stats
-    }
-
-    fn finish_frame(&mut self) {
-        mapped_pool::finish_upload_ring(self);
     }
 
     fn recall(&mut self) {
@@ -1753,7 +1532,7 @@ pub(crate) fn create_filled_buffer(
     // through a staging buffer of wgpu's own.
     let usage = match mode {
         UploadMode::Copied => usage,
-        UploadMode::Mapped => mode.writable(usage),
+        UploadMode::Mapped(_) => mode.writable(usage),
     };
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -1769,23 +1548,57 @@ pub(crate) fn create_filled_buffer(
 /// Writes `bytes` at `offset` of a mapped `buffer`, with a last partial
 /// word padded by zeros: a mapped range covers whole words.
 pub(crate) fn write_mapped(buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> FrameCommandStats {
-    if bytes.is_empty() {
+    write_mapped_parts(buffer, offset, bytes.len(), std::iter::once(bytes))
+}
+
+/// Writes `parts`, `len` bytes together, one after the other at `offset` of a
+/// mapped `buffer`, with a last partial word padded by zeros.
+pub(crate) fn write_mapped_parts<'a>(
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    len: usize,
+    parts: impl Iterator<Item = &'a [u8]>,
+) -> FrameCommandStats {
+    if len == 0 {
         return FrameCommandStats::default();
     }
-    let span = align_u64_to(bytes.len() as u64, wgpu::COPY_BUFFER_ALIGNMENT);
+    // A mapped range starts at a multiple of eight bytes, a glyph of 20 bytes at
+    // one of four.
+    let lead = offset % wgpu::MAP_ALIGNMENT;
+    let mapped = offset - lead..offset + align_u64_to(len as u64, wgpu::COPY_BUFFER_ALIGNMENT);
     // A device lost while a frame records leaves its new buffers invalid and
-    // unmapped. The loss replaces the device before the next frame.
-    let Ok(mut view) = buffer.slice(offset..offset + span).get_mapped_range_mut() else {
-        log::debug!("[gpu-device] a buffer of a lost device has no mapped range");
-        return FrameCommandStats::default();
+    // unmapped. The frame fails by the count, whatever the reason is.
+    let Ok(mut view) = buffer.slice(mapped).get_mapped_range_mut() else {
+        log::debug!("[gpu-device] a write of {len} bytes at {offset} was refused");
+        return FrameCommandStats {
+            refused_writes: 1,
+            ..FrameCommandStats::default()
+        };
     };
-    view.slice(..bytes.len()).copy_from_slice(bytes);
-    view.slice(bytes.len()..).fill(0);
+    let mut written = lead as usize;
+    for part in parts {
+        view.slice(written..written + part.len())
+            .copy_from_slice(part);
+        written += part.len();
+    }
+    view.slice(written..).fill(0);
     FrameCommandStats {
-        upload_bytes: bytes.len() as u64,
+        upload_bytes: len as u64,
         upload_writes: 1,
         ..FrameCommandStats::default()
     }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+#[cold]
+#[inline(never)]
+pub(crate) fn write_mapped_parts_dyn(
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    len: usize,
+    parts: &mut dyn Iterator<Item = &[u8]>,
+) -> FrameCommandStats {
+    write_mapped_parts(buffer, offset, len, parts)
 }
 
 /// Writes `bytes` at `offset` of `buffer` through `write`, with a last
@@ -1939,6 +1752,43 @@ impl FrameUploadAllocators {
         }
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(crate) fn upload_glyph_chunks(
+        &mut self,
+        spec: UploadAllocatorSpec,
+        device: &wgpu::Device,
+        first: &[crate::render::GlyphInstance],
+        chunks: &mut crate::render::PlainGlyphChunks,
+        writer: &impl BeforePassWriter,
+    ) -> BufferUpload {
+        debug_assert_ne!(
+            spec.kind,
+            UploadAllocatorKind::Uniform,
+            "upload_glyph_chunks takes a vertex allocator spec"
+        );
+        let Self {
+            buffers,
+            rings,
+            rings_dirty,
+        } = self;
+        *rings_dirty = true;
+        let ring = &mut rings
+            .get_or_insert_with(|| frame_rings(device, UploadMode::for_device(device)))
+            [spec.kind.ring()];
+        let (generation, offset, len) = ring.write_glyph_chunks(
+            device,
+            spec.size,
+            first,
+            chunks,
+            &mut |buffer, offset, bytes| writer.write_before_passes(buffers, buffer, offset, bytes),
+        );
+        BufferUpload {
+            buffer: ring.generations[generation].buffer.clone(),
+            offset,
+            len,
+        }
+    }
+
     pub(crate) fn stage_pending(
         &mut self,
         mut write: impl FnMut(&wgpu::Buffer, u64, &[u8]) -> FrameCommandStats,
@@ -1975,10 +1825,22 @@ impl FrameUploadAllocators {
         stats
     }
 
+    // Writes what the frame holds back, and returns the copies that its submit
+    // takes ahead of its passes.
+    fn finish_writes(
+        &mut self,
+        writer: &impl BeforePassWriter,
+    ) -> (FrameCommandStats, Option<wgpu::CommandEncoder>) {
+        let uploads = self.encode_pending(writer);
+        writer.finish(&mut self.buffers);
+        self.finish_frame();
+        (uploads, self.buffers.take_before_passes())
+    }
+
     pub(crate) fn finish_frame(&mut self) {
         for ring in self.rings.iter_mut().flatten() {
             if ring.chunks.is_none() {
-                ring.finish_frame();
+                mapped_pool::finish_copied_ring(ring);
             }
         }
         self.rings_dirty = false;

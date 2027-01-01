@@ -1,6 +1,8 @@
 // The Explainer tab's "How it works" in a window of a phone's size: at the
 // last step the board with the flat copy stands on the table in front of
 // the wall, in the window's light, as it does in a wide window.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::time::Duration;
 

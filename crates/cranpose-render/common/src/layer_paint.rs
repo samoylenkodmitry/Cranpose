@@ -90,6 +90,7 @@ impl LayerPaint {
     }
 
     /// Whether the paint changes a color.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn paints(&self) -> bool {
         self.alpha != 1.0 || self.color_filter.is_some()
     }
@@ -97,6 +98,7 @@ impl LayerPaint {
     /// `color` under the paint: snapped to eight bits, then multiplied by the
     /// alpha and filtered. A paint that changes nothing leaves `color` as it
     /// is.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn color(&self, color: Color) -> Color {
         if self.paints() {
             apply_paint_to_color(color, self.alpha, self.color_filter.as_deref())

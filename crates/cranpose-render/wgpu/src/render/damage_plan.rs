@@ -10,8 +10,8 @@ use super::{
 use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
-        ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, Since, StandInPixels,
-        SwapchainHistory, keeps_copy, whole_when_lighter,
+        ImageContent, OwnSake, OwnedRects, Repaint, Since, StandInPixels, SwapchainHistory,
+        keeps_copy, whole_when_lighter,
     },
     frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
@@ -171,16 +171,16 @@ pub(super) enum Keeper {
     // The renderer's composition target, copied whole into `image` when it
     // takes the frame for a swapchain image.
     Composition {
-        image: Option<PresentedImage>,
+        image: Option<wgpu::SurfaceImage>,
     },
     /// A swapchain image.
-    Image(PresentedImage),
+    Image(wgpu::SurfaceImage),
     // The frame drawn last into an image whose pixels the renderer does not
     // know: one that comes cleared, or `image` of a swapchain; `keeping`
     // when the composition target takes a copy of this frame to keep.
     Cleared {
         keeping: bool,
-        image: Option<PresentedImage>,
+        image: Option<wgpu::SurfaceImage>,
     },
 }
 
@@ -536,9 +536,7 @@ impl GpuRenderer {
         if let Some(plan) = plan {
             plan.recycle(&mut self.damage.pool);
         }
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
+        self.keep_composition_target(frame_root.into_composition());
         Self::cancel_packet(packet, CancelReason::NeedsWhole, returns);
     }
 
@@ -559,6 +557,7 @@ impl GpuRenderer {
         packet: &FramePacket,
         viewport: (u32, u32),
     ) -> ShowsResult {
+        self.collect_painting();
         let setting = self
             .text
             .frame_setting(packet.clear_color(), packet.debug_toggles);
@@ -593,7 +592,8 @@ impl GpuRenderer {
 
     fn presented_keeps_stand_ins(&self) -> bool {
         self.composition_target
-            .as_ref()
+            .iter()
+            .next()
             .and_then(|target| target.kept.as_ref())
             .is_some_and(Held::keeps_stand_ins)
             || self.damage.swapchain.presented_keeps_stand_ins()
@@ -683,7 +683,8 @@ impl GpuRenderer {
         let keepers = Keepers {
             composition: self
                 .composition_target
-                .as_mut()
+                .iter_mut()
+                .next()
                 .map(|target| &mut target.kept),
             swapchain: &mut self.damage.swapchain,
             cleared: &mut self.damage.cleared,
@@ -700,7 +701,7 @@ impl GpuRenderer {
         if !self.damage.cleared.copied {
             return;
         }
-        match self.composition_target.take() {
+        match self.composition_target.take(|_| true) {
             Some(mut composition) => self
                 .damage
                 .cleared
@@ -715,7 +716,7 @@ impl GpuRenderer {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn invalidate_kept_damage(&mut self) {
         self.release_kept_copy();
-        if let Some(composition) = self.composition_target.as_mut() {
+        for composition in self.composition_target.iter_mut() {
             self.damage.pool.give_held(composition.kept.take());
         }
         self.damage.pool.give_held(self.damage.cleared.kept.take());
@@ -726,7 +727,7 @@ impl GpuRenderer {
     // warns of memory pressure.
     pub(crate) fn release_idle_memory(&mut self, all: bool) {
         self.release_kept_copy();
-        self.composition_target = None;
+        self.composition_target.clear();
         self.deferred_offscreen_releases.clear();
         self.effect_renderer.clear_offscreen_pool();
         self.surface_atlases.clear();
@@ -737,9 +738,11 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         crate::shared_shader::clear_parsed_cache();
         if all {
+            self.drop_painting();
             self.layer_cache.clear_for_memory_pressure();
         } else {
             self.layer_cache.evict_unused();
         }
+        crate::retired::destroy();
     }
 }

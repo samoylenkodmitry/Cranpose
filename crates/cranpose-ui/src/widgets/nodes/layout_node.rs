@@ -3,10 +3,9 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, NodeIdCell, RecyclableShell};
+use cranpose_core::{NodeId, NodeIdCell};
 use cranpose_foundation::{
-    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsReach, SemanticsSources,
+    InvalidationKind, ModifierInvalidation, NodeCapabilities, SemanticsReach, SemanticsSources,
 };
 use cranpose_ui_layout::MeasurePolicy;
 
@@ -17,8 +16,7 @@ mod tree_node;
 use crate::{
     layout::LayoutRuntimeState,
     modifier::{
-        Modifier, ModifierChainHandle, ModifierLocalsHandle, ModifierNodeSlices, Point,
-        ResolvedModifiers, Size,
+        Modifier, ModifierChainHandle, ModifierLocalsHandle, Point, ResolvedModifiers, Size,
     },
     render_state::AppContext,
     widgets::{
@@ -26,8 +24,7 @@ use crate::{
         nodes::{
             LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
             layout_node_registry::{
-                register_layout_node, resolve_modifier_local_from_parent_chain,
-                unregister_layout_node,
+                resolve_modifier_local_from_parent_chain, unregister_layout_node,
             },
         },
     },
@@ -39,8 +36,27 @@ const FLAG_DESCENDANT_NEEDS_SEMANTICS: u8 = 1 << 2;
 const FLAG_NEEDS_REDRAW: u8 = 1 << 3;
 const FLAG_NEEDS_POINTER_PASS: u8 = 1 << 4;
 const FLAG_NEEDS_FOCUS_SYNC: u8 = 1 << 5;
-const FLAG_DEBUG_MODIFIERS: u8 = 1 << 6;
-const FLAG_SLICES_STALE: u8 = 1 << 7;
+const FLAG_SLICES_STALE: u8 = 1 << 6;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvalidationDispatch {
+    Full,
+    KeepLayout,
+    KeepSlices,
+    KeepSlicesAndLayout,
+}
+
+impl InvalidationDispatch {
+    #[inline]
+    fn refreshes_slices(self) -> bool {
+        matches!(self, Self::Full | Self::KeepLayout)
+    }
+
+    #[inline]
+    fn marks_layout_sync(self) -> bool {
+        matches!(self, Self::Full | Self::KeepSlices)
+    }
+}
 
 const REACH_PRESENT_BIT: u8 = 1 << 0;
 const REACH_MODAL_BIT: u8 = 1 << 1;
@@ -118,7 +134,7 @@ impl PackedSemanticsReach {
 pub struct LayoutNode {
     parts: Rc<LayoutParts>,
     // The actual children of this node (folded view - includes virtual nodes as-is)
-    pub(crate) children: NodeChildren,
+    children: NodeChildren,
 
     // Packed `FLAG_*` bits: virtual kind, dirty flags, debug flag, and slices staleness.
     flags: Cell<u8>,
@@ -132,7 +148,6 @@ pub struct LayoutNode {
 
     id: NodeIdCell,
     parent: NodeIdCell,
-    modifier_slices: crate::modifier::SlicesStorage,
     // The node's modifier nodes, with the elements of the modifier last set:
     // the node keeps no modifier of its own.
     modifier_chain: ModifierChainHandle,
@@ -143,8 +158,8 @@ pub struct LayoutNode {
 
 #[cfg(not(feature = "inspection"))]
 const _: () = assert!(
-    size_of::<LayoutNode>() <= 112,
-    "LayoutNode stays at most 112 B"
+    size_of::<LayoutNode>() <= 96,
+    "LayoutNode stays at most 96 B"
 );
 
 #[expect(
@@ -171,6 +186,16 @@ impl LayoutNode {
             true,
             LayoutEnvironment::default(),
         )
+    }
+
+    // Allocates fresh layout parts out of line so `LayoutNode::fresh` stays
+    // small enough to construct directly in its slab slot with no stack copy.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    fn new_parts(
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
+    ) -> Rc<LayoutParts> {
+        Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)))
     }
 
     // Fetches the shared empty parts in one out-of-line TLS hop so
@@ -204,11 +229,11 @@ impl LayoutNode {
     #[inline]
     fn new_recycled_shell(is_virtual: bool) -> Self {
         let parts = Self::default_shell_parts();
-        let shell = Self::without_modifier(
+        let shell = Self::without_modifier_with_chain(
             parts,
             crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
-            LayoutEnvironment::default().direction,
+            ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction),
         );
         shell
             .flags
@@ -216,22 +241,33 @@ impl LayoutNode {
         shell
     }
 
-    // A shell for an emit that finds none pooled to fill.
-    #[inline]
-    pub(crate) fn bare_shell() -> Self {
-        Self::new_recycled_shell(false)
+    // A newly emitted node constructed directly in place for `measure_policy`
+    // and `environment`, skipping a temporary bare shell and its TLS parts.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(crate) fn fresh(
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
+        environment: LayoutEnvironment,
+    ) -> Self {
+        let parts = Self::new_parts(measure_policy);
+        Self::without_modifier_with_chain(
+            parts,
+            environment.density_id,
+            false,
+            ModifierChainHandle::detached_unrevised(environment.direction),
+        )
     }
 
-    // Makes this shell, which `shell` names, the node a composition makes in
-    // `environment` with `modifier` and `measure_policy`, in the place it
-    // lies, so its box takes no new node whole. A shell holds a made node's
-    // values in every field but these. A pooled shell's parts take the node
-    // when nothing else holds them; a fresh shell shares the thread's.
-    pub(crate) fn fill(
+    // Makes this pooled shell the node a composition makes in `environment`
+    // with `measure_policy`, in the place it lies, so its box takes no new
+    // node whole. A pooled shell's parts take the node when nothing else holds
+    // them.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fill_pooled(
         &mut self,
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
-        shell: RecyclableShell,
     ) {
         let Self {
             parts,
@@ -242,7 +278,6 @@ impl LayoutNode {
             owner_context_id,
             id,
             parent,
-            modifier_slices: _,
             modifier_chain,
             #[cfg(feature = "inspection")]
             source_trace,
@@ -256,16 +291,12 @@ impl LayoutNode {
                 && (flags.get() & !FLAG_IS_VIRTUAL) == 0,
             "only a shell fills"
         );
-        let measure_policy = match shell {
-            RecyclableShell::Fresh => Err(measure_policy),
-            RecyclableShell::Pooled => LayoutParts::refill(parts, measure_policy),
-        };
-        if let Err(measure_policy) = measure_policy {
-            *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
+        if let Err(measure_policy) = LayoutParts::refill(parts, measure_policy) {
+            *parts = Self::new_parts(measure_policy);
         }
-        *density_id = crate::density::intern_density(environment.density);
+        *density_id = environment.density_id;
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
-        modifier_chain.set_layout_direction(environment.direction);
+        modifier_chain.reset_for_fill(environment.direction);
         #[cfg(feature = "inspection")]
         {
             *source_trace = cranpose_core::source_trace::current_source_trace();
@@ -278,27 +309,35 @@ impl LayoutNode {
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
-        let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
-        let density_id = crate::density::intern_density(environment.density);
-        let mut node = Self::without_modifier(parts, density_id, is_virtual, environment.direction);
+        let parts = Self::new_parts(measure_policy);
+        if is_virtual {
+            parts.cache().mark_children_dirty();
+        }
+        let mut node = Self::without_modifier_with_chain(
+            parts,
+            environment.density_id,
+            is_virtual,
+            ModifierChainHandle::detached(environment.direction),
+        );
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
     }
 
-    // A node with `parts` whose chain no modifier has reached yet.
-    #[inline]
-    fn without_modifier(
+    // A node with `parts` and `modifier_chain` that no modifier has reached yet.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn without_modifier_with_chain(
         parts: Rc<LayoutParts>,
         density_id: u16,
         is_virtual: bool,
-        direction: cranpose_ui_layout::LayoutDirection,
+        modifier_chain: ModifierChainHandle,
     ) -> Self {
         let initial_flags =
             FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
         Self {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),
-            modifier_chain: ModifierChainHandle::detached(direction),
+            modifier_chain,
             density_id,
             children: NodeChildren::Empty,
             flags: Cell::new(initial_flags),
@@ -306,7 +345,6 @@ impl LayoutNode {
             parent: NodeIdCell::new(None),
             id: NodeIdCell::new(None),
             owner_context_id: Cell::new(None),
-            modifier_slices: crate::modifier::SlicesStorage::default(),
             parts,
         }
     }
@@ -316,43 +354,29 @@ impl LayoutNode {
         self.children.ids()
     }
 
+    #[inline]
+    pub(crate) fn children_is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn children_len(&self) -> usize {
+        self.children.len()
+    }
+
+    #[inline]
+    pub(crate) fn contains_child(&self, child: NodeId) -> bool {
+        self.children.contains(child)
+    }
+
+    #[inline]
+    pub(crate) fn extend_children_into(&self, out: &mut Vec<NodeId>) {
+        self.children.extend_into(out);
+    }
+
     /// Returns the modifier that was last set on this node.
     pub fn modifier(&self) -> Modifier {
         self.modifier_chain.modifier()
-    }
-
-    /// Collects the node's modifier slices when its modifier chain changed after the last
-    /// collection. A scene calls it, so that reads find current slices.
-    #[inline]
-    pub fn update_modifier_slices(&mut self) {
-        if self.flag(FLAG_SLICES_STALE) {
-            let source = crate::modifier::SlicesSource {
-                chain: self.modifier_chain.chain(),
-                parts: &self.parts,
-                density: self.density().density(),
-            };
-            self.modifier_slices.collect(&source);
-            self.set_flag(FLAG_SLICES_STALE, false);
-        }
-    }
-
-    fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
-        crate::modifier::SlicesSource {
-            chain: self.modifier_chain.chain(),
-            parts: &self.parts,
-            density: self.density().density(),
-        }
-    }
-
-    /// Whether the node's modifier chain changed after its modifier slices were last
-    /// collected.
-    pub fn modifier_slices_stale(&self) -> bool {
-        self.flag(FLAG_SLICES_STALE)
-    }
-
-    #[inline]
-    pub(crate) fn mark_modifier_slices_dirty(&self) {
-        self.set_flag(FLAG_SLICES_STALE, true);
     }
 
     #[cfg(test)]
@@ -360,21 +384,22 @@ impl LayoutNode {
         self.dispatch_modifier_invalidations_with_prev(
             invalidations,
             NodeCapabilities::empty(),
-            false,
+            InvalidationDispatch::Full,
         );
     }
 
-    /// Applies `invalidations` to the node. Each marks the slices for a
-    /// rebuild unless `keep_slices`.
+    // Applies `invalidations` to the node. Each marks the slices for a
+    // rebuild unless `dispatch` keeps slices, and marks modifier/parent-data
+    // sync dirty on layout invalidations unless `dispatch` keeps layout sync.
     fn dispatch_modifier_invalidations_with_prev(
         &self,
         invalidations: &[ModifierInvalidation],
         prev_caps: NodeCapabilities,
-        keep_slices: bool,
+        dispatch: InvalidationDispatch,
     ) {
         let curr_caps = self.modifier_capabilities();
         for invalidation in invalidations {
-            if !keep_slices {
+            if dispatch.refreshes_slices() {
                 self.mark_modifier_slices_dirty();
             }
             let has_capability =
@@ -382,6 +407,9 @@ impl LayoutNode {
             match invalidation.kind() {
                 InvalidationKind::Layout => {
                     if has_capability(NodeCapabilities::LAYOUT) {
+                        if dispatch.marks_layout_sync() {
+                            self.mark_layout_invalidation_sync_dirty(prev_caps, curr_caps);
+                        }
                         self.mark_needs_measure();
                         if let Some(id) = self.id.get() {
                             log_layout_invalidation_dispatch(
@@ -426,35 +454,15 @@ impl LayoutNode {
         }
     }
 
-    // Applies `invalidations`, which the chain of a node made under a parent
-    // made with it asked for as the node took its id. Such a node needs
-    // measure, draw and semantics as it is made, and the attach of its new
-    // subtree's root carries layout dirt and a structural change above it:
-    // only pointer input and focus have passes of their own to tell, and the
-    // frame a draw to request.
-    fn dispatch_made_node_invalidations(&self, invalidations: &[ModifierInvalidation]) {
-        let caps = self.modifier_capabilities();
-        for invalidation in invalidations {
-            match invalidation.kind() {
-                InvalidationKind::Draw => {
-                    if caps.contains(NodeCapabilities::DRAW)
-                        || invalidation.capabilities().contains(NodeCapabilities::DRAW)
-                    {
-                        crate::request_render_invalidation();
-                    }
-                }
-                InvalidationKind::PointerInput => {
-                    if caps.contains(NodeCapabilities::POINTER_INPUT) {
-                        self.request_pointer_pass();
-                    }
-                }
-                InvalidationKind::Focus => {
-                    if caps.contains(NodeCapabilities::FOCUS) {
-                        self.request_focus_sync();
-                    }
-                }
-                InvalidationKind::Layout | InvalidationKind::Semantics => {}
-            }
+    #[inline(never)]
+    fn mark_layout_invalidation_sync_dirty(
+        &self,
+        prev_caps: NodeCapabilities,
+        curr_caps: NodeCapabilities,
+    ) {
+        self.parts.cache().mark_modifier_dirty();
+        if (curr_caps | prev_caps).contains(NodeCapabilities::PARENT_DATA) {
+            self.parts.record().mark_parent_data_dirty();
         }
     }
 
@@ -482,21 +490,16 @@ impl LayoutNode {
         crate::density::density_by_id(self.density_id)
     }
 
-    // Takes the grid and the layout direction that the composition provides, and
-    // measures again if one of them changed. Only a scale outside the common
-    // ones makes a call, so a node of any other saves no register for one.
     #[inline]
-    pub(crate) fn set_environment(&mut self, environment: &LayoutEnvironment) {
-        match crate::density::common_density_id(&environment.density) {
-            Some(density_id) => self.take_environment(density_id, environment.direction),
-            None => self.set_uncommon_environment(environment),
-        }
+    pub(crate) fn density_id(&self) -> u16 {
+        self.density_id
     }
 
-    #[inline(never)]
-    fn set_uncommon_environment(&mut self, environment: &LayoutEnvironment) {
-        let density_id = crate::density::intern_density(environment.density);
-        self.take_environment(density_id, environment.direction);
+    // Takes the grid and the layout direction that the composition provides, and
+    // measures again if one of them changed.
+    #[inline]
+    pub(crate) fn set_environment(&mut self, environment: LayoutEnvironment) {
+        self.take_environment(environment.density_id, environment.direction);
     }
 
     #[inline]
@@ -512,6 +515,7 @@ impl LayoutNode {
         self.density_id = density_id;
         self.modifier_chain.set_layout_direction(direction);
         self.parts.clear_cache();
+        self.parts.mark_modifier_and_parent_data_dirty();
         self.mark_modifier_slices_dirty();
         self.mark_needs_measure();
     }
@@ -617,12 +621,12 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_needs_measure(&self) {
         self.parts.cache().clear_needs_measure();
     }
 
-    /// Clears the node's layout flag and its descendants': a layout pass
-    /// visited them.
+    #[cfg(test)]
     pub(crate) fn clear_needs_layout(&self) {
         self.parts.cache().clear_layout_dirt();
     }
@@ -659,43 +663,15 @@ impl LayoutNode {
 
     /// Set this node's ID (called by applier after creation).
     pub fn set_node_id(&mut self, id: NodeId) {
-        let invalidations = self.take_node_id(id);
+        let context =
+            crate::render_state::require_current_app_context("layout node registry access");
+        let invalidations =
+            self.take_node_id_with_context(id, &context, crate::modifier::MountInvalidations::Full);
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),
-            false,
+            InvalidationDispatch::Full,
         );
-    }
-
-    // Takes `id` and `parent` at once, as a node a pass made under a parent
-    // it made takes them: the registry entry holds the parent from the
-    // start, and the node joins the parent's children with no update of it.
-    fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
-        self.parent.set(Some(parent));
-        self.clear_bubbling_parent_only();
-        let invalidations = self.take_node_id(id);
-        if !invalidations.is_empty() {
-            self.dispatch_made_node_invalidations(&invalidations);
-        }
-    }
-
-    // Takes `id` as the node's id: the node registers under it and its chain
-    // moves to it. Returns what the chain asks to invalidate for the move.
-    fn take_node_id(&mut self, id: NodeId) -> ModifierInvalidations {
-        let previous = self.id.replace(Some(id));
-        if let Some(existing) = previous
-            && let Some(owner_context_id) = self.owner_context_id.take()
-        {
-            unregister_layout_node(owner_context_id, existing);
-        }
-        // The new entry holds the node's parent, capabilities and modifier
-        // locals as they are now.
-        let owner_context_id = register_layout_node(id, self);
-        self.owner_context_id.set(Some(owner_context_id));
-
-        // The slices carry the node's id; they are collected again.
-        self.set_flag(FLAG_SLICES_STALE, true);
-        self.modifier_chain.move_to_node_on_mount(previous, id)
     }
 
     /// Get this node's ID.
@@ -751,6 +727,11 @@ impl LayoutNode {
         self.modifier_chain.parent_data()
     }
 
+    #[inline]
+    pub(crate) fn has_rare_modifier_state(&self) -> bool {
+        self.modifier_chain.has_rare_state()
+    }
+
     /// Returns the union of the capabilities of all nodes in the modifier chain.
     pub fn modifier_capabilities(&self) -> NodeCapabilities {
         self.modifier_chain.capabilities()
@@ -772,13 +753,12 @@ impl LayoutNode {
 
     /// Turns debug logging of the modifier chain on or off.
     pub fn set_debug_modifiers(&mut self, enabled: bool) {
-        self.set_flag(FLAG_DEBUG_MODIFIERS, enabled);
         self.modifier_chain.set_debug_logging(enabled);
     }
 
     /// Returns whether debug logging of the modifier chain is on.
     pub fn debug_modifiers_enabled(&self) -> bool {
-        self.flag(FLAG_DEBUG_MODIFIERS)
+        self.modifier_chain.logs()
     }
 
     /// The node's modifier locals, or `None` while its modifiers have never
@@ -831,26 +811,6 @@ impl LayoutNode {
         }
     }
 
-    /// Borrows the node's current modifier slices without allocating a shared `Rc`. After its
-    /// chain changed and before the next scene collects them, it collects them for
-    /// this read alone.
-    pub fn modifier_slices(&self) -> crate::modifier::ModifierSlicesRef<'_> {
-        if self.flag(FLAG_SLICES_STALE) {
-            return crate::modifier::ModifierSlicesRef::aside(&self.slices_source());
-        }
-        self.modifier_slices.borrow()
-    }
-
-    /// Returns the draw commands, pointer input handlers, text and graphics layer data collected
-    /// from the modifier nodes. After its chain changed and before the next scene
-    /// collects them, it collects them for this read alone.
-    pub fn modifier_slices_snapshot(&mut self) -> Rc<ModifierNodeSlices> {
-        if self.flag(FLAG_SLICES_STALE) {
-            return crate::modifier::collect_slices_aside(&self.slices_source());
-        }
-        self.modifier_slices.get()
-    }
-
     /// Returns a clone of the current layout state.
     #[inline]
     pub fn layout_state(&self) -> LayoutState {
@@ -885,6 +845,7 @@ impl LayoutNode {
             .set_content_offset(self.id.get(), offset);
     }
 
+    #[inline]
     fn note_semantics_layout_change(&self) {
         self.parts
             .layout_state()
@@ -959,8 +920,15 @@ impl LayoutNode {
 
 impl Drop for LayoutNode {
     fn drop(&mut self) {
-        self.parts.cache().advance_revision();
-        if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
+        let cache = self.parts.cache();
+        let had_children = cache.has_children() || cache.children_dirty();
+        cache.advance_revision();
+        self.parts.mark_all_sync_dirty();
+        let id = self.id.get();
+        if had_children && let Some(id) = id {
+            self.parts.release_children_for(id);
+        }
+        if let (Some(id), Some(owner_context_id)) = (id, self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }
     }

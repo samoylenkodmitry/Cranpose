@@ -19,8 +19,9 @@ use std::{
 
 use cranpose_animation::SpringSpec;
 use cranpose_core::OwnedMutableState;
+use cranpose_foundation::SettleSpring;
 
-use crate::fling_animation::{SettleAnimation, SpringParams};
+use crate::fling_animation::{SettleAnimation, settle_spring};
 
 // Compose's `AnchoredDraggableMinFlingVelocity`: a release this fast goes on
 // to the next anchor.
@@ -172,7 +173,7 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
     /// A state resting at `initial_value` among `anchors`. Its offset is
     /// `None` until the anchors hold `initial_value`.
     pub fn new(initial_value: T, anchors: DraggableAnchors<T>) -> Self {
-        Self::moved_by(initial_value, anchors, SpringParams::SETTLE_POLICY)
+        Self::moved_by(initial_value, anchors, SettleSpring::default())
     }
 
     /// [`AnchoredDraggableState::new`] with the spring that moves the state to
@@ -183,14 +184,10 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
         anchors: DraggableAnchors<T>,
         snap_animation_spec: SpringSpec,
     ) -> Self {
-        let spring = SpringParams {
-            stiffness: snap_animation_spec.stiffness,
-            damping_ratio: snap_animation_spec.damping_ratio,
-        };
-        Self::moved_by(initial_value, anchors, spring)
+        Self::moved_by(initial_value, anchors, settle_spring(snap_animation_spec))
     }
 
-    fn moved_by(initial_value: T, anchors: DraggableAnchors<T>, spring: SpringParams) -> Self {
+    fn moved_by(initial_value: T, anchors: DraggableAnchors<T>, spring: SettleSpring) -> Self {
         let runtime = cranpose_core::current_runtime_handle()
             .expect("AnchoredDraggableState::new requires an active runtime");
         let offset = anchors.position_of(initial_value);
@@ -212,7 +209,7 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
                 ),
                 dragging: Cell::new(false),
                 last_velocity: Cell::new(0.0),
-                settle: SettleAnimation::new(runtime, spring),
+                settle: SettleAnimation::new(&runtime, spring),
             }),
         }
     }

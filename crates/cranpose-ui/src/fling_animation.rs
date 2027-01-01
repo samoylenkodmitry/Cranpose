@@ -8,12 +8,13 @@ use std::{
 };
 
 use cranpose_animation::{
-    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL, Spring,
+    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL, Spring, SpringSpec,
 };
 use cranpose_core::{
     RuntimeHandle,
     internal::{FrameCallbackRegistration, FrameClock},
 };
+use cranpose_foundation::SettleSpring;
 
 /// Minimum release velocity (in points/sec) for `UIScrollView` to start
 /// decelerating at all; below this a release just stops. Measured on the iOS
@@ -43,7 +44,6 @@ fn schedule_next_frame<F, G>(
     };
     let state_for_closure = Rc::clone(&state);
     let frame_clock_for_closure = frame_clock.clone();
-    let on_end = RefCell::new(Some(on_end));
 
     let registration = frame_clock.with_frame_nanos(move |frame_time_nanos| {
         let Some((delta, is_finished)) = state_for_closure
@@ -76,16 +76,14 @@ fn schedule_next_frame<F, G>(
         }
 
         if !is_finished && !boundary_hit {
-            if let Some(on_end_fn) = on_end.borrow_mut().take() {
-                schedule_next_frame(
-                    Rc::clone(&state_for_closure),
-                    frame_clock_for_closure.clone(),
-                    on_scroll,
-                    on_end_fn,
-                );
-            }
-        } else if let Some(end_fn) = on_end.borrow_mut().take() {
-            end_fn();
+            schedule_next_frame(
+                state_for_closure,
+                frame_clock_for_closure,
+                on_scroll,
+                on_end,
+            );
+        } else {
+            on_end();
         }
     });
 
@@ -286,48 +284,30 @@ impl FlingCourse {
     }
 }
 
-/// Damped-spring parameters for a [`SettleAnimation`]. `advance_spring_displacement`
-/// already generalizes over damping ratio, so the two settle use cases in
-/// this crate share one scheduler and differ only in these two numbers.
-#[derive(Debug, Clone, Copy)]
-pub struct SpringParams {
-    /// Spring stiffness with a mass of 1. A higher value pulls toward the target faster.
-    pub stiffness: f32,
-    /// Damping ratio. Below 1 the spring overshoots the target, at 1 it settles without overshoot,
-    /// above 1 it settles more slowly.
-    pub damping_ratio: f32,
-}
+// Compose's `spring()` without arguments, which `animateScrollBy`,
+// `animateScrollToItem` and `animateScrollToPage` take.
+pub(crate) const SCROLL_TO_SPRING: SettleSpring = SettleSpring {
+    stiffness: Spring::StiffnessMedium,
+    damping_ratio: Spring::DampingRatioNoBouncy,
+};
 
-impl SpringParams {
-    /// Settle-policy remapping (e.g. the liquid nav bar's title-collapse
-    /// snap): critically damped, settling in ≈0.35s, the iOS large-title
-    /// snap feel.
-    pub const SETTLE_POLICY: Self = Self {
-        stiffness: 300.0,
-        damping_ratio: 1.0,
-    };
+// The spring that brings content back from past its edge, once the finger
+// lets go or a fling has slowed down there. The two numbers come from a least
+// squares fit to a bounce of `UIScrollView` on the iOS 26.5 Simulator: 177
+// points to rest in 667 ms, with 2.9 points of error at most
+// (`ios_fling_measurement.rs`). A spring without overshoot and with this
+// stiffness misses the recorded curve by 15 to 20 times as much.
+pub(crate) const OVERSCROLL_SPRING: SettleSpring = SettleSpring {
+    stiffness: 1909.69,
+    damping_ratio: 2.71,
+};
 
-    // Compose's `spring()` without arguments, which `animateScrollBy`,
-    // `animateScrollToItem` and `animateScrollToPage` take.
-    pub(crate) const SCROLL_TO: Self = Self {
-        stiffness: Spring::StiffnessMedium,
-        damping_ratio: Spring::DampingRatioNoBouncy,
-    };
-
-    /// Overscroll bounce-back: the spring a scroll container's rubber-banded
-    /// offset relaxes through once the finger releases (or a fling's own
-    /// velocity decays) while still past the edge. Fit to a `UIScrollView`
-    /// bounce-back trace recorded on the iOS 26.5 Simulator (drag past the
-    /// top edge, hold to zero velocity, release: -177pt to rest in 667ms) —
-    /// see `ios_fling_measurement.rs`. Overdamped rather than critical: a
-    /// critically-damped ζ=1 spring at the same stiffness overshoots the
-    /// measured curve's shape by 15-20x; this (stiffness, damping_ratio) pair
-    /// was fit by least squares against the recorded trace, residual ≤2.9pt
-    /// (mean 0.79pt) against a 177pt swing.
-    pub const OVERSCROLL_BOUNCE: Self = Self {
-        stiffness: 1909.69,
-        damping_ratio: 2.71,
-    };
+// What a settle takes of Compose's `spring(...)`.
+pub(crate) fn settle_spring(spec: SpringSpec) -> SettleSpring {
+    SettleSpring {
+        stiffness: spec.stiffness,
+        damping_ratio: spec.damping_ratio,
+    }
 }
 
 const SETTLE_REST_DISTANCE: f32 = 0.1;
@@ -338,7 +318,7 @@ struct SettleAnimationState {
     /// a settle far down a list keeps the fractions the offset cannot.
     displacement: Cell<f32>,
     velocity: Cell<f32>,
-    params: SpringParams,
+    spring: SettleSpring,
     rest_within: f32,
     last_frame_time_nanos: Cell<Option<u64>>,
     registration: Option<FrameCallbackRegistration>,
@@ -362,8 +342,8 @@ impl SettleAnimationState {
             cranpose_animation::advance_spring_displacement(
                 displacement,
                 self.velocity.get(),
-                self.params.damping_ratio,
-                self.params.stiffness,
+                self.spring.damping_ratio,
+                self.spring.stiffness,
                 dt.max(0.0),
             );
 
@@ -393,20 +373,19 @@ pub(crate) struct SettleEnd {
 pub struct SettleAnimation {
     state: Rc<RefCell<Option<SettleAnimationState>>>,
     frame_clock: FrameClock,
-    params: SpringParams,
+    spring: SettleSpring,
     // The distance to the target from which a run ends, however fast it is.
     // Zero for a spring that may pass its target.
     rest_within: f32,
 }
 
 impl SettleAnimation {
-    /// Creates a settle animation that runs on the frame clock of `runtime` with the spring
-    /// `params`.
-    pub fn new(runtime: RuntimeHandle, params: SpringParams) -> Self {
+    /// Creates a settle animation that `spring` moves on the frame clock of `runtime`.
+    pub fn new(runtime: &RuntimeHandle, spring: SettleSpring) -> Self {
         Self {
             state: Rc::new(RefCell::new(None)),
             frame_clock: runtime.frame_clock(),
-            params,
+            spring,
             rest_within: 0.0,
         }
     }
@@ -433,7 +412,7 @@ impl SettleAnimation {
         *self.state.borrow_mut() = Some(SettleAnimationState {
             displacement: Cell::new(initial_value - target),
             velocity: Cell::new(initial_velocity),
-            params: self.params,
+            spring: self.spring,
             rest_within: self.rest_within,
             last_frame_time_nanos: Cell::new(None),
             registration: None,
@@ -500,7 +479,6 @@ fn schedule_next_settle_frame<F, G>(
     };
     let state_for_closure = Rc::clone(&state);
     let frame_clock_for_closure = frame_clock.clone();
-    let on_end = RefCell::new(Some(on_end));
 
     let registration = frame_clock.with_frame_nanos(move |frame_time_nanos| {
         let Some((delta, is_finished)) = state_for_closure
@@ -535,16 +513,14 @@ fn schedule_next_settle_frame<F, G>(
         }
 
         if !is_finished && !boundary_hit {
-            if let Some(on_end_fn) = on_end.borrow_mut().take() {
-                schedule_next_settle_frame(
-                    Rc::clone(&state_for_closure),
-                    frame_clock_for_closure.clone(),
-                    on_scroll,
-                    on_end_fn,
-                );
-            }
-        } else if let Some(end_fn) = on_end.borrow_mut().take() {
-            end_fn(SettleEnd {
+            schedule_next_settle_frame(
+                state_for_closure,
+                frame_clock_for_closure,
+                on_scroll,
+                on_end,
+            );
+        } else {
+            on_end(SettleEnd {
                 velocity,
                 hit_boundary: boundary_hit,
             });

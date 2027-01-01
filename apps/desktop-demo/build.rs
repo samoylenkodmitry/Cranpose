@@ -5,6 +5,7 @@
 
 use std::{fmt::Write as _, path::Path, process::Command};
 
+use cranpose_capabilities::{declare, Use};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 struct PreviewMetadata {
@@ -13,6 +14,15 @@ struct PreviewMetadata {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The iOS demo starts from this crate. `desktop-demo-platform` declares
+    // what the Android demo and the web page use.
+    declare(&[
+        Use::haptics(),
+        Use::network(),
+        Use::device_auth("Unlocks the demo with your face."),
+        Use::device_motion(),
+    ])
+    .emit();
     println!("cargo:rerun-if-env-changed=CRANPOSE_SOURCE_REF");
     println!("cargo:rerun-if-env-changed=CRANPOSE_SHADER_MANIFEST_OUT");
 

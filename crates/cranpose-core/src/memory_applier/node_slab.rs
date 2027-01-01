@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use super::dense_slot::{BOXED_SLAB, DenseSlot, PooledShell};
+use super::dense_slot::{BOXED_SLAB, DenseSlot, MAX_SLAB_INDEX, PooledShell};
 use crate::{Node, NodeError, NodeId, RecyclePools, stable_index::StableIndex};
 
 #[cfg(target_pointer_width = "32")]
@@ -76,10 +76,24 @@ impl<N: Node + 'static> Default for TypedSlab<N> {
 // copy and no post-call drop check.
 #[inline(never)]
 fn write_empty_slot<N>(slot: &mut Option<N>, init: impl FnOnce() -> N) -> &mut N {
-    if slot.is_none() {
-        *slot = Some(init());
+    slot.get_or_insert_with(init)
+}
+
+struct UnwindClearSlot<'a, N>(&'a mut Option<N>);
+
+impl<N> UnwindClearSlot<'_, N> {
+    #[inline]
+    fn commit(self) {
+        std::mem::forget(self);
     }
-    slot.as_mut().expect("just initialized slot")
+}
+
+impl<N> Drop for UnwindClearSlot<'_, N> {
+    #[cold]
+    #[inline(never)]
+    fn drop(&mut self) {
+        *self.0 = None;
+    }
 }
 
 struct ReservedSlabSlot<'a, N: Node + 'static> {
@@ -116,16 +130,37 @@ impl<N: Node + 'static> Drop for ReservedSlabSlot<'_, N> {
 
 impl<N: Node + 'static> TypedSlab<N> {
     #[inline]
-    pub(crate) fn alloc_with(
+    pub(crate) fn alloc_with<S, R>(
         &mut self,
-        init: impl FnOnce() -> N,
-        after: impl FnOnce(&mut N),
-    ) -> u32 {
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        after: impl FnOnce(S, &mut N) -> R,
+    ) -> (u32, R) {
+        if self.free_slots.is_empty()
+            && let Some(chunk_index) = self.active_chunk
+            && let Some(chunk) = self.chunks.get_mut(chunk_index)
+            && let Some(meta) = self.meta.get_mut(chunk_index)
+            && let offset = usize::from(meta.cursor)
+            && let Some(slot) = chunk.get_mut(offset)
+        {
+            let guard = UnwindClearSlot(slot);
+            let node = write_empty_slot(guard.0, || init(&mut state));
+            let outcome = after(state, node);
+            guard.commit();
+            meta.cursor += 1;
+            meta.occupied += 1;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "alloc_fresh_slot_slow bounds every chunk within MAX_SLAB_INDEX"
+            )]
+            let index = (chunk_index * SLAB_CHUNK_LEN + offset) as u32;
+            return (index, outcome);
+        }
         let index = self.reserve_slot_index();
         let mut guard = ReservedSlabSlot { slab: self, index };
-        let node = write_empty_slot(guard.slot_mut(), init);
-        after(node);
-        guard.commit()
+        let node = write_empty_slot(guard.slot_mut(), || init(&mut state));
+        let outcome = after(state, node);
+        (guard.commit(), outcome)
     }
 
     #[inline]
@@ -137,14 +172,14 @@ impl<N: Node + 'static> TypedSlab<N> {
         }
         if let Some(chunk_index) = self.active_chunk
             && chunk_index < self.chunks.len()
+            && let Some(chunk_meta) = self.meta.get_mut(chunk_index)
+            && usize::from(chunk_meta.cursor) < SLAB_CHUNK_LEN
         {
-            let offset = usize::from(self.meta[chunk_index].cursor);
-            if offset < SLAB_CHUNK_LEN {
-                self.meta[chunk_index].cursor += 1;
-                self.meta[chunk_index].occupied += 1;
-                return u32::try_from(chunk_index * SLAB_CHUNK_LEN + offset)
-                    .expect("slab slot overflow");
-            }
+            let offset = usize::from(chunk_meta.cursor);
+            chunk_meta.cursor += 1;
+            chunk_meta.occupied += 1;
+            return u32::try_from(chunk_index * SLAB_CHUNK_LEN + offset)
+                .expect("slab slot overflow");
         }
         self.alloc_fresh_slot_slow()
     }
@@ -173,6 +208,10 @@ impl<N: Node + 'static> TypedSlab<N> {
             return slot_index;
         }
         let index = self.chunks.len();
+        assert!(
+            (index + 1) * SLAB_CHUNK_LEN <= (MAX_SLAB_INDEX as usize) + 1,
+            "slab slot overflow"
+        );
         self.chunks.push(allocated_chunk());
         self.meta.push(ChunkMeta {
             cursor: 1,
@@ -330,7 +369,7 @@ impl<N: Node + 'static> TypedSlab<N> {
             if matches!(kind, CompactionSlot::Live) {
                 node.shrink_for_live_compaction();
             }
-            Some(fresh.alloc_with(|| node, |_| {}))
+            Some(fresh.alloc_with((), |()| node, |(), _| {}).0)
         };
 
         stable_index.for_each_live_slot_mut(|slot| {
@@ -556,16 +595,20 @@ impl Default for NodeSlabs {
 }
 
 impl NodeSlabs {
+    fn other_slab_id_for(&self, target: TypeId) -> Option<u8> {
+        self.other_types
+            .iter()
+            .position(|&ty| ty == target)
+            .and_then(|index| u8::try_from(index + 1).ok())
+    }
+
     #[inline]
     pub(crate) fn slab_id_for<N: Node + 'static>(&self) -> Option<u8> {
         let target = TypeId::of::<N>();
         if self.primary_type == Some(target) {
             return Some(0);
         }
-        self.other_types
-            .iter()
-            .position(|&ty| ty == target)
-            .map(|index| u8::try_from(index + 1).expect("slab count fits u8"))
+        self.other_slab_id_for(target)
     }
 
     #[inline]
@@ -573,7 +616,20 @@ impl NodeSlabs {
         &mut self,
         tier: SlabTier,
     ) -> Option<(u8, &mut TypedSlab<N>)> {
-        let id = match self.slab_id_for::<N>() {
+        if self.primary_type == Some(TypeId::of::<N>()) {
+            let primary: &mut dyn Any = &mut *self.primary;
+            return primary.downcast_mut::<TypedSlab<N>>().map(|slab| (0, slab));
+        }
+        self.slab_mut_or_create_slow::<N>(tier)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn slab_mut_or_create_slow<N: Node + 'static>(
+        &mut self,
+        tier: SlabTier,
+    ) -> Option<(u8, &mut TypedSlab<N>)> {
+        let id = match self.other_slab_id_for(TypeId::of::<N>()) {
             Some(id) => id,
             None => self.create_slab::<N>(tier)?,
         };
@@ -582,8 +638,7 @@ impl NodeSlabs {
         } else {
             &mut *self.other_slabs[usize::from(id - 1)]
         };
-        let slab = slab.downcast_mut::<TypedSlab<N>>().expect("matched TypeId");
-        Some((id, slab))
+        Some((id, slab.downcast_mut::<TypedSlab<N>>()?))
     }
 
     #[cold]
@@ -614,9 +669,13 @@ impl NodeSlabs {
     }
 
     #[inline]
-    pub(crate) fn primary_typed_mut<N: Node + 'static>(&mut self) -> Option<&mut TypedSlab<N>> {
-        let slab: &mut dyn Any = &mut *self.primary;
-        slab.downcast_mut::<TypedSlab<N>>()
+    pub(crate) fn primary_any_ref(&self) -> &dyn Any {
+        &*self.primary
+    }
+
+    #[inline]
+    pub(crate) fn primary_any_mut(&mut self) -> &mut dyn Any {
+        &mut *self.primary
     }
 
     #[inline]
@@ -743,50 +802,6 @@ impl NodeSlabs {
             return None;
         }
         self.boxed.get_mut(slot.index() as usize)?.as_deref_mut()
-    }
-
-    #[inline]
-    pub(crate) fn typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
-        if let Some(slab) = self.slab_ref::<N>(slot.slab_byte()) {
-            return slab.slot_ref(slot.index());
-        }
-        self.boxed_typed_ref(slot)
-    }
-
-    #[inline]
-    pub(crate) fn typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
-        let slab_byte = slot.slab_byte();
-        if slab_byte == 0 {
-            return self.primary_typed_mut::<N>()?.slot_mut(slot.index());
-        }
-        let other_index = usize::from(slab_byte - 1);
-        if other_index < self.other_slabs.len() {
-            let slab: &mut dyn Any = &mut *self.other_slabs[other_index];
-            return slab.downcast_mut::<TypedSlab<N>>()?.slot_mut(slot.index());
-        }
-        self.boxed_typed_mut(slot)
-    }
-
-    // `typed_ref` of an empty, lent or boxed slot, out of line: emitted nodes
-    // live in typed slabs.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn boxed_typed_ref<N: Node + 'static>(&self, slot: DenseSlot) -> Option<&N> {
-        if !slot.is_boxed() {
-            return None;
-        }
-        let node: &dyn Any = self.boxed.get(slot.index() as usize)?.as_deref()?;
-        node.downcast_ref::<N>()
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn boxed_typed_mut<N: Node + 'static>(&mut self, slot: DenseSlot) -> Option<&mut N> {
-        if !slot.is_boxed() {
-            return None;
-        }
-        let node: &mut dyn Any = self.boxed.get_mut(slot.index() as usize)?.as_deref_mut()?;
-        node.downcast_mut::<N>()
     }
 
     pub(crate) fn remove_into_boxed(&mut self, slot: DenseSlot) -> Option<Box<dyn Node>> {

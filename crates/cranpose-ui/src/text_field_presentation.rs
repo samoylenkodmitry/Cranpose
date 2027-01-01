@@ -48,6 +48,7 @@ impl FieldPresentation {
 /// changes, so a frame reads the shown text without copying it.
 pub(crate) struct PresentationCache {
     transformation: RefCell<Option<OutputTransformation>>,
+    generation: Cell<u64>,
     entry: RefCell<Option<CachedPresentation>>,
     _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease,
 }
@@ -56,6 +57,7 @@ impl Default for PresentationCache {
     fn default() -> Self {
         Self {
             transformation: RefCell::new(None),
+            generation: Cell::new(0),
             entry: RefCell::new(None),
             _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease::acquire(),
         }
@@ -76,8 +78,13 @@ impl PresentationCache {
             return false;
         }
         *self.transformation.borrow_mut() = transformation;
+        self.generation.set(self.generation.get().wrapping_add(1));
         self.entry.borrow_mut().take();
         true
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.get()
     }
 
     pub(crate) fn get(&self, state: TextFieldState) -> Rc<FieldPresentation> {

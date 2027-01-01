@@ -1,13 +1,14 @@
-// The opening: the wall falls into place and the legend writes itself. The
+// The opening: the wall falls into place, the legend writes itself and a
+// selection runs over its first words, so that a letter takes their place. The
 // first touch ends it, and a person who asked for less motion sees none.
 
 use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::{mutableStateOf, remember, MutableState};
-use cranpose_foundation::text::TextFieldState;
-use cranpose_ui::composable;
+use cranpose_foundation::text::{TextFieldState, TextRange};
+use cranpose_ui::{composable, FocusRequester};
 
-use super::{gallery::Gallery, legend::FIRST_WORDS, pose::Depth, view::View};
+use super::{focus::take_focus, gallery::Gallery, legend::FIRST_WORDS, pose::Depth, view::View};
 use crate::app::ticking::Ticking;
 
 // How deep the picture hangs once the opening ended, in steps.
@@ -21,11 +22,17 @@ const HOLD_SECONDS: f32 = 0.25;
 // in seconds.
 const FALL_SECONDS: f32 = 3.8;
 const WRITING: (f32, f32) = (1.2, 3.6);
+// When the selection starts and ends its run, in seconds, and the letters it
+// takes.
+const SELECTING: (f32, f32) = (4.25, 4.8);
+const SELECTED: &str = "Type over me.";
 
 #[derive(Clone)]
 pub(super) struct Opening {
     view: View,
     words: TextFieldState,
+    // Gives the legend the keys.
+    pub legend: FocusRequester,
     age: Rc<Cell<f32>>,
     playing: MutableState<bool>,
 }
@@ -70,6 +77,7 @@ pub(super) fn rememberOpening(view: View, words: TextFieldState, motion: Motion)
     remember(move || Opening {
         view,
         words,
+        legend: FocusRequester::new(),
         age: Rc::new(Cell::new(-HOLD_SECONDS)),
         playing: mutableStateOf(motion == Motion::Full),
     })
@@ -90,26 +98,52 @@ impl Opening {
         self.age.set(age);
         let fallen = 1.0 - (1.0 - (age / FALL_SECONDS).clamp(0.0, 1.0)).powi(3);
         self.view.go_to(Depth::at(START + (REST - START) * fallen));
-        self.write(((age - WRITING.0) / (WRITING.1 - WRITING.0)).clamp(0.0, 1.0));
-        if age >= FALL_SECONDS {
+        self.write(share_of(WRITING, age));
+        self.select(share_of(SELECTING, age));
+        if age >= SELECTING.1 {
             self.playing.set(false);
         }
     }
 
+    // Selects this share of the words that a letter is to replace. A field
+    // shows its selection while it has the keys.
+    fn select(&self, share: f32) {
+        let end = share_of_letters(SELECTED, share);
+        if end > 0 && end != self.words.selection().end {
+            self.words.set_selection(TextRange::new(0, end));
+            take_focus(&self.legend);
+        }
+    }
+
+    // Whether the legend waits with its first words selected, so that the keys
+    // which move the wall are of no use to it.
+    pub(super) fn is_awaiting_words(&self) -> bool {
+        self.words.selection() == TextRange::new(0, SELECTED.len())
+            && self.words.with_text(|words| words == FIRST_WORDS)
+    }
+
     // Shows this share of the legend's first words.
     fn write(&self, share: f32) {
-        let count = FIRST_WORDS.len();
-        let shown = FIRST_WORDS
-            .char_indices()
-            .map(|(at, letter)| at + letter.len_utf8())
-            .take_while(|end| *end as f32 <= share * count as f32)
-            .last()
-            .unwrap_or(0);
+        let shown = share_of_letters(FIRST_WORDS, share);
         if self.words.with_text(str::len) != shown {
             self.words
                 .set_text(FIRST_WORDS.get(..shown).unwrap_or(FIRST_WORDS));
         }
     }
+}
+
+// Where the letters of `words` end that make up this share of it.
+fn share_of_letters(words: &str, share: f32) -> usize {
+    words
+        .char_indices()
+        .map(|(at, letter)| at + letter.len_utf8())
+        .take_while(|end| *end as f32 <= share * words.len() as f32)
+        .last()
+        .unwrap_or(0)
+}
+
+fn share_of((from, to): (f32, f32), age: f32) -> f32 {
+    ((age - from) / (to - from)).clamp(0.0, 1.0)
 }
 
 // Plays the opening from the moment the paintings hang until it ends.

@@ -64,9 +64,9 @@ cranpose-core = { workspace = true }
 bytemuck = { workspace = true }
 log = "0.4"
 naga = { workspace = true, features = ["wgsl-in"] }
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 web-time = { workspace = true }
-smallvec = "1.16.6"
+smallvec = "1.16.7"
 
 # Every target takes Cranpose's fork of wgpu (`wgpu` in the workspace,
 # forks/README.md), whose library is also `wgpu`, with its backends.
@@ -83,7 +83,7 @@ wgpu = { workspace = true, features = [
 # Fast-core affinity for the frame-critical threads (`fast_cores`): safe
 # sched_setaffinity, so the big.LITTLE placement fix needs no local unsafe.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { version = "1.1", features = ["thread"] }
+rustix = { version = "1.1", features = ["process", "thread"] }
 
 # Emits and caches runtime-folded SPIR-V stages on every target whose wgpu
 # build enables the Vulkan backend (Linux, Android, BSD/other Unix).
@@ -274,6 +274,11 @@ required-features = ["wgpu-custom", "test-support"]
 [[bench]]
 name = "occlusion_cut_scan"
 path = "benches/occlusion_cut_scan.rs"
+harness = false
+
+[[bench]]
+name = "stand_ins"
+path = "benches/stand_ins.rs"
 harness = false
 
 [[bench]]

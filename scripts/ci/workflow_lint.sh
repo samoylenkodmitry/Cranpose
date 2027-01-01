@@ -9,33 +9,21 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="1.7.12"
 CONFIG="$REPO_ROOT/.github/actionlint.yaml"
 
-verify_sha256() {
-    local expected="$1" file="$2"
-    if command -v sha256sum >/dev/null 2>&1; then
-        echo "$expected  $file" | sha256sum --check --quiet
-    elif command -v shasum >/dev/null 2>&1; then
-        echo "$expected  $file" | shasum -a 256 --check --quiet
-    else
-        echo "workflow_lint.sh: need sha256sum or shasum to verify actionlint" >&2
-        exit 1
-    fi
-}
-
+# Sets BIN. A call in `$(...)` would go on after an error: bash drops `set -e` there.
 resolve_actionlint() {
     if command -v actionlint >/dev/null 2>&1; then
         local found_version
         found_version="$(actionlint -version 2>/dev/null | head -n 1 || true)"
         if [[ "$found_version" == "$VERSION" ]]; then
-            command -v actionlint
-            return 0
+            BIN="$(command -v actionlint)"
+            return
         fi
     fi
 
     local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/cranpose/actionlint-$VERSION"
-    local bin="$cache_dir/actionlint"
-    if [[ -x "$bin" ]]; then
-        echo "$bin"
-        return 0
+    BIN="$cache_dir/actionlint"
+    if [[ -x "$BIN" ]]; then
+        return
     fi
 
     local archive sha256
@@ -63,20 +51,16 @@ resolve_actionlint() {
     esac
 
     mkdir -p "$cache_dir"
-    local tmp
     tmp="$(mktemp -d "$cache_dir/.download.XXXXXX")"
-    trap 'rm -rf "$tmp"' RETURN
-
-    local url="https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${archive}"
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$archive" "$url"
-    verify_sha256 "$sha256" "$tmp/$archive"
+    trap 'rm -rf "$tmp"' EXIT
+    "$REPO_ROOT/scripts/ci/download_checked.sh" "$sha256" \
+        "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/${archive}" "$tmp/$archive"
     tar -C "$tmp" -xzf "$tmp/$archive" actionlint
     chmod +x "$tmp/actionlint"
-    mv -f "$tmp/actionlint" "$bin"
-    echo "$bin"
+    mv -f "$tmp/actionlint" "$BIN"
 }
 
-BIN="$(resolve_actionlint)"
+resolve_actionlint
 if [[ $# -eq 0 ]]; then
     (cd "$REPO_ROOT" && "$BIN" -config-file "$CONFIG")
 else

@@ -5,8 +5,6 @@
 //! callbacks, the `Choreographer` frames, the touches and the calls back into
 //! the service. Only the frame waker may run elsewhere; it posts to the main
 //! thread through the service.
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 use std::{rc::Rc, sync::Arc};
 
 use cranpose_render_wgpu::FreshFillLimit;
@@ -20,7 +18,8 @@ use jni::{
 use ndk::native_window::NativeWindow;
 
 use super::{
-    jni::{CachedClass, CachedStaticMethod, map_jni_error},
+    jni::{AndroidContext, CachedClass, CachedStaticMethod, map_jni_error, natives},
+    process::ServiceStart,
     surface::{AndroidSurfaceError, create_android_wgpu_surface},
 };
 use crate::{
@@ -29,8 +28,20 @@ use crate::{
     keyboard_host::{FrameRequest, KeyboardState, KeyboardWindow, TouchPhase},
 };
 
-static SERVICE_CLASS: CachedClass =
-    CachedClass::new("dev/cranpose/android/CranposeInputMethodService");
+static SERVICE_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeInputMethodService",
+    natives! {
+        fn native_surface_changed(surface: JObject, width: jint, height: jint, density: jfloat);
+        fn native_surface_destroyed();
+        fn native_surface_redraw_needed() -> jboolean;
+        fn native_frame(frame_time_nanos: jlong) -> jlong;
+        fn native_touch(pointer: jint, phase: jint, x: jfloat, y: jfloat);
+        fn native_editor(input_type: jint, ime_options: jint, capitalize_next: jboolean, next_keyboard_key: jboolean, start: jboolean);
+        fn native_insets(left: jint, top: jint, right: jint, bottom: jint, density: jfloat);
+        fn native_visible(visible: jboolean);
+        fn native_preferred_height(screen_width: jfloat, screen_height: jfloat) -> jfloat;
+    },
+);
 
 const fn service_method(
     name: &'static jni::strings::JNIStr,
@@ -179,17 +190,15 @@ fn with_keyboard<R>(f: impl FnOnce(&KeyboardState<AndroidWindow>) -> R) -> R {
     crate::thread_state::with(|thread| f(&thread.input_method))
 }
 
-// Keeps the settings of a process that has a keyboard, for the service.
-pub(crate) fn install(settings: AppSettings) {
-    with_keyboard(|keyboard| keyboard.install(settings));
-}
-
-// Plays `default_haptics` on the keyboard's view when `settings` name a
-// keyboard.
-pub(crate) fn serve_platform_haptics(settings: &AppSettings) {
-    if settings.input_method.is_some() {
+// Gives the service its native methods and its board. With no activity the
+// keyboard's view also plays `default_haptics`, until an activity starts and
+// installs its own.
+pub(crate) fn serve(context: &'static AndroidContext, settings: AppSettings, start: ServiceStart) {
+    context.prepare(&SERVICE_CLASS);
+    if let ServiceStart::Alone = start {
         set_platform_haptics(Arc::new(InputViewHaptics));
     }
+    with_keyboard(|keyboard| keyboard.install(settings));
 }
 
 pub(crate) fn commit_text(text: &str) {
@@ -347,11 +356,7 @@ fn call_service<T>(
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeSurfaceChanged<
-    'local,
->(
+fn native_surface_changed<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     surface: JObject<'local>,
@@ -382,31 +387,15 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeSurfaceDestroyed(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-) {
+fn native_surface_destroyed(_env: EnvUnowned<'_>, _class: JClass<'_>) {
     with_keyboard(KeyboardState::surface_destroyed);
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeSurfaceRedrawNeeded(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-) -> jboolean {
+fn native_surface_redraw_needed(_env: EnvUnowned<'_>, _class: JClass<'_>) -> jboolean {
     with_keyboard(KeyboardState::redraw_needed)
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeFrame(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    _frame_time_nanos: jlong,
-) -> jlong {
+fn native_frame(_env: EnvUnowned<'_>, _class: JClass<'_>, _frame_time_nanos: jlong) -> jlong {
     // `0` asks for the next display frame, a positive count of milliseconds
     // for a frame after that long, and `-1` for none until input comes.
     match with_keyboard(KeyboardState::frame) {
@@ -416,9 +405,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeTouch(
+fn native_touch(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     pointer: jint,
@@ -437,9 +424,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     with_keyboard(|keyboard| keyboard.touch(pointer, phase, x, y));
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeEditor(
+fn native_editor(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     input_type: jint,
@@ -462,9 +447,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     });
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeInsets(
+fn native_insets(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     left: jint,
@@ -484,19 +467,11 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     });
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeVisible(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    visible: jboolean,
-) {
+fn native_visible(_env: EnvUnowned<'_>, _class: JClass<'_>, visible: jboolean) {
     with_keyboard(|keyboard| keyboard.set_visible(visible));
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativePreferredHeight(
+fn native_preferred_height(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     screen_width: jfloat,

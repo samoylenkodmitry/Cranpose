@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 use std::sync::Arc;
 
 use cranpose_services::{
@@ -13,17 +11,24 @@ use jni::{
 };
 
 use super::{
-    jni::{
-        clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
-    },
+    jni::{CachedClass, clear_pending_android_jni_exception, natives, with_android_activity_env},
     services::wake_native_loop,
 };
+use crate::capabilities::Backend;
 
-const UPDATE_CLASS: &str = "dev/cranpose/android/CranposeAppUpdate";
+static UPDATE_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeAppUpdate",
+    natives! {
+        fn native_on_app_update_status(kind: jint, version: JString, download_url: JString, downloaded: jlong, total: jlong, message: JString, digest: JString);
+    },
+);
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_app_updater(Arc::new(AndroidAppUpdater { app }));
-}
+#[doc(hidden)]
+pub const UPDATE: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_app_updater(Arc::new(AndroidAppUpdater { app }));
+    }
+});
 
 struct AndroidAppUpdater {
     app: android_activity::AndroidApp,
@@ -35,11 +40,11 @@ impl AndroidAppUpdater {
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> jni::errors::Result<()>,
     ) -> Result<(), AppUpdateError> {
         with_android_activity_env(&self.app, |env, activity| {
-            let class = load_cranpose_java_class(env, &activity, UPDATE_CLASS)?;
+            let class = UPDATE_CLASS.resolve(env, &activity)?;
             run(env, &activity, class).map_err(|error| {
                 clear_pending_android_jni_exception(env);
                 error.to_string()
@@ -103,11 +108,8 @@ impl AppUpdater for AndroidAppUpdater {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeAppUpdate_nativeOnAppUpdateStatus<
-    'local,
->(
+// The Java declaration sets the arguments.
+extern "system" fn native_on_app_update_status<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     kind: jint,

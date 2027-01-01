@@ -13,14 +13,12 @@ use jni::{
 };
 
 use super::{
-    jni::{
-        clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
-    },
+    jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     purchase_wire::{decode_purchase_event, decode_store_snapshot},
     services::wake_native_loop,
 };
 
-const BILLING_CLASS: &str = "dev/cranpose/android/CranposeBilling";
+static BILLING_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeBilling");
 
 static SNAPSHOT: Mutex<Option<StoreState>> = Mutex::new(None);
 
@@ -38,7 +36,7 @@ fn events() -> MutexGuard<'static, VecDeque<PurchaseEvent>> {
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
     let bridge = with_android_activity_env(&app, |env, activity| {
-        load_cranpose_java_class(env, &activity, BILLING_CLASS).map(|_| ())
+        BILLING_CLASS.resolve(env, &activity).map(|_| ())
     });
     match bridge {
         Ok(()) => set_platform_purchases(Arc::new(AndroidPurchases {
@@ -65,11 +63,11 @@ impl AndroidPurchases {
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> Result<(), String>,
     ) {
         let result = with_android_activity_env(&self.app, |env, activity| {
-            let class = load_cranpose_java_class(env, &activity, BILLING_CLASS)?;
+            let class = BILLING_CLASS.resolve(env, &activity)?;
             run(env, &activity, class)
         });
         if let Err(error) = result {
@@ -150,7 +148,7 @@ impl Purchases for AndroidPurchases {
 
     fn is_connected(&self) -> bool {
         with_android_activity_env(&self.app, |env, activity| {
-            let class = load_cranpose_java_class(env, &activity, BILLING_CLASS)?;
+            let class = BILLING_CLASS.resolve(env, &activity)?;
             env.call_static_method(
                 class,
                 jni_str!("cranposeBillingIsConnected"),

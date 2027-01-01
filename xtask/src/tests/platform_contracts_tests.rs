@@ -45,6 +45,8 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
             PARSER_TEST,
             APPLICATION_MANIFEST,
             "apps/isolated-demo/android/app/src/main/AndroidManifest.xml",
+            "docs/services.md",
+            "crates/cranpose/examples/clip_preview/preview.rs",
         ]
         .map(|relative| real.join(relative)),
     );
@@ -69,12 +71,12 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
             .unwrap_or_else(|| panic!("{file} has no {from:?} after {after:?}; pick another edit"));
     let edited = format!("{}{to}{}", &text[..at], &text[at + from.len()..]);
     fs::write(&path, edited).expect("write the edited file");
-    crate::platform_contracts(copy.path()).expect_err("the edit breaks a contract")
+    crate::platform_contracts::check(copy.path()).expect_err("the edit breaks a contract")
 }
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 34] = [
+const EDITS: [(&str, &str, &str, &str, &str); 37] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -116,6 +118,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 34] = [
         "'${{ needs.decide.outputs.mac }}'",
         "cranpose-mac",
         "nightly.yml: esp32 asks for a wrong macOS runner",
+    ),
+    (
+        ".github/workflows/runtime-matrix.yml",
+        "  ios-simulator:",
+        "ARM64, ios-simulator]",
+        "ARM64, cranpose-mac]",
+        "runtime-matrix.yml: ios-simulator asks for a wrong macOS runner",
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",
@@ -247,6 +256,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 34] = [
         "the whole robot suite runs again",
     ),
     (
+        ".github/workflows/publish.yml",
+        "- name: Install the Android NDK",
+        "install_android_ndk.sh",
+        "android_env.sh",
+        "must install that version",
+    ),
+    (
         "scripts/ci/android_env.sh",
         "ANDROID_NDK_HOME",
         "/ndk/",
@@ -315,6 +331,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 34] = [
         "if (Build.VERSION.SDK_INT",
         "filter.addAction(\"dev.cranpose.PAUSE\");\n        if (Build.VERSION.SDK_INT",
         "CranposeMedia.java registers a receiver at run time",
+    ),
+    (
+        "docs/services.md",
+        "pub fn ClipPreview",
+        "ContentScale::Fit",
+        "ContentScale::Crop",
+        "docs/services.md shows other code than crates/cranpose/examples/clip_preview/preview.rs",
     ),
 ];
 

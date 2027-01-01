@@ -94,9 +94,7 @@ impl KeyboardWindow for KeyboardLayer {
         adapter: &wgpu::Adapter,
     ) -> Result<(wgpu::Device, wgpu::Queue), KeyboardSurfaceError> {
         cranpose_render_wgpu::precompiled_shaders::register_bundled_metal_archives();
-        Ok(pollster::block_on(adapter.request_device(
-            &super::event_loop::ios_device_descriptor(adapter),
-        ))?)
+        Ok(super::gpu::request_ios_device(adapter)?)
     }
 
     fn surface(
@@ -117,13 +115,8 @@ impl KeyboardWindow for KeyboardLayer {
         // Double-buffer the extension swapchain (`maximumDrawableCount = 2`):
         // a Tall 3x board image is ~7.3 MB, so avoiding a third drawable cuts
         // permanent swapchain GPU memory by a full frame (~7.3 MB).
-        let config = super::event_loop::ios_surface_config_with_latency(
-            &surface,
-            &gpu.adapter,
-            width,
-            height,
-            1,
-        )?;
+        let config =
+            super::gpu::ios_surface_config_with_latency(&surface, &gpu.adapter, width, height, 1)?;
         surface.configure(&gpu.device, &config);
         Ok((surface, config))
     }
@@ -211,8 +204,7 @@ pub(crate) fn run(settings: AppSettings) -> ! {
     super::app_info::register();
     super::device_info::register();
     super::haptics::register();
-    #[cfg(feature = "device-motion")]
-    crate::apple::device_motion::register();
+    settings.capabilities.start(crate::capabilities::LAUNCH);
     crate::process_info::install();
     settings.start_process();
     with_keyboard(|keyboard| keyboard.install(settings));

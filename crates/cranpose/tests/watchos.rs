@@ -16,7 +16,7 @@ use web_time::Instant;
 
 #[test]
 fn text_rasterization_uses_the_app_render_context() {
-    let mut app = Application::new(200, 100, 2.0, || {
+    let mut app = Application::new(200, 100, 2.0, &[], || {
         Text("Watch text", Modifier::empty(), TextStyle::default());
     })
     .expect("valid surface");
@@ -32,8 +32,24 @@ fn text_rasterization_uses_the_app_render_context() {
 }
 
 #[test]
+fn text_draws_in_the_fonts_of_the_app() {
+    let caprasimo: &[u8] =
+        include_bytes!("../../../apps/desktop-demo/assets/explainer/Caprasimo-Regular.ttf");
+    let drawn = |fonts: &[&'static [u8]]| {
+        let mut app = Application::new(200, 100, 2.0, fonts, || {
+            Text("Watch text", Modifier::empty(), TextStyle::default());
+        })
+        .expect("valid surface");
+        app.set_active(true);
+        assert!(app.tick(1));
+        app.pixels().to_vec()
+    };
+    assert!(drawn(&[caprasimo]) != drawn(&[]));
+}
+
+#[test]
 fn shared_content_renders_and_idle_frames_do_not_present() {
-    let mut app = Application::new(80, 60, 1.0, || {
+    let mut app = Application::new(80, 60, 1.0, &[], || {
         Spacer(
             Modifier::empty()
                 .fill_max_size()
@@ -59,7 +75,7 @@ fn touch_points_and_crown_reach_shared_modifiers() {
     let delta = Rc::new(Cell::new(0.0));
     let click_sink = Rc::clone(&clicked);
     let crown_sink = Rc::clone(&delta);
-    let mut app = Application::new(160, 120, 2.0, move || {
+    let mut app = Application::new(160, 120, 2.0, &[], move || {
         let click_sink = Rc::clone(&click_sink);
         let crown_sink = Rc::clone(&crown_sink);
         Box(
@@ -109,10 +125,10 @@ fn touch_points_and_crown_reach_shared_modifiers() {
 
 #[test]
 fn invalid_surface_and_input_are_rejected() {
-    assert!(Application::new(0, 10, 1.0, || {}).is_err());
-    assert!(Application::new(10, 10, f32::NAN, || {}).is_err());
-    assert!(Application::new(u32::MAX, u32::MAX, 1.0, || {}).is_err());
-    let mut app = Application::new(10, 10, 1.0, || {}).expect("surface");
+    assert!(Application::new(0, 10, 1.0, &[], || {}).is_err());
+    assert!(Application::new(10, 10, f32::NAN, &[], || {}).is_err());
+    assert!(Application::new(u32::MAX, u32::MAX, 1.0, &[], || {}).is_err());
+    let mut app = Application::new(10, 10, 1.0, &[], || {}).expect("surface");
     assert!(app.resize(0, 10, 1.0).is_err());
     assert_eq!(app.width(), 10);
     assert!(!app.crown(f32::NAN, 0));
@@ -122,7 +138,7 @@ fn invalid_surface_and_input_are_rejected() {
 #[test]
 fn an_app_out_of_the_foreground_is_paused_and_one_off_the_screen_is_stopped() {
     use LifecycleState::{Paused, Resumed, Started, Stopped};
-    let mut app = Application::new(10, 10, 1.0, || {}).expect("surface");
+    let mut app = Application::new(10, 10, 1.0, &[], || {}).expect("surface");
     // The lifecycle state is the process's: off the screen it is known.
     app.set_visible(false);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -154,7 +170,7 @@ fn an_app_out_of_the_foreground_is_paused_and_one_off_the_screen_is_stopped() {
 fn content_reads_that_it_runs_on_a_watch() {
     let seen = Rc::new(Cell::new(UiModeType::Normal));
     let sink = Rc::clone(&seen);
-    let mut app = Application::new(100, 100, 2.0, move || {
+    let mut app = Application::new(100, 100, 2.0, &[], move || {
         sink.set(local_configuration().current().ui_mode_type);
     })
     .expect("valid surface");
@@ -167,7 +183,7 @@ fn content_reads_that_it_runs_on_a_watch() {
 fn the_safe_area_reaches_content() {
     let seen = Rc::new(Cell::new(EdgeInsets::default()));
     let sink = Rc::clone(&seen);
-    let mut app = Application::new(100, 100, 2.0, move || {
+    let mut app = Application::new(100, 100, 2.0, &[], move || {
         sink.set(local_safe_area_insets().current());
     })
     .expect("valid surface");
@@ -208,7 +224,7 @@ fn a_safe_area_change_composes_its_readers_and_not_the_root() {
     let (roots, readers) = (Count::default(), Count::default());
     let seen = Rc::new(Cell::new(EdgeInsets::default()));
     let (root, reader, sink) = (roots.clone(), readers.clone(), Rc::clone(&seen));
-    let mut app = Application::new(100, 100, 2.0, move || {
+    let mut app = Application::new(100, 100, 2.0, &[], move || {
         root.add();
         SafeAreaReader(reader.clone(), Rc::clone(&sink));
     })
@@ -240,7 +256,7 @@ fn the_scroll_indicator_follows_the_list_the_crown_moves() {
             WearScalingLazyColumnSpec, rememberWearScalingListState,
         },
     };
-    let mut app = Application::new(200, 200, 1.0, || {
+    let mut app = Application::new(200, 200, 1.0, &[], || {
         let list = rememberWearScalingListState(CentreAnchor::default());
         ScreenScaffold(
             Modifier::empty().fill_max_size(),
@@ -322,7 +338,7 @@ fn sprites_carry_shapes_as_numbers_and_text_as_a_kept_texture() {
     const ARC: f32 = 3.0;
     let shift_sink: Rc<Cell<Option<MutableState<f32>>>> = Rc::new(Cell::new(None));
     let sink = Rc::clone(&shift_sink);
-    let mut app = Application::new(120, 120, 2.0, move || {
+    let mut app = Application::new(120, 120, 2.0, &[], move || {
         let shift = remember(|| mutableStateOf(0.0_f32)).with(|state| *state);
         sink.set(Some(shift));
         Box(
@@ -388,7 +404,7 @@ fn sprites_carry_shapes_as_numbers_and_text_as_a_kept_texture() {
 fn sprites_release_textures_nothing_shows() {
     let count_sink: Rc<Cell<Option<MutableState<u32>>>> = Rc::new(Cell::new(None));
     let sink = Rc::clone(&count_sink);
-    let mut app = Application::new(120, 60, 1.0, move || {
+    let mut app = Application::new(120, 60, 1.0, &[], move || {
         let count = remember(|| mutableStateOf(0_u32)).with(|state| *state);
         sink.set(Some(count));
         Text(
@@ -428,7 +444,7 @@ fn sprites_release_textures_nothing_shows() {
 /// cuts the shape.
 #[test]
 fn sprites_are_cut_to_their_clip() {
-    let mut app = Application::new(200, 200, 2.0, || {
+    let mut app = Application::new(200, 200, 2.0, &[], || {
         Box(
             Modifier::empty().width(20.0).height(20.0).clip_to_bounds(),
             BoxSpec::default(),
@@ -480,7 +496,7 @@ fn sweeping() {
 
 #[test]
 fn a_still_screen_needs_no_tick_until_woken() {
-    let mut app = Application::new(80, 60, 1.0, || {
+    let mut app = Application::new(80, 60, 1.0, &[], || {
         Spacer(
             Modifier::empty()
                 .fill_max_size()
@@ -510,7 +526,7 @@ fn sleeps_after_its_trim(app: &mut Application, frame_time: u64) {
 
 #[test]
 fn an_animation_needs_every_frame() {
-    let mut app = Application::new(80, 60, 1.0, sweeping).expect("valid surface");
+    let mut app = Application::new(80, 60, 1.0, &[], sweeping).expect("valid surface");
     app.set_active(true);
     app.tick(1);
     assert_eq!(app.next_tick(), NextTick::NextFrame);
@@ -518,7 +534,7 @@ fn an_animation_needs_every_frame() {
 
 #[test]
 fn an_inactive_app_needs_no_tick_while_it_animates() {
-    let mut app = Application::new(80, 60, 1.0, sweeping).expect("valid surface");
+    let mut app = Application::new(80, 60, 1.0, &[], sweeping).expect("valid surface");
     app.set_active(true);
     app.tick(1);
     app.set_active(false);
@@ -528,7 +544,7 @@ fn an_inactive_app_needs_no_tick_while_it_animates() {
 #[test]
 fn a_delay_wakes_a_resting_host_and_its_change_shows() {
     const GREEN: [u8; 4] = [0, 255, 0, 255];
-    let mut app = Application::new(40, 30, 1.0, || {
+    let mut app = Application::new(40, 30, 1.0, &[], || {
         let done = rememberMutableStateOf(|| false);
         LaunchedEffect((), async move |_| {
             delay(Duration::from_millis(20)).await;
@@ -577,7 +593,7 @@ fn a_delay_wakes_a_resting_host_and_its_change_shows() {
 fn video_capabilities_report_unavailable_on_watchos_and_pixels_renderer() {
     assert!(!video_surface_supported());
     assert!(!media_capabilities().video);
-    let mut app = Application::new(80, 60, 1.0, || {
+    let mut app = Application::new(80, 60, 1.0, &[], || {
         Spacer(
             Modifier::empty()
                 .fill_max_size()
@@ -603,7 +619,7 @@ fn sprite_cache_honors_device_process_memory_limit() {
     let show: Rc<std::cell::RefCell<Option<MutableState<bool>>>> =
         Rc::new(std::cell::RefCell::new(None));
     let show_slot = Rc::clone(&show);
-    let mut app = Application::new(120, 80, 1.0, move || {
+    let mut app = Application::new(120, 80, 1.0, &[], move || {
         let visible = remember(|| mutableStateOf(true)).with(|state| *state);
         *show_slot.borrow_mut() = Some(visible);
         if visible.get() {

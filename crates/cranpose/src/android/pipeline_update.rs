@@ -57,18 +57,21 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposePipelines_native
 fn prepare_after_update(data_dir: &Path) {
     let started = Instant::now();
     super::keep_pipeline_cache_in(data_dir);
-    let (gpu, _) = match super::device::acquire_shared_gpu(
-        crate::app_launcher::AndroidGpuBackend::Vulkan,
-        None,
-        None,
-    ) {
-        Ok(shared) => shared,
+    let gpu = match super::device::shared_gpu(crate::app_launcher::AndroidGpuBackend::Vulkan) {
+        Ok(gpu) => gpu,
         Err(error) => {
-            log::warn!("[pipeline-cache] no Vulkan device to prepare pipelines on: {error}");
+            log::warn!("[pipeline-cache] no device to prepare pipelines on: {error}");
             return;
         }
     };
     let info = gpu.adapter.get_info();
+    if info.backend != wgpu::Backend::Vulkan {
+        log::info!(
+            "[pipeline-cache] {:?} keeps no pipelines to prepare",
+            info.backend
+        );
+        return;
+    }
     let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::default());
     renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
         device: gpu.device,

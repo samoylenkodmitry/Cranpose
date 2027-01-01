@@ -51,7 +51,9 @@ pub(crate) struct AccessibilitySnapshot {
     last_id: i32,
     indices: HashMap<i32, usize>,
     spare: Vec<AccessibilityElement>,
-    window_bounds: super::WindowBounds,
+    // How many nodes the scene drew at the last projection: the room of the
+    // map that the next one reads and drops.
+    drawn_nodes: usize,
 }
 
 impl AccessibilitySnapshot {
@@ -64,7 +66,7 @@ impl AccessibilitySnapshot {
         let mut identities: HashMap<_, usize> =
             HashMap::with_capacity_and_hasher(elements.len(), Default::default());
         for (index, element) in elements.iter().enumerate() {
-            let identity = (element.node_id, element.canvas_key);
+            let identity = (element.node_id, element.canvas_key());
             if identities.insert(identity, index).is_some() {
                 return Err(AccessibilityIdentityError::Duplicate(
                     identity.0, identity.1,
@@ -76,7 +78,7 @@ impl AccessibilitySnapshot {
         let mut was = vec![None; elements.len()];
         let mut ids = vec![0; elements.len()];
         for (old, (element, id)) in self.elements.iter().zip(&self.ids).enumerate() {
-            if let Some(&index) = identities.get(&(element.node_id, element.canvas_key))
+            if let Some(&index) = identities.get(&(element.node_id, element.canvas_key()))
                 && elements[index].node_generation == element.node_generation
             {
                 was[index] = Some(old);
@@ -108,7 +110,8 @@ impl AccessibilitySnapshot {
     pub(crate) fn take_spare(&mut self) -> Vec<AccessibilityElement> {
         let spare = std::mem::take(&mut self.spare);
         if spare.capacity() == 0 {
-            Vec::with_capacity(self.elements.len())
+            // One slot more, for an element that a projection writes and drops.
+            Vec::with_capacity(self.elements.len() + 1)
         } else {
             spare
         }
@@ -119,9 +122,10 @@ impl AccessibilitySnapshot {
     pub(crate) fn placed(
         &mut self,
         scene: &impl RenderScene,
-    ) -> (Vec<AccessibilityElement>, &super::WindowBounds) {
-        super::window_bounds::place(scene, &mut self.window_bounds);
-        (self.take_spare(), &self.window_bounds)
+    ) -> (Vec<AccessibilityElement>, super::WindowBounds) {
+        let bounds = super::window_bounds::of_scene(scene, self.drawn_nodes);
+        self.drawn_nodes = bounds.len();
+        (self.take_spare(), bounds)
     }
 
     pub(crate) fn recycle(&mut self, elements: Vec<AccessibilityElement>) {
@@ -149,7 +153,7 @@ impl AccessibilitySnapshot {
     #[cfg(any(test, target_os = "android"))]
     pub(crate) fn identity(&self, id: i32) -> Option<(NodeId, Option<u64>)> {
         self.element(id)
-            .map(|element| (element.node_id, element.canvas_key))
+            .map(|element| (element.node_id, element.canvas_key()))
     }
 }
 

@@ -293,16 +293,13 @@ impl LiquidSegmentedStyle {
         let mut text = typography.subheadline.clone();
         text.span_style.font_size = TextUnit::Sp(13.0);
         text.span_style.font_weight = Some(FontWeight::NORMAL);
-        let (track, indicator) = if colors.is_dark {
-            (
-                Color::from_rgb_u8(28, 28, 31),
-                Color::from_rgb_u8(90, 90, 95),
-            )
+        let indicator = if colors.is_dark {
+            Color::from_rgba_u8(235, 235, 245, 76)
         } else {
-            (Color::from_rgb_u8(238, 238, 239), Color::WHITE)
+            Color::WHITE
         };
         Self {
-            track,
+            track: colors.tertiary_fill,
             indicator,
             label: colors.label,
             selected_label: colors.label,

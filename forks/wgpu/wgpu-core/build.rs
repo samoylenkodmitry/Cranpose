@@ -10,6 +10,8 @@ fn main() {
         ) },
         dx12: { all(target_os = "windows", feature = "dx12") },
         webgl: { all(target_family = "wasm", not(target_os = "emscripten"), feature = "webgl") },
+        // GL in a page, whose queue writes buffers itself.
+        web_gl: { any(webgl, all(target_os = "emscripten", feature = "gles")) },
         gles: { any(
             all(windows_linux_android, feature = "gles"), // Regular GLES
             all(webgl), // WebGL

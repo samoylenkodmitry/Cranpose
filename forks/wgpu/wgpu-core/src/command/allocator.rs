@@ -47,6 +47,12 @@ impl CommandAllocator {
     /// Add `encoder` back to the free pool.
     pub(crate) fn release_encoder(&self, encoder: Box<dyn hal::DynCommandEncoder>) {
         let mut free_encoders = self.free_encoders.lock();
+        // Once a device starts recycling encoders, reserve room for a burst of
+        // in-flight submissions completing in one `Queue::maintain` without
+        // reallocating from 4 -> 8.
+        if free_encoders.capacity() == 0 {
+            free_encoders.reserve_exact(16);
+        }
         free_encoders.push(encoder);
     }
 }

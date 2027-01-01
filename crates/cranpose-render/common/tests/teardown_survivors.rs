@@ -53,7 +53,7 @@ fn items_geometry(layer: LayerRef<'_>, out: &mut Vec<String>) {
                 out.push(format!(
                     "text {:?} at {:?}",
                     text.render_text.text(),
-                    text.rect
+                    text.rect()
                 ));
             }
             ItemRef::Draw(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {}

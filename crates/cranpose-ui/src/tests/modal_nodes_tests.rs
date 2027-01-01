@@ -6,8 +6,8 @@ use std::{
 use cranpose_core::{MutableState, NodeId};
 
 use crate::{
-    Box, BoxSpec, LazyColumn, LazyColumnSpec, Modifier, TestComposition, composable,
-    run_test_composition,
+    Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, Modifier, Row, RowSpec,
+    TestComposition, Text, TextStyle, composable, run_test_composition,
 };
 
 fn may_be_live(composition: &mut TestComposition, count: bool) -> bool {
@@ -46,6 +46,21 @@ fn ComposedWhile(modal: MutableState<bool>) {
             BoxSpec::default(),
             || {},
         );
+    }
+}
+
+#[composable]
+fn ComposedUnderMadeParentWhile(modal: MutableState<bool>) {
+    if modal.get() {
+        Box(Modifier::empty(), BoxSpec::default(), || {
+            Box(Modifier::empty(), BoxSpec::default(), || {
+                Box(
+                    Modifier::empty().semantics(|config| config.is_modal = true),
+                    BoxSpec::default(),
+                    || {},
+                );
+            });
+        });
     }
 }
 
@@ -89,6 +104,11 @@ fn the_count_follows_a_subcompose_nodes_modal_modifier() {
 #[test]
 fn the_count_follows_a_modal_node_in_and_out_of_the_tree() {
     assert_count_follows(ComposedWhile);
+}
+
+#[test]
+fn the_count_follows_a_modal_node_under_a_made_parent() {
+    assert_count_follows(ComposedUnderMadeParentWhile);
 }
 
 fn plain_box(modifier: Modifier) -> NodeId {
@@ -155,4 +175,32 @@ fn without_a_count_a_modal_may_always_be_live() {
     );
     drop(composition);
     assert_eq!(counting_contexts(), 0, "a dropped context stops counting");
+}
+
+#[composable]
+fn PlainGridWithOptionalModal(modal: MutableState<bool>) {
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        for index in 0..8 {
+            Row(Modifier::empty(), RowSpec::default(), move || {
+                Box(Modifier::empty(), BoxSpec::default(), || {});
+                Text(
+                    format!("item {index}"),
+                    Modifier::empty(),
+                    TextStyle::default(),
+                );
+            });
+        }
+        if modal.get() {
+            Box(
+                Modifier::empty().semantics(|config| config.is_modal = true),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+    });
+}
+
+#[test]
+fn plain_boxes_and_texts_count_zero_modals_then_detect_added_modal() {
+    assert_count_follows(PlainGridWithOptionalModal);
 }

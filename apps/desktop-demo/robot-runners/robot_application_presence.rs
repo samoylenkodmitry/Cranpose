@@ -1,6 +1,8 @@
 // An application without a Dock icon keeps running with no window left to
 // show: closing its only window from the tray menu leaves it running, and the
 // tray menu opens the window again. A regular application ends there.
+//
+// robot-class: parallel. Its clock only ends a wait.
 
 use std::{
     process::ExitCode,

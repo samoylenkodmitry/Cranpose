@@ -13,7 +13,8 @@ SPEC.loader.exec_module(report)
 
 
 def regressed_run(main):
-    summary = {'cranpose-release': {'cpu_ms_per_frame': 24.0}, 'cranpose': {'cpu_ms_per_frame': 27.0}}
+    summary = {'cranpose-release': {'cpu_ms_per_frame': 24.0, 'cpu_mcycles_per_frame': 48.0},
+               'cranpose': {'cpu_ms_per_frame': 27.0, 'cpu_mcycles_per_frame': 54.0}}
     return {
         'started_at': '2026-12-19T01:30:00+00:00',
         'device': {'ro.product.model': 'EVR-AL00'},
@@ -21,7 +22,7 @@ def regressed_run(main):
         'release': 'v0.32.0',
         'subjects': [{'name': 'cranpose-release'}, {'name': 'cranpose'}],
         'scenarios': [{'scenario': 'gauntlet', 'starts': {'first': {'summary': summary}}}],
-        'confirmed_regressions': {'gauntlet': {'first': ['cpu_ms_per_frame']}},
+        'confirmed_regressions': {'gauntlet': {'first': ['cpu_mcycles_per_frame', 'cpu_ms_per_frame']}},
     }
 
 

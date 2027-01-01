@@ -259,6 +259,9 @@ pub struct FrameStatsSnapshot {
     /// Render effects, such as offsets and runtime shaders, the frame applied to an offscreen
     /// source.
     pub effect_applies: u32,
+    /// Bands of an effect that takes the GPU long, each drawn in a submit of
+    /// its own between the frame before and this one.
+    pub effect_bands: u32,
     /// Pixels shaded by runtime shader composites: what every glass surface
     /// costs a tiling GPU per frame, each capture that re-shades one included.
     pub shader_pixels: u64,
@@ -348,8 +351,8 @@ pub struct FrameStatsSnapshot {
     pub text_glyph_atlas_misses: u32,
     /// Pixels of the glyphs added to the glyph atlas.
     pub text_glyph_atlas_miss_pixels: u64,
-    /// Texts whose glyph runs the frame laid out again: a text drawn as it
-    /// was before takes its run from the cache.
+    /// Texts whose quads the frame wrote from their layouts: a text drawn as
+    /// it was before takes them from the cache.
     pub text_glyph_runs_collected: u32,
     /// Texts whose prepared glyph quads and draw command were reused directly
     /// from the text item cache.

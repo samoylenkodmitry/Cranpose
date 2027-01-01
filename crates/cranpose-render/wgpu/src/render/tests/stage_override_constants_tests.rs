@@ -9,7 +9,7 @@ use naga::{Block, Expression, Function, Handle, Module, Override, Statement};
 use super::{
     RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant, stage_constants,
 };
-use crate::{ablation::ShapeAblation, run_store::RunBufferMode, shaders};
+use crate::{ablation::ShapeAblation, run_store::RunBufferMode};
 
 fn collect_called_functions(block: &Block, out: &mut Vec<Handle<Function>>) {
     for statement in block {
@@ -194,7 +194,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                             let key = ShapePipelineKey {
                                 blend_mode: BlendMode::SrcOver,
                                 tier: RunTier::Store,
-                                variant: ShapeVariant {
+                                variant: ShapeVariant::from_parts(super::ShapeVariantParts {
                                     kinds,
                                     brush: None,
                                     solid,
@@ -202,7 +202,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                                     interior: true,
                                     dither,
                                     ablation: ShapeAblation::default(),
-                                },
+                                }),
                                 turns,
                                 depth,
                             };
@@ -238,10 +238,10 @@ fn shape_stage_constants_match_reachable_overrides_for_every_entry_point() {
         .iter()
         .map(|(name, _)| (*name).to_string())
         .collect();
-    let storage = shaders::storage_shape_shader();
-    let filling = shaders::filling_shape_shader();
+    let storage = wgsl::storage_shape_wgsl();
+    let filling = wgsl::filling_shape_wgsl();
     let sources = [
-        ("uniform", shaders::SHADER),
+        ("uniform", wgsl::SHAPE_WGSL),
         ("storage", storage.as_str()),
         ("filling", filling.as_str()),
     ];
@@ -277,11 +277,20 @@ fn shape_stage_constants_match_reachable_overrides_for_every_entry_point() {
 fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() {
     let cases: &[(&str, &str, &str, &[&str])] = &[
         ("BLIT", wgsl::BLIT_WGSL, "blit_vs", &[]),
+        ("BLIT", wgsl::BLIT_WGSL, "blit_fs", &[]),
+        ("TEXEL_BLIT", wgsl::TEXEL_BLIT_WGSL, "texel_blit_vs", &[]),
+        ("TEXEL_BLIT", wgsl::TEXEL_BLIT_WGSL, "texel_blit_fs", &[]),
         (
-            "BLIT",
-            wgsl::BLIT_WGSL,
-            "blit_fs",
-            &["BLIT_UNMASKED_NEAREST"],
+            "TEXEL_BLIT",
+            wgsl::TEXEL_BLIT_WGSL,
+            "rounded_texel_blit_vs",
+            &[],
+        ),
+        (
+            "TEXEL_BLIT",
+            wgsl::TEXEL_BLIT_WGSL,
+            "rounded_texel_blit_fs",
+            &[],
         ),
         ("BLUR", wgsl::BLUR_WGSL, "fullscreen_vs", &[]),
         ("BLUR", wgsl::BLUR_WGSL, "blur_fs", &["BLUR_TILE_MODE"]),
@@ -347,10 +356,10 @@ fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() 
 
 #[test]
 fn builtin_wgsl_overrides_do_not_reference_other_overrides() {
-    let storage = shaders::storage_shape_shader();
-    let filling = shaders::filling_shape_shader();
+    let storage = wgsl::storage_shape_wgsl();
+    let filling = wgsl::filling_shape_wgsl();
     let modules = [
-        ("SHADER", shaders::SHADER),
+        ("SHADER", wgsl::SHAPE_WGSL),
         ("STORAGE_SHADER", storage.as_ref()),
         ("FILLING_SHADER", filling.as_ref()),
         ("BLIT", wgsl::BLIT_WGSL),

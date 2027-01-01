@@ -15,7 +15,7 @@ use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
     RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, RowStates, ShapeChunks,
-    ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
+    ShapeRun, Slab, SolidFill, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
 use super::{ReachState, own_marks};
@@ -51,6 +51,7 @@ pub struct SceneStore {
     pub(super) draws: Slab<DrawPrimitiveNode>,
     pub(super) texts: ChunkedSlab<TextPrimitiveNode>,
     pub(super) runs: Slab<DrawRunNode>,
+    pub(super) solid_fills: ChunkedSlab<SolidFill>,
     pub(super) shape_runs: ChunkedSlab<ShapeRun>,
     pub(super) shape_chunks: ShapeChunks,
     pub(super) hashes: HashCache,
@@ -97,6 +98,10 @@ impl Default for SceneStore {
 impl SceneStore {
     /// An empty store.
     pub fn new() -> Self {
+        Self::new_following(RecordEvents::NONE)
+    }
+    #[inline]
+    pub(crate) fn new_following(events: RecordEvents) -> Self {
         Self {
             id: next_store_id(),
             tree: Vec::new(),
@@ -110,7 +115,7 @@ impl SceneStore {
             items: SpanPool::default(),
             owned_leaves: OwnedLeaves::default(),
             #[cfg(feature = "window-damage")]
-            marks: own_marks::Marks::default(),
+            marks: own_marks::Marks::tracking(Journal::events_want_redrawn_reach(events)),
             props: Slab::default(),
             graphics_layers: Slab::default(),
             space_layers: 0,
@@ -118,6 +123,7 @@ impl SceneStore {
             draws: Slab::default(),
             texts: Slab::default(),
             runs: Slab::default(),
+            solid_fills: Slab::default(),
             shape_runs: Slab::default(),
             shape_chunks: ShapeChunks::default(),
             hashes: HashCache::default(),
@@ -126,7 +132,7 @@ impl SceneStore {
             lists: ItemLists::default(),
             root: None,
             update: SceneUpdate::default(),
-            journal: Journal::default(),
+            journal: Journal::following(events),
             order: ChildOrder::default(),
             recordings: Recordings::default(),
             window_followers: Default::default(),
@@ -489,9 +495,8 @@ impl SceneStore {
         self.journal.clear(self.update);
     }
 
-    // Makes room for `records` records past the rows free to take, so a
-    // build that makes them moves none of the record arrays to a larger
-    // block on the way.
+    // Makes room for `records` records past the rows free to take, so a build
+    // that makes them moves no record array to a larger block on the way.
     pub(crate) fn reserve_records(&mut self, records: usize, nodes: usize) {
         let more = records.saturating_sub(self.free_rows.len());
         self.tree.reserve_exact(more);
@@ -501,6 +506,7 @@ impl SceneStore {
         self.facts.reserve_rows(self.tree.len() + more);
         self.node_records.reserve(nodes);
         self.items.reserve_items(nodes);
+        self.owned_leaves.reserve(nodes.saturating_sub(records));
     }
 
     /// Makes a record from `seed`, changed in the update in progress, with no
@@ -616,7 +622,7 @@ impl SceneStore {
                     self.keep_released(run.command, &run.recording);
                 }
             }
-            ItemKind::Shape => self.remove_shapes(item.index()),
+            ItemKind::Shape => self.remove_shape_item(item),
         }
     }
 

@@ -8,7 +8,8 @@ use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
     ModifierNodeElement, NodeCapabilities, NodeHeld, NodeMaker, NodePath, SemanticsSources,
-    any_element::TypedModifierElement, chain_node_ref::ChainPosition, modifier_element,
+    SingleNodeRef, SlabNode, SoleChainNode, WeakNodeHandle, any_element::TypedModifierElement,
+    chain_node_ref::ChainPosition, modifier_element,
 };
 mod entry;
 mod entry_element;
@@ -16,20 +17,21 @@ mod header;
 mod in_place;
 mod node_tree;
 mod packed;
+mod packed_codec;
 mod plain;
 use entry::ModifierNodeEntry;
 use entry_element::EntryElement;
 pub use entry_element::HeldElement;
 use header::ChainHeader;
 use in_place::{
-    InPlace, ReconcileScratch, request_auto_invalidations, request_update_auto_invalidations,
-    update_entry_in_place,
+    EntryMatchQuery, InPlace, ReconcileScratch, find_match, request_auto_invalidations,
+    request_update_auto_invalidations, update_entry_in_place,
 };
 use node_tree::{
     attach_node_tree, detach_node_tree, nth_delegate, nth_delegate_mut, reset_node_tree,
 };
 use packed::ChainEntries;
-pub use packed::{
+pub use packed_codec::{
     PACKED_CHAIN_WORDS, PackedChainCodec, PackedDiffInvalidationsFn, PackedPlainEntry,
     PackedPlainLayout, PlainEntryWords,
 };
@@ -57,54 +59,6 @@ const _: () = assert!(
 impl Default for ModifierNodeChain {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-struct EntryMatchQuery<'a> {
-    element_type: TypeId,
-    node_type: TypeId,
-    key: Option<u64>,
-    hash_code: u64,
-    element: &'a DynModifierElement,
-}
-
-// The first old entry no element took yet that `query` may take over: one
-// of its types and key, or, for an unkeyed element, an equal unkeyed one of
-// its types, else any unkeyed one of its types. A chain holds a few entries,
-// so a scan takes less than an index would.
-fn find_match(
-    entries: &[ModifierNodeEntry],
-    used: &[bool],
-    query: &EntryMatchQuery<'_>,
-) -> Option<usize> {
-    let candidates = || {
-        entries
-            .iter()
-            .zip(used)
-            .enumerate()
-            .filter(|(_, (entry, used))| {
-                let held = entry.held();
-                !**used
-                    && held.element_type() == query.element_type
-                    && held.node_type() == query.node_type
-            })
-            .map(|(index, (entry, _))| (index, entry))
-    };
-    match query.key {
-        Some(key) => candidates()
-            .find(|(_, entry)| entry.key() == Some(key))
-            .map(|(index, _)| index),
-        None => {
-            let mut unkeyed = candidates().filter(|(_, entry)| entry.key().is_none());
-            let first = unkeyed.next()?;
-            std::iter::once(first)
-                .chain(unkeyed)
-                .find(|(_, entry)| {
-                    let held = entry.held();
-                    held.hash_code() == query.hash_code && held.equals(&**query.element)
-                })
-                .map_or(Some(first.0), |(index, _)| Some(index))
-        }
     }
 }
 
@@ -166,10 +120,10 @@ fn delegates(node: &dyn ModifierNode) -> bool {
     delegates
 }
 
-/// Matches `element`, at `new_pos` of the rebuilt tail, against the old
-/// entries: one of its type and key that can
-/// take it is updated and marked for `new_pos`, and `None` is returned;
-/// otherwise the element's new entry is, attached when `attach`.
+// Matches `element`, at `new_pos` of the rebuilt tail, against the old
+// entries: one of its type and key that can
+// take it is updated and marked for `new_pos`, and `None` is returned;
+// otherwise the element's new entry is, attached when `attach`.
 fn reconcile_element(
     element: DynModifierElement,
     new_pos: usize,
@@ -308,6 +262,55 @@ impl ModifierNodeChain {
         self.entries.header_mut().set_attached(true);
     }
 
+    /// Initializes an empty detached chain with one non-delegating node whose
+    /// element values live on the node (`FROM_NODE`), avoiding element boxing
+    /// and a redundant post-creation `update` call.
+    pub fn init_single_node_with<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        build: impl FnOnce(WeakNodeHandle<E::Node>) -> E::Node,
+    ) -> bool {
+        in_place::init_single_node_with::<E>(self, capabilities, build)
+    }
+
+    /// Initializes an empty detached chain with one non-delegating node whose
+    /// element values live on the node (`FROM_NODE`), backed by a slab slot.
+    pub fn init_single_slab_node<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        slab: SlabNode,
+    ) -> bool {
+        in_place::init_single_slab_node::<E>(self, capabilities, slab)
+    }
+
+    /// Like [`Self::init_single_slab_node`] when the caller already set
+    /// `capabilities` on the slab node's [`crate::NodeState`].
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn init_prepared_single_slab_node<E: ModifierNodeElement>(
+        &mut self,
+        capabilities: NodeCapabilities,
+        slab: SlabNode,
+    ) -> bool {
+        in_place::init_prepared_single_slab_node::<E>(self, capabilities, slab)
+    }
+
+    /// Returns the slab handle when this chain holds a single slab-backed node.
+    #[inline]
+    pub fn single_slab_node(&self) -> Option<&SlabNode> {
+        match &self.entries {
+            ChainEntries::OneSlab { slab, .. } => Some(slab),
+            _ => None,
+        }
+    }
+
+    /// Marks a sole unattached leaf node of type `N` as attached without
+    /// traversing delegates or constructing a context, for callers that handle
+    /// the node's attach invalidations directly.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub fn attach_unattached_single_leaf<N: ModifierNode + 'static>(&mut self) -> bool {
+        in_place::attach_unattached_single_leaf::<N>(self)
+    }
+
     /// Attaches all nodes in the chain.
     pub fn attach_nodes(&mut self, context: &mut dyn ModifierNodeContext) {
         if self.entries.header().attached() {
@@ -317,6 +320,16 @@ impl ModifierNodeChain {
         self.entries.for_each_node(|node| {
             attach_node_tree(&mut *node.borrow_mut(), context);
         });
+    }
+
+    /// Stores a 32-byte packed pure-plain chain into an empty detached chain
+    /// without constructing an invalidation context or dropping old entries.
+    pub fn init_fresh_packed(
+        &mut self,
+        codec: &'static PackedChainCodec,
+        words: [u32; PACKED_CHAIN_WORDS],
+    ) -> bool {
+        packed::init_fresh_packed(self, codec, words)
     }
 
     /// Stores a 32-byte packed pure-plain chain inline with no heap allocation,
@@ -499,9 +512,9 @@ impl ModifierNodeChain {
         Some(fast_path_failed_at.unwrap_or(old_len))
     }
 
-    /// Rebuilds the chain from `fail_idx` for the elements in `scratch`:
-    /// each takes over an old entry of its type and key, wherever it was,
-    /// or gets a node of its own; old entries nothing took over detach.
+    // Rebuilds the chain from `fail_idx` for the elements in `scratch`:
+    // each takes over an old entry of its type and key, wherever it was,
+    // or gets a node of its own; old entries nothing took over detach.
     fn rebuild_tail(
         &mut self,
         fail_idx: usize,
@@ -611,20 +624,64 @@ impl ModifierNodeChain {
         self.entries.is_empty()
     }
 
+    /// Returns a borrowed reference to the sole modifier node of `node_type`
+    /// together with its preceding layout-coordinator ordinal (`None` when it
+    /// is the only entry in the chain) when every other entry in the chain is
+    /// a plain non-draw, non-pointer element and no entry before the node has
+    /// element type `disallowed_plain_before`, without borrowing the node itself.
+    #[inline]
+    pub fn sole_node_with_plain_layout(
+        &self,
+        node_type: TypeId,
+        disallowed_plain_before: TypeId,
+    ) -> Option<SoleChainNode<'_>> {
+        self.entries
+            .sole_node_with_plain_layout(node_type, disallowed_plain_before)
+    }
+
     /// Visits the sole modifier node when the chain consists of a single
-    /// `OneNode` entry, returning `None` otherwise.
+    /// `OneNode` or `OneSlab` entry, returning `None` otherwise.
     #[inline]
     pub fn with_single_node<R>(&self, f: impl FnOnce(&dyn ModifierNode) -> R) -> Option<R> {
         match &self.entries {
             ChainEntries::OneNode { node, .. } => Some(f(&*node.borrow())),
+            ChainEntries::OneSlab { slab, .. } => Some(f(&*slab.cell().borrow())),
             _ => None,
         }
+    }
+
+    /// Passes the node at `index` (or the sole single-node entry when `index`
+    /// is `None`) mutably to `f` when no entry reads modifier locals.
+    #[inline]
+    pub fn with_node_mut_without_locals<T: ModifierNode + 'static, R>(
+        &self,
+        index: Option<usize>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let node = match index {
+            None => self.entries.single_node_without_locals()?,
+            Some(index) => {
+                if self
+                    .entries
+                    .capabilities()
+                    .contains(NodeCapabilities::MODIFIER_LOCALS)
+                {
+                    return None;
+                }
+                self.entries.node_cell(index)?
+            }
+        };
+        let mut guard = node.borrow_mut();
+        guard.as_any_mut().downcast_mut::<T>().map(f)
     }
 
     /// Returns whether the chain holds a single non-delegating node entry.
     #[inline]
     pub fn is_single_node(&self) -> bool {
-        matches!(self.entries, ChainEntries::OneNode { .. })
+        matches!(
+            self.entries,
+            ChainEntries::OneNode { .. } | ChainEntries::OneSlab { .. }
+        )
     }
 
     /// The elements of the chain's nodes, one for each in chain order: those
@@ -710,7 +767,7 @@ impl ModifierNodeChain {
     pub fn semantics_sources(&self) -> SemanticsSources {
         let mut sources = SemanticsSources::default();
         if self.has_capability(NodeCapabilities::SEMANTICS) {
-            self.entries.for_each_node(|node| sources.add(node));
+            self.entries.collect_semantics_sources(&mut sources);
         }
         sources
     }
@@ -745,7 +802,7 @@ impl ModifierNodeChain {
     /// Downcasts the node at `index` to the requested type.
     /// Returns a `Ref` guard that dereferences to the node type.
     pub fn node<N: ModifierNode + 'static>(&self, index: usize) -> Option<std::cell::Ref<'_, N>> {
-        self.get_node_rc(index).and_then(|node| {
+        self.entries.node_cell(index).and_then(|node| {
             std::cell::Ref::filter_map(node.borrow(), |boxed_node| {
                 boxed_node.as_any().downcast_ref::<N>()
             })
@@ -759,7 +816,7 @@ impl ModifierNodeChain {
         &self,
         index: usize,
     ) -> Option<std::cell::RefMut<'_, N>> {
-        self.get_node_rc(index).and_then(|node| {
+        self.entries.node_cell(index).and_then(|node| {
             std::cell::RefMut::filter_map(node.borrow_mut(), |boxed_node| {
                 boxed_node.as_any_mut().downcast_mut::<N>()
             })
@@ -815,7 +872,7 @@ impl ModifierNodeChain {
         }
         for index in 0..self.order_len() {
             let (path, cached_caps, _agg) = self.order_at(index);
-            let Some(node) = self.entries.node_rc(path.entry()) else {
+            let Some(node) = self.entries.node_cell(path.entry()) else {
                 continue;
             };
             let mut node_borrow = node.borrow_mut();
@@ -843,7 +900,7 @@ impl ModifierNodeChain {
         path: NodePath,
         f: impl FnOnce(&dyn ModifierNode) -> R,
     ) -> Option<R> {
-        let node_borrow = self.entries.node_rc(path.entry())?.borrow();
+        let node_borrow = self.entries.node_cell(path.entry())?.borrow();
         let mut current: &dyn ModifierNode = &*node_borrow;
         for &delegate_index in path.delegates() {
             current = nth_delegate(current, delegate_index as usize)?;

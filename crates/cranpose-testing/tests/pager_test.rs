@@ -5,6 +5,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
+use cranpose_animation::{Spring, SpringSpec};
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_testing::{robot::TestRenderer, robot_assertions::find_semantics_node};
@@ -139,6 +140,14 @@ impl Pager {
         }
     }
 
+    /// Holds the pressed finger still at `at` for `millis`.
+    fn hold(&mut self, at: f32, millis: i64) {
+        self.now_ms += millis;
+        let (x, y) = point(self.axis, at);
+        self.shell.set_cursor_at_time(x, y, Some(self.now_ms));
+        self.frames(1);
+    }
+
     fn release(&mut self, at: f32) {
         self.now_ms += 8;
         let (x, y) = point(self.axis, at);
@@ -257,6 +266,37 @@ fn a_lower_positional_threshold_turns_the_page_on_a_shorter_slow_drag() {
     assert!(pager.rests_on(1), "90 of 300 pixels is past a fifth");
     pager.drag(250.0, 200.0, 1_000);
     assert!(pager.rests_on(1), "50 pixels is short of a fifth");
+}
+
+/// How far page 1 stands from its place when a finger lets go of it at rest,
+/// and how far it stands `frames` frames later.
+fn snap_distances(fling_options: PagerFling, frames: usize) -> (f32, f32) {
+    let mut pager = fling(fling_options);
+    pager.press_and_move(280.0, 100.0, 1_000);
+    pager.hold(100.0, 1_000);
+    let from = pager.start(1).expect("page 1 is in view");
+    pager.release(100.0);
+    pager.frames(frames);
+    (from, pager.start(1).expect("page 1 is in view"))
+}
+
+#[test]
+fn a_page_snaps_with_the_spring_of_compose_or_the_one_it_gets() {
+    let slow = PagerFling {
+        snap_animation_spec: SpringSpec::new(Spring::DampingRatioNoBouncy, Spring::StiffnessLow),
+        ..PagerFling::default()
+    };
+    for (fling_options, stiffness) in [(PagerFling::default(), 400.0_f32), (slow, 200.0)] {
+        let frames = 8;
+        let (from, left) = snap_distances(fling_options, frames);
+        // The first frame starts the clock of the spring.
+        let turned = stiffness.sqrt() * 0.016 * (frames - 1) as f32;
+        let expected = from * (1.0 + turned) * (-turned).exp();
+        assert!(
+            (left - expected).abs() < 1.0,
+            "a spring of {stiffness} leaves {expected} of {from} pixels, not {left}"
+        );
+    }
 }
 
 #[test]

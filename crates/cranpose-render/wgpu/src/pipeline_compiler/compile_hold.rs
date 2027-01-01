@@ -12,6 +12,8 @@ pub enum CompileHoldPoint {
     Landing,
     /// Before the build of a shape pipeline.
     Shape,
+    /// In a frame, after it left a draw out whose pipeline compiles.
+    LeftOut,
     /// In a frame that stood in for pipelines, before it waits for them.
     FrameEnd,
 }
@@ -46,6 +48,7 @@ static BUILDS: Gate = Gate::new();
 static FOLDS: Gate = Gate::new();
 static LANDINGS: Gate = Gate::new();
 static SHAPES: Gate = Gate::new();
+static LEFT_OUTS: Gate = Gate::new();
 static FRAME_ENDS: Gate = Gate::new();
 
 impl CompileHoldPoint {
@@ -55,6 +58,7 @@ impl CompileHoldPoint {
             Self::Fold => &FOLDS,
             Self::Landing => &LANDINGS,
             Self::Shape => &SHAPES,
+            Self::LeftOut => &LEFT_OUTS,
             Self::FrameEnd => &FRAME_ENDS,
         }
     }

@@ -8,7 +8,7 @@
 //! `Use::device_motion`. Samples reach Rust from a sensor thread of the Java
 //! class, so a busy main thread does not delay them.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cranpose_services::{
     DeviceMotionError, DeviceMotionPermission, DeviceMotionSensor, DisplayRotation, MotionClock,
@@ -25,40 +25,39 @@ use super::{
     device_motion_wire::{period_micros, reference_code, reference_of},
     jni::{
         CachedClass, CachedStaticMethod, call_cranpose_activity_method, call_cranpose_class,
-        map_jni_error, with_android_activity_env,
+        map_jni_error, natives, with_android_activity_env,
     },
 };
+use crate::capabilities::Backend;
 
-const DEVICE_MOTION_CLASS: &str = "dev/cranpose/android/CranposeDeviceMotion";
-static DEVICE_MOTION_CACHED_CLASS: CachedClass = CachedClass::new(DEVICE_MOTION_CLASS);
+static DEVICE_MOTION_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeDeviceMotion",
+    natives! {
+        fn native_on_device_motion(x: jfloat, y: jfloat, z: jfloat, w: jfloat, timestamp_ns: jlong, reference: jint);
+        fn native_on_device_motion_interrupted();
+    },
+);
 static DISPLAY_ROTATION: CachedStaticMethod = CachedStaticMethod::new(
-    &DEVICE_MOTION_CACHED_CLASS,
+    &DEVICE_MOTION_CLASS,
     jni_str!("cranposeDeviceMotionDisplayRotation"),
     jni_sig!("(Landroid/app/Activity;)I"),
 );
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    // Asked once: the answer does not change while the process runs, and the
-    // service asks `available` on every read of the clock.
-    let available = call_cranpose_class(&app, DEVICE_MOTION_CLASS, |env, activity, class| {
-        env.call_static_method(
-            class,
-            jni_str!("cranposeDeviceMotionAvailable"),
-            jni_sig!("(Landroid/content/Context;)Z"),
-            &[JValue::Object(activity)],
-        )
-        .and_then(jni::JValueOwned::z)
-    })
-    .unwrap_or_else(|error| {
-        log::warn!("cranpose: the rotation sensor could not be read: {error}");
-        false
-    });
-    set_platform_device_motion(Arc::new(AndroidDeviceMotion { app, available }));
-}
+#[doc(hidden)]
+pub const DEVICE_MOTION: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_device_motion(Arc::new(AndroidDeviceMotion {
+            app,
+            available: OnceLock::new(),
+        }));
+    }
+});
 
 struct AndroidDeviceMotion {
     app: android_activity::AndroidApp,
-    available: bool,
+    // Asked once: the answer does not change while the process runs, and the
+    // service asks `available` on every read of the clock.
+    available: OnceLock<bool>,
 }
 
 impl DeviceMotionSensor for AndroidDeviceMotion {
@@ -83,7 +82,21 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
     }
 
     fn available(&self) -> bool {
-        self.available
+        *self.available.get_or_init(|| {
+            call_cranpose_class(&self.app, &DEVICE_MOTION_CLASS, |env, activity, class| {
+                env.call_static_method(
+                    class,
+                    jni_str!("cranposeDeviceMotionAvailable"),
+                    jni_sig!("(Landroid/content/Context;)Z"),
+                    &[JValue::Object(activity)],
+                )
+                .and_then(jni::JValueOwned::z)
+            })
+            .unwrap_or_else(|error| {
+                log::warn!("cranpose: the rotation sensor could not be read: {error}");
+                false
+            })
+        })
     }
 
     fn permission(&self) -> DeviceMotionPermission {
@@ -96,7 +109,7 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
 
     fn start(&self, config: MotionConfig) -> Result<(), DeviceMotionError> {
         let started =
-            call_cranpose_class(&self.app, DEVICE_MOTION_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &DEVICE_MOTION_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeDeviceMotionStart"),
@@ -120,7 +133,7 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
     fn stop(&self) {
         let _ = call_cranpose_activity_method(
             &self.app,
-            DEVICE_MOTION_CLASS,
+            &DEVICE_MOTION_CLASS,
             jni_str!("cranposeDeviceMotionStop"),
         );
     }
@@ -136,9 +149,8 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeDeviceMotion_nativeOnDeviceMotion(
+// The Java declaration sets the arguments.
+extern "system" fn native_on_device_motion(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     x: jfloat,
@@ -155,11 +167,6 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeDeviceMotion_nat
     );
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeDeviceMotion_nativeOnDeviceMotionInterrupted(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-) {
+fn native_on_device_motion_interrupted(_env: EnvUnowned<'_>, _class: JClass<'_>) {
     device_motion_interrupted();
 }

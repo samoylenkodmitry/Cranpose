@@ -228,6 +228,7 @@ impl GpuRenderer {
     ) -> Result<FrameGraphSubmit, String> {
         let scene_motion =
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
+        self.layer_cache.paintings.same_scene = scene_motion == SceneMotion::Still;
         let clear = packet.clear_color();
         let FramePacket {
             scenes,
@@ -423,6 +424,7 @@ impl GpuRenderer {
             };
             (encode_outcome, finish)
         };
+        self.recall_frame_uploads();
         if let Some(total_ms) = timed_stage_ms(graph_start) {
             log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}");
         }
@@ -515,7 +517,7 @@ impl GpuRenderer {
                 if let Err(failure) = self.device_errors.verify_since(target.error_state) {
                     return Err(self.resolve_submit_failure(failure).message().to_owned());
                 }
-                if execution.submission.is_none() {
+                if execution.submission.is_none() || execution.stats.refused_writes > 0 {
                     return Err(self
                         .resolve_submit_failure(
                             crate::device_error_sentry::SubmitDeviceFailure::Error,
@@ -615,6 +617,8 @@ impl GpuRenderer {
         }
         self.stage_frame_uploads(recorder);
         self.depth_gate.end_frame();
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        self.effect_renderer.shader_cache.queue_waiting();
         self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();
@@ -639,6 +643,7 @@ impl GpuRenderer {
     // Releases transient and deferred pool textures after an aborted or failed
     // frame without aging or evicting committed cache entries and gates.
     pub(super) fn flush_unsubmitted_releases(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+        self.layer_cache.paintings.forget_ask();
         for target in self.deferred_offscreen_releases.drain(..) {
             self.effect_renderer.release_offscreen(target);
         }

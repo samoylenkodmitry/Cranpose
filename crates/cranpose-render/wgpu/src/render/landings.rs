@@ -39,6 +39,7 @@ impl GpuRenderer {
             .set_limit_budget(limit, packet.memory_budget);
         self.pipelines.drew_placeholder.set(false);
         self.pipelines.stand_ins.clear_frame_log();
+        self.pipelines.start_landing_frame();
         self.effect_renderer.clear_skipped_pending();
         let landing = self
             .pipelines
@@ -148,6 +149,9 @@ impl GpuRenderer {
     }
 
     pub(crate) fn needs_frame_warmup(&self) -> bool {
+        if self.layer_cache.paintings.at_work() {
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.pipelines.barrier_active() {
             return self.pipelines.placeholder_awaits_frame()
@@ -164,6 +168,12 @@ impl GpuRenderer {
             || self.warmup_due_in() == Some(Duration::ZERO)
     }
 
+    // Whether the frame it needs draws a pipeline that landed or a fill held
+    // back.
+    pub(crate) fn warmup_draws(&self) -> bool {
+        self.pipelines.placeholder_awaits_frame() || self.warmup_due_in() == Some(Duration::ZERO)
+    }
+
     // Builds ahead of the first frame the shapes, fixed pipelines, and
     // built-in runtime shaders named by the recorded first screen nearest
     // `viewport` (on WebGPU via `createRenderPipelineAsync`).
@@ -174,7 +184,7 @@ impl GpuRenderer {
             viewport,
         );
         for shape in &records.shapes {
-            if let Some(key) = super::ShapePipelineKey::from_bits(shape.entry) {
+            if let Some(key) = super::PackedShapeKey::unpack(shape.entry) {
                 self.pipelines.shape_pipelines.build_ahead(key);
             }
         }
@@ -200,8 +210,10 @@ impl GpuRenderer {
 
     // Queues visited-screen records on the warm-up lane for idle compilation.
     pub(crate) fn warm_visited(&mut self, records: &[u8]) {
-        let records =
+        let mut records =
             crate::pipeline_records::decode_visited(records, self.pipelines.adapter_backend);
+        let learned = std::mem::take(&mut records.draw_costs);
+        self.effect_renderer.shader_cache.resume_draw_costs(learned);
         if records.shapes.is_empty() && records.shaders.is_empty() && records.fixed.is_empty() {
             return;
         }
@@ -239,6 +251,12 @@ impl super::RendererPipelines {
         self.landing
             .as_ref()
             .is_some_and(|landing| landing.has_released_barrier())
+    }
+
+    pub(crate) fn settle_first_screen(&self) {
+        self.recorder.settle_first_screen();
+        #[cfg(target_arch = "wasm32")]
+        self.compiler.begin_recording();
     }
 
     // Marks that this frame showed stand-ins or placeholders; the landing
@@ -294,6 +312,13 @@ impl super::RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (effects, update);
+    }
+
+    fn start_landing_frame(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(landing) = &self.landing {
+            landing.start_frame();
+        }
     }
 
     pub(super) fn clear_awaited_landing(&self) {

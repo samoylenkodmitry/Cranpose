@@ -7,12 +7,13 @@ use wgpu_sync::RwLock;
 use super::TextureFormatDesc;
 
 /// Whether adapters made from now on ask only for the extensions `glow`
-/// uses or that name the adapter; see [`ask_only_for_used_extensions`].
+/// or this backend uses or that name the adapter; see
+/// [`ask_only_for_used_extensions`].
 static ONLY_USED_EXTENSIONS: AtomicBool = AtomicBool::new(false);
 
 /// Makes the adapters made from now on ask the browser only for the WebGL
-/// extensions `glow` uses or that name the adapter, and report capabilities
-/// for those alone: no float render targets, anisotropic filtering,
+/// extensions `glow` or this backend uses or that name the adapter, and report
+/// capabilities for those alone: no float render targets, anisotropic filtering,
 /// per-target blending, sample shading, compressed or 16-bit normalized
 /// formats or multiview. WebGL enables an extension when the page asks for
 /// it, and each ask can wait for the browser's GPU process: Chrome on a Mali
@@ -23,7 +24,7 @@ pub fn ask_only_for_used_extensions() {
 }
 
 /// The extensions an adapter made after [`ask_only_for_used_extensions`]
-/// enables: the ones `glow` itself uses or that name the adapter.
+/// enables: the ones `glow` or this backend uses or that name the adapter.
 fn enables_extension(name: &str) -> bool {
     matches!(
         name,
@@ -31,6 +32,7 @@ fn enables_extension(name: &str) -> bool {
             | "WEBGL_lose_context"
             | "KHR_parallel_shader_compile"
             | "EXT_disjoint_timer_query_webgl2"
+            | "WEBGL_provoking_vertex"
     )
 }
 
@@ -42,6 +44,7 @@ fn enables_extension(name: &str) -> bool {
 /// alone; then they are deleted and the prototype's answer again. A context
 /// that refuses the properties is wrapped as `glow` wraps it.
 fn glow_context(webgl2_context: &web_sys::WebGl2RenderingContext) -> glow::Context {
+    take_flat_values_from_first_vertex(webgl2_context);
     if !ONLY_USED_EXTENSIONS.load(Ordering::Relaxed) {
         return glow::Context::from_webgl2_context(webgl2_context.clone());
     }
@@ -70,6 +73,20 @@ fn glow_context(webgl2_context: &web_sys::WebGl2RenderingContext) -> glow::Conte
         let _ = js_sys::Reflect::delete_property(context, &JsValue::from_str(property));
     }
     gl.unwrap_or_else(|| glow::Context::from_webgl2_context(webgl2_context.clone()))
+}
+
+/// Gives a primitive the flat values of its first vertex, as WebGPU does, where
+/// the browser offers the choice. WebGL takes the last vertex's. Metal and
+/// Direct3D take the first one's, so on them the browser writes the indices of
+/// each such draw anew or runs a geometry shader.
+fn take_flat_values_from_first_vertex(webgl2_context: &web_sys::WebGl2RenderingContext) {
+    const FIRST_VERTEX_CONVENTION: u32 = 0x8E4D;
+    let Ok(Some(extension)) = webgl2_context.get_extension("WEBGL_provoking_vertex") else {
+        return;
+    };
+    if let Some(set) = bound_method(&extension, "provokingVertexWEBGL") {
+        let _ = set.call1(&extension, &JsValue::from(FIRST_VERTEX_CONVENTION));
+    }
 }
 
 /// `target`'s method `name`, bound to `target`.
@@ -101,10 +118,24 @@ impl AdapterContext {
         &self.glow_context
     }
 
+    /// The programs the page linked before this backend started, by their
+    /// stages' texts one after the other: the `Map` in the context's
+    /// `linkedPrograms`, where the page left one.
+    fn linked_programs(&self) -> Option<js_sys::Map> {
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
+        js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
+            .ok()?
+            .dyn_into()
+            .ok()
+    }
+
+    /// How many of the page's linked programs no pipeline took yet.
+    pub(super) fn programs_linked_ahead(&self) -> u32 {
+        self.linked_programs().map_or(0, |programs| programs.size())
+    }
+
     /// Takes the program the page linked of `stages` before this backend
-    /// started: the `Map` in the context's `linkedPrograms`, where the page
-    /// left one, holds such programs by their stages' texts one after the
-    /// other. The page linked it on this context, so the browser's GPU
+    /// started. The page linked it on this context, so the browser's GPU
     /// process compiled it while the page still read its WebAssembly. GLSL
     /// ES 3.00 writes the location of every vertex input and fragment output
     /// in the text, so the page binds none before its link.
@@ -112,11 +143,7 @@ impl AdapterContext {
         &self,
         stages: impl Iterator<Item = &'a str>,
     ) -> Option<glow::Program> {
-        let context: &js_sys::Object = self.webgl2_context.as_ref();
-        let programs = js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
-            .ok()?
-            .dyn_into::<js_sys::Map>()
-            .ok()?;
+        let programs = self.linked_programs()?;
         let key = JsValue::from_str(&stages.collect::<String>());
         let program = programs.get(&key);
         if program.is_undefined() {
@@ -126,6 +153,7 @@ impl AdapterContext {
         // `glow` names only the programs that its own `create_program` made,
         // so the context's `createProgram` answers that one call with this
         // program.
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
         let answer = js_sys::Map::new();
         answer.set(&JsValue::UNDEFINED, &program);
         let create_program = JsValue::from_str("createProgram");
@@ -209,11 +237,12 @@ impl Instance {
         })
     }
 
-    /// The canvas's own buffers, which frames draw into, need no
-    /// multisampling, and depth and stencil for the passes that use them.
+    /// The canvas's own buffers, which frames draw into, take no multisampling
+    /// and no depth or stencil: Chrome allocates both, whether a pass uses
+    /// them or not.
     fn create_context_options() -> js_sys::Object {
         let context_options = js_sys::Object::new();
-        for (option, value) in [("antialias", false), ("depth", true), ("stencil", true)] {
+        for (option, value) in [("antialias", false), ("depth", false), ("stencil", false)] {
             js_sys::Reflect::set(&context_options, &option.into(), &JsValue::from_bool(value))
                 .expect("Cannot create context options");
         }
@@ -343,11 +372,9 @@ impl super::Device {
 /// the page that shows an `OffscreenCanvas` flips it. A pointer position
 /// read from the canvas through `offsetX` and `offsetY` flips with it;
 /// `clientX` and `clientY` against the canvas's bounding rect do not. The
-/// canvas has depth and stencil buffers, which a pass drawing into it uses in
-/// place of its own depth attachment, cleared as that attachment asks; the
-/// canvas has one of each, so passes that draw into it share them. The
-/// canvas can be copied from and to within a frame, but not sampled, and its
-/// one format is `Rgba8Unorm`.
+/// canvas has no depth and no stencil, and a pass into it with such an
+/// attachment panics. The canvas can be copied from and to within a frame, but
+/// not sampled, and its one format is `Rgba8Unorm`.
 #[derive(Debug)]
 pub struct Surface {
     canvas: Canvas,
@@ -376,6 +403,31 @@ unsafe impl Send for Surface {}
 enum Canvas {
     Canvas(web_sys::HtmlCanvasElement),
     Offscreen(web_sys::OffscreenCanvas),
+}
+
+impl Canvas {
+    /// Another size gives the canvas a new, empty drawing buffer and waits for
+    /// the GPU process to run every command sent before it.
+    fn resize(&self, extent: wgt::Extent3d) {
+        match self {
+            Self::Canvas(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+            Self::Offscreen(canvas) => {
+                if canvas.width() != extent.width {
+                    canvas.set_width(extent.width);
+                }
+                if canvas.height() != extent.height {
+                    canvas.set_height(extent.height);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -410,21 +462,13 @@ impl crate::Surface for Surface {
         device: &super::Device,
         config: &crate::SurfaceConfiguration,
     ) -> Result<(), crate::SurfaceError> {
-        match self.canvas {
-            Canvas::Canvas(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
-                if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
-                    let _ = js_sys::Reflect::set(
-                        &style,
-                        &JsValue::from_str("scale"),
-                        &JsValue::from_str("1 -1"),
-                    );
-                }
-            }
-            Canvas::Offscreen(ref canvas) => {
-                canvas.set_width(config.extent.width);
-                canvas.set_height(config.extent.height);
+        if let Canvas::Canvas(ref canvas) = self.canvas {
+            if let Ok(style) = js_sys::Reflect::get(canvas, &JsValue::from_str("style")) {
+                let _ = js_sys::Reflect::set(
+                    &style,
+                    &JsValue::from_str("scale"),
+                    &JsValue::from_str("1 -1"),
+                );
             }
         }
         *self.swapchain.write() = Some(Swapchain {
@@ -446,6 +490,7 @@ impl crate::Surface for Surface {
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().unwrap();
+        self.canvas.resize(sc.extent);
         let texture = super::Texture {
             inner: super::TextureInner::DefaultRenderbuffer,
             drop_guard: None,

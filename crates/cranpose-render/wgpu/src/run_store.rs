@@ -3,31 +3,30 @@ use std::sync::Arc;
 use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
-    ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    ShapeRecordBody, ShapeRecordCurve, band_class_segments,
+    ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, OCCLUDER_MIN_AREA, RecordLane,
+    RecordSegment, ShapeRecordBody, ShapeRecordCurve, SliceSide, band_class_segments,
 };
 
 use crate::{
-    arc_trig_fill::{ArcTrigFill, TrigBindings},
+    arc_trig_fill::ArcTrigFill,
     frame_graph::{
-        FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests,
-        MappedBuffers, MappedPool, UploadMode, UploadPlacement, align_u64_to, place_upload,
-        write_mapped,
+        FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests, MappedPool,
+        UploadMode, UploadPlacement, align_u64_to, place_upload,
     },
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
     run_geometry::ShapeFill,
-    scene::RunDraw,
+    scene::{RunDraw, SolidFillDraw},
+    shape_pipelines::PipelineDemand,
 };
 
-pub(crate) const RECORD_CHUNK: usize = 128;
 pub(crate) const BRUSH_CHUNK: usize = 256;
 pub(crate) const STOP_CHUNK: usize = 256;
 pub(crate) const PLACEMENT_CHUNK: usize = 64; // 10 KB of a WebGL 2 block's sure 16 KB
 
 // Large runs whose recording settles across frames keep retained GPU buffers;
 // smaller or newly changing runs stay in the frame arena to share a draw.
-pub(crate) const STORE_RUN_MIN_RECORDS: u32 = 64;
+const STORE_RUN_MIN_WEIGHT: usize = 64;
 const STORE_IDLE_FRAMES: u64 = 120;
 const STORES_RUNS: bool = cfg!(not(target_arch = "wasm32"));
 const INITIAL_ARENA_RECORDS: usize = 1024;
@@ -35,14 +34,20 @@ const INITIAL_BRUSHES: usize = 64;
 const INITIAL_STOPS: usize = 128;
 const INITIAL_PLACEMENTS: usize = 64;
 
+mod arena_generation;
 mod arena_staging;
 mod arena_tables;
+mod arena_upload;
 mod draw_call;
 mod empty_tables;
 mod occlusion_cut;
 mod paint;
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+mod parallel_solids;
+mod path_row;
 mod placement_data;
 mod record_frame;
+mod record_order;
 pub(crate) mod retained;
 mod run_buffer_mode;
 mod seen;
@@ -53,13 +58,18 @@ pub(crate) use empty_tables::EmptyRunTables;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
-use arena_staging::{ArenaStaging, FillTracking};
+use arena_generation::ArenaGeneration;
+use arena_staging::{ArenaStaging, FillTracking, SolidOcclusion};
 use arena_tables::ArenaTables;
-use draw_call::DrawnSegment;
+use arena_upload::ArenaUpload;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
-pub(crate) use draw_call::{ArcTrig, RunDrawCall};
+pub(crate) use draw_call::{ArcTrig, PathLayout, RunDrawCall, window_draws};
+use draw_call::{DrawnSegment, stored_sides};
 use paint::{PaintKey, painted_stops};
+#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+pub(crate) use parallel_solids::{SolidBatchPaint, SolidSlice};
+use placement_data::FoldedPlacement;
 pub(crate) use placement_data::PlacementData;
 pub(crate) use run_buffer_mode::RunBufferMode;
 use seen::{Candidates, Seen, TablesChange};
@@ -98,9 +108,18 @@ const LABELS: [&str; BUFFER_COUNT] = [
     "Run Placements",
 ];
 
-/// The tables a stored run keeps: its record bodies and curves, brushes
-/// and stops. The store tier reads its placement from its uniform.
-const STORED_TABLES: usize = 4;
+// The tables a stored run keeps: its record bodies and curves, brushes,
+// stops and the sides of its paths. The store tier reads its placement from
+// its uniform.
+const STORED_TABLES: usize = 5;
+const SIDE_TABLE: usize = 4;
+const STORED_SIZES: [usize; STORED_TABLES] = [
+    ELEMENT_SIZES[BODY_BUFFER],
+    ELEMENT_SIZES[CURVE_BUFFER],
+    ELEMENT_SIZES[BRUSH_BUFFER],
+    ELEMENT_SIZES[STOP_BUFFER],
+    size_of::<SliceSide>(),
+];
 
 /// The most versions a stored run keeps besides the one its draws bind.
 const MAX_SPARE_VERSIONS: usize = 3;
@@ -111,6 +130,9 @@ const MAX_SPARE_VERSIONS: usize = 3;
 pub(crate) struct StoredTables {
     buffer: wgpu::Buffer,
     records: [u32; 2],
+    sides: u64,
+    // Where the bodies begin behind the brushes, in vectors.
+    pub(crate) bodies_start: f32,
     bind_group: wgpu::BindGroup,
 }
 
@@ -118,6 +140,7 @@ impl StoredTables {
     pub(crate) fn binding(&self) -> ArenaBinding<'_> {
         ArenaBinding {
             records: [&self.buffer, &self.buffer],
+            sides: (&self.buffer, self.sides),
             bind_group: &self.bind_group,
             offsets: [self.records[0], self.records[1], 0, 0, 0],
         }
@@ -132,6 +155,9 @@ fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
         } else {
             wgpu::BufferUsages::VERTEX
         }
+    } else if index == BRUSH_BUFFER {
+        // The sides of the chunk's paths stand behind its brushes.
+        mode.usage() | wgpu::BufferUsages::VERTEX
     } else {
         mode.usage()
     }
@@ -159,7 +185,7 @@ pub(crate) fn segment_holds_arcs(segment: &RecordSegment) -> bool {
 /// version that frame or one in flight reads.
 pub(crate) struct StoredRun {
     tables: TableVersion,
-    spares: MappedPool<TableVersion>,
+    spares: Option<MappedPool<TableVersion>>,
     /// The mapped mode's update that last changed each chunk of each table.
     stamps: [Vec<u64>; STORED_TABLES],
     update: u64,
@@ -196,13 +222,13 @@ impl StoredRun {
         version.held = 1;
         let stamps = std::array::from_fn(|table| match context.upload {
             UploadMode::Copied => Vec::new(),
-            UploadMode::Mapped => {
+            UploadMode::Mapped(_) => {
                 vec![1; update.bytes(table).len().div_ceil(UPLOAD_CHUNK_BYTES)]
             }
         });
         let stored = Self {
             tables: version,
-            spares: MappedPool::default(),
+            spares: context.upload.pool(),
             stamps,
             update: 1,
             last_changed_frame: frame,
@@ -219,7 +245,8 @@ impl StoredRun {
     }
 
     fn bytes(&self) -> usize {
-        self.tables.bytes() + self.spares.iter().map(TableVersion::bytes).sum::<usize>()
+        let spares = self.spares.iter().flat_map(MappedPool::iter);
+        self.tables.bytes() + spares.map(TableVersion::bytes).sum::<usize>()
     }
 
     /// Notes in the stamps the chunks `update` changes and says whether
@@ -253,7 +280,7 @@ impl StoredRun {
         requests: &mut MapRequests,
     ) -> FrameCommandStats {
         let needed = stored_needs(update.tables);
-        if context.upload == UploadMode::Copied {
+        if !context.upload.is_mapped() {
             let writes = if self.tables.holds(needed) {
                 Writes::Changed
             } else {
@@ -266,11 +293,14 @@ impl StoredRun {
             return FrameCommandStats::default();
         }
         self.update += 1;
-        let mut version = match self.spares.take(context.device, Vec::pop) {
+        let Some(spares) = &mut self.spares else {
+            return FrameCommandStats::default();
+        };
+        let mut version = match spares.take(context.device, Vec::pop) {
             Some(spare) if spare.holds(needed) => spare,
             _ => {
-                if self.spares.len() >= MAX_SPARE_VERSIONS {
-                    self.spares.drop_oldest_mapping();
+                if spares.len() >= MAX_SPARE_VERSIONS {
+                    spares.drop_oldest_mapping();
                 }
                 TableVersion::new(context, needed, CapacityGrowth::Exact)
             }
@@ -282,7 +312,7 @@ impl StoredRun {
         let stats = write_version(context, recorder, &mut version, update, writes);
         version.held = self.update;
         let replaced = std::mem::replace(&mut self.tables, version);
-        self.spares.recycle(replaced, requests);
+        spares.recycle(replaced, requests);
         stats
     }
 
@@ -334,138 +364,17 @@ impl StoredRun {
 struct ArenaChunk {
     generation: usize,
     offsets: [u32; BUFFER_COUNT],
+    // Where the sides of its paths begin in the buffer of its brushes.
+    sides: u64,
 }
 
 /// The tables a chunk's draws bind.
 pub(crate) struct ArenaBinding<'a> {
     pub(crate) records: [&'a wgpu::Buffer; 2],
+    // The sides of its paths: their buffer and where they begin there.
+    pub(crate) sides: (&'a wgpu::Buffer, u64),
     pub(crate) bind_group: &'a wgpu::BindGroup,
     pub(crate) offsets: [u32; BUFFER_COUNT],
-}
-
-struct ArenaGeneration {
-    buffers: [wgpu::Buffer; BUFFER_COUNT],
-    capacities: [u64; BUFFER_COUNT],
-    /// The end of each table's placements this frame.
-    cursors: [u64; BUFFER_COUNT],
-    /// A copied generation's tables this frame, written when it is staged.
-    staged: [Vec<u8>; BUFFER_COUNT],
-    /// The binding sizes its bind group covers.
-    bindings: [u64; BUFFER_COUNT],
-    bind_group: wgpu::BindGroup,
-    arcs: bool,
-    trig_fill: Option<TrigBindings>,
-}
-
-impl MappedBuffers for ArenaGeneration {
-    fn mapped_buffers(&self) -> &[wgpu::Buffer] {
-        &self.buffers
-    }
-}
-
-impl ArenaGeneration {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        (mode, upload): (RunBufferMode, UploadMode),
-        capacities: [u64; BUFFER_COUNT],
-        bindings: [u64; BUFFER_COUNT],
-    ) -> Self {
-        let buffers = std::array::from_fn(|index| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(LABELS[index]),
-                size: capacities[index],
-                usage: upload.writable(buffer_usage(mode, index)),
-                mapped_at_creation: upload == UploadMode::Mapped,
-            })
-        });
-        let bind_group = Self::bind(device, layout, &buffers, bindings);
-        Self {
-            buffers,
-            capacities,
-            cursors: [0; BUFFER_COUNT],
-            staged: Default::default(),
-            bindings,
-            bind_group,
-            arcs: false,
-            trig_fill: None,
-        }
-    }
-
-    fn bind(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        buffers: &[wgpu::Buffer; BUFFER_COUNT],
-        bindings: [u64; BUFFER_COUNT],
-    ) -> wgpu::BindGroup {
-        let entries =
-            [(1, BRUSH_BUFFER), (2, STOP_BUFFER), (3, PLACEMENT_BUFFER)].map(|(binding, index)| {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &buffers[index],
-                        offset: 0,
-                        size: wgpu::BufferSize::new(bindings[index]),
-                    }),
-                }
-            });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Run Arena Bind Group"),
-            layout,
-            entries: &entries,
-        })
-    }
-
-    fn holds(&self, bytes: [u64; BUFFER_COUNT]) -> bool {
-        self.capacities
-            .iter()
-            .zip(bytes)
-            .all(|(capacity, bytes)| *capacity >= bytes)
-    }
-
-    fn placed(&self) -> bool {
-        self.cursors.iter().any(|cursor| *cursor > 0)
-    }
-
-    fn rebind(
-        &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        bindings: [u64; BUFFER_COUNT],
-    ) {
-        self.bind_group = Self::bind(device, layout, &self.buffers, bindings);
-        self.bindings = bindings;
-    }
-
-    /// Places `bytes` at `offset` of `table`: staged for the frame's copy,
-    /// or written where the buffer is mapped.
-    fn write(
-        &mut self,
-        table: usize,
-        offset: u64,
-        bytes: &[u8],
-        upload: UploadMode,
-    ) -> FrameCommandStats {
-        self.cursors[table] = offset + bytes.len() as u64;
-        match upload {
-            UploadMode::Copied => {
-                let staged = &mut self.staged[table];
-                staged.resize(offset as usize, 0);
-                staged.extend_from_slice(bytes);
-                FrameCommandStats::default()
-            }
-            UploadMode::Mapped => write_mapped(&self.buffers[table], offset, bytes),
-        }
-    }
-
-    /// Opens the generation for a frame.
-    fn clear(&mut self) {
-        self.arcs = false;
-        self.cursors = [0; BUFFER_COUNT];
-        for staged in &mut self.staged {
-            staged.clear();
-        }
-    }
 }
 
 /// The GPU home of every run: retained tables per command, and the
@@ -480,6 +389,7 @@ pub(crate) struct RunStore {
     empty_tables: EmptyRunTables,
     pub(crate) arena: ArenaTables,
     staging: ArenaStaging,
+    open_record_hint: usize,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],
     frame: u64,
@@ -512,10 +422,7 @@ impl RunStore {
             limits.min_uniform_buffer_offset_alignment
         })
         .max(wgpu::COPY_BUFFER_ALIGNMENT);
-        let alignment = match upload {
-            UploadMode::Copied => alignment,
-            UploadMode::Mapped => alignment.max(wgpu::MAP_ALIGNMENT),
-        };
+        let alignment = upload.alignment(alignment);
         Self {
             mode,
             upload,
@@ -531,6 +438,7 @@ impl RunStore {
                 limits.max_storage_buffer_binding_size,
             ),
             staging: ArenaStaging::default(),
+            open_record_hint: 0,
             fill_stats: false,
             scratch_stops: Vec::new(),
             strip_indices: Default::default(),
@@ -598,23 +506,26 @@ impl RunStore {
     ) {
         let start = out.len();
         for segment in run.segment_records() {
+            let key = key_for(segment);
+            let records = segment.start..segment.start + segment.count;
             let drawn = DrawnSegment {
-                key: key_for(segment),
+                key,
                 band_class: if self.mode.storage {
                     segment.band_class
                 } else {
                     0
                 },
-                records: segment.start..segment.start + segment.count,
+                sides: stored_sides(run, key, &records),
+                records,
                 occluders: segment.occluders,
                 kinds: segment.kinds,
                 arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
             };
             if !out[start..]
                 .last_mut()
-                .is_some_and(|last| last.absorb(&drawn))
+                .is_some_and(|last| last.absorb(&drawn).is_some())
             {
-                out.push(RunDrawCall::new(&drawn));
+                out.push(RunDrawCall::new(&drawn, None));
             }
         }
         self.ensure_strip_indices(device, &out[start..]);
@@ -643,10 +554,13 @@ impl RunStore {
         self.frame += 1;
         self.candidates.prune(self.frame);
         self.arena.chunks.clear();
+        self.open_record_hint = 0;
         let frame = self.frame;
         self.stored.retain(|_, run| {
-            if frame - run.last_changed_frame > IDLE_FRAMES {
-                run.spares.clear();
+            if frame - run.last_changed_frame > IDLE_FRAMES
+                && let Some(spares) = &mut run.spares
+            {
+                spares.clear();
             }
             frame - run.last_used_frame <= STORE_IDLE_FRAMES
         });
@@ -698,6 +612,7 @@ impl RunStore {
                 &generation.buffers[BODY_BUFFER],
                 &generation.buffers[CURVE_BUFFER],
             ],
+            sides: (&generation.buffers[BRUSH_BUFFER], chunk.sides),
             bind_group: &generation.bind_group,
             offsets: chunk.offsets,
         }
@@ -773,15 +688,27 @@ impl RunStore {
         (stats, fill, entry.tables.bound())
     }
 
-    pub(crate) fn open_arena(&mut self) -> usize {
+    #[inline]
+    pub(crate) fn needs_record_hint(&self) -> bool {
+        self.staging.needs_reserve() || self.arena.needs_record_hint()
+    }
+
+    pub(crate) fn open_arena(&mut self, record_hint: usize) -> usize {
         let chunk = self.arena.chunks.len();
         self.arena.chunks.push(ArenaChunk::default());
         self.staging.clear();
+        self.staging.reserve_records(record_hint);
+        self.open_record_hint = record_hint;
         chunk
     }
 
     pub(crate) fn open_arena_records(&self) -> u32 {
         self.staging.record_count()
+    }
+
+    // The records the open chunk held at its last cut.
+    pub(crate) fn cut_arena_records(&self) -> u32 {
+        self.staging.window()
     }
 
     pub(crate) fn arena_accepts(&self, chunk: usize, run: &RunDraw) -> bool {
@@ -795,10 +722,70 @@ impl RunStore {
         }
         self.staging.fits(
             self.mode,
-            1,
             run.tables().brushes().len().min(BRUSH_CHUNK),
             run.tables().stops().len().min(STOP_CHUNK),
         )
+    }
+
+    #[inline]
+    pub(crate) fn arena_accepts_solid(&self, chunk: usize) -> bool {
+        debug_assert_eq!(
+            chunk + 1,
+            self.arena.chunks.len(),
+            "only the open chunk accepts"
+        );
+        self.staging.is_empty() || self.staging.fits(self.mode, 0, 0)
+    }
+
+    #[inline(never)]
+    pub(crate) fn append_arena_solid(
+        &mut self,
+        chunk: usize,
+        solid: &SolidFillDraw,
+        (root_scale, turn, shift, skip): (f32, &SegmentTransform, [f32; 2], u32),
+        key: crate::render::ShapePipelineKey,
+        demand: (&mut PipelineDemand, &mut dyn FnMut() -> usize),
+    ) -> Appended {
+        debug_assert_eq!(
+            chunk + 1,
+            self.arena.chunks.len(),
+            "only the open chunk appends"
+        );
+        let (mode, fill_tracking) = (self.mode, self.fill_tracking());
+        let (mut body, curve) = solid.gpu_shape();
+        let staging = &mut self.staging;
+        let (placement_index, folded_offset) =
+            staging.prepare_solid_placement(&solid.placement, (root_scale, turn, shift, skip));
+        if fill_tracking == FillTracking::On {
+            let class_segments = mode.storage.then(|| band_class_segments(0));
+            let offset = folded_offset.unwrap_or(solid.placement.offset);
+            let record = SolidFillDraw::shape_record_from(&body, &curve);
+            staging
+                .fill
+                .add_record(&record, offset, root_scale, class_segments);
+        }
+        let records_start = staging.record_count();
+        if let Some(offset) = folded_offset {
+            body.rect[0] += offset.x;
+            body.rect[1] += offset.y;
+        }
+        let occlusion = if body.rect[2] * body.rect[3] < OCCLUDER_MIN_AREA {
+            SolidOcclusion::Small
+        } else {
+            SolidOcclusion::Check(solid)
+        };
+        body.placement = placement_index;
+        staging.bodies.push(body);
+        staging.curves.push(curve);
+        let newest = staging.push_solid_draw(
+            key,
+            records_start,
+            placement_index,
+            fill_tracking,
+            occlusion,
+            demand,
+        );
+        Appended { records: 1, newest }
     }
 
     fn fill_tracking(&self) -> FillTracking {
@@ -809,17 +796,21 @@ impl RunStore {
         }
     }
 
-    // Copies `run` into the open chunk and returns how many records were taken.
+    // Copies `run` into the open chunk. `oldest` gives the oldest draw since
+    // the chunk's last cut that the run may join.
     pub(crate) fn append_arena(
         &mut self,
         chunk: usize,
         run: &RunDraw,
         window: std::ops::Range<u32>,
         (root_scale, turn, shift, skip): (f32, SegmentTransform, [f32; 2], u32),
-        mut key_for: impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
-        pipelines: &mut crate::shape_pipelines::PipelineDemand,
-    ) -> u32 {
-        if STORES_RUNS && run.record_count() >= STORE_RUN_MIN_RECORDS {
+        (mut key_for, mut layout_of): (
+            impl FnMut(&RecordSegment) -> crate::render::ShapePipelineKey,
+            impl FnMut(crate::render::ShapePipelineKey) -> PathLayout,
+        ),
+        (pipelines, oldest): (&mut PipelineDemand, &mut dyn FnMut() -> usize),
+    ) -> Appended {
+        if STORES_RUNS && fills_tables(run) {
             self.note_arena_run(run);
         }
         let (from, mode, fill_tracking) = (window.start, self.mode, self.fill_tracking());
@@ -831,26 +822,26 @@ impl RunStore {
         let (staging, tables) = (&mut self.staging, run.tables());
         let (placement_index, folded_offset) =
             staging.prepare_placement(run, (root_scale, turn, shift, skip));
-        let (record_limit, mut taken, mut skipped) = (mode.arena_records(), 0u32, 0u32);
+        let (mut taken, mut skipped, mut newest) = (0u32, 0u32, 0usize);
         for segment in run.segment_records() {
             if skipped + segment.count <= from {
                 skipped += segment.count;
                 continue;
             }
-            if from + taken >= window.end || staging.bodies.len() >= record_limit {
+            if from + taken >= window.end {
                 break;
             }
             let key = key_for(segment);
+            let paths = segment.holds_paths().then(|| layout_of(key));
             let band_class = if mode.storage { segment.band_class } else { 0 };
             staging.arcs |= segment_holds_arcs(segment);
             let skip_in_segment = from.saturating_sub(skipped);
             skipped = skipped.max(from);
-            let available = (segment.count - skip_in_segment)
-                .min(window.end - (from + taken))
-                .min((record_limit - staging.bodies.len()) as u32);
+            let available = (segment.count - skip_in_segment).min(window.end - (from + taken));
             let slice_start = (segment.start + skip_in_segment) as usize;
             let slice_end = slice_start + available as usize;
-            let records_start = staging.bodies.len() as u32;
+            let records_start = staging.record_count();
+            let sides_start = paths.map(|_| staging.side_count());
             let segment_start = taken;
             let mut stopped = false;
             if let Some(fold_offset) = folded_offset {
@@ -858,57 +849,48 @@ impl RunStore {
                 let opts = (mode.storage, fill_tracking, placement_index);
                 staging.extend_folded(tables, slice_start..slice_end, target, opts);
                 taken += available;
-            } else if segment.brushes <= 1 && fill_tracking == FillTracking::Off {
+            } else if paths.is_none() && segment.brushes <= 1 && fill_tracking == FillTracking::Off
+            {
                 staging.extend_plain(tables, slice_start..slice_end, placement_index);
                 taken += available;
             } else {
-                let class_segments = mode
-                    .storage
-                    .then(|| band_class_segments(segment.band_class));
-                for index in slice_start..slice_end {
-                    let mut body = tables.shapes.bodies()[index];
-                    if body.brush != 0 {
-                        let Some(mapped) = staging.map_brush(
-                            tables,
-                            &run.placement,
-                            mode,
-                            (body.brush - 1) as usize,
-                        ) else {
-                            stopped = true;
-                            break;
-                        };
-                        body.brush = mapped;
-                    }
-                    body.placement = placement_index;
-                    staging.bodies.push(body);
-                    staging.curves.push(tables.shapes.curves()[index]);
-                    if fill_tracking == FillTracking::On {
-                        staging.fill.add_record(
-                            &tables.shapes.get(index).expect("recorded shape index"),
-                            run.placement.offset,
-                            root_scale,
-                            class_segments,
-                        );
-                    }
-                    taken += 1;
-                }
+                let room = staging.extend_brushed(
+                    run,
+                    slice_start..slice_end,
+                    (root_scale, band_class, paths),
+                    (mode, fill_tracking, placement_index),
+                );
+                stopped = room < available;
+                taken += room;
             }
             if taken > segment_start {
-                let drawn = DrawnSegment::of(
+                let drawn = DrawnSegment {
                     key,
                     band_class,
-                    records_start..staging.record_count(),
-                    segment,
-                    ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
+                    records: records_start..staging.record_count(),
+                    sides: sides_start.map_or(0..0, |start| start..staging.side_count()),
+                    occluders: segment.occluders,
+                    kinds: segment.kinds,
+                    arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
+                };
+                // The run's own shapes may overlap: a later segment stays
+                // behind none of them.
+                let draw = staging.push_draw(
+                    &drawn,
+                    placement_index,
+                    fill_tracking,
+                    (&mut *pipelines, &mut || oldest().max(newest)),
                 );
-                staging.push_draw(&drawn, placement_index, fill_tracking);
-                pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, segment));
+                newest = newest.max(draw);
             }
             if stopped || available < segment.count - skip_in_segment {
                 break;
             }
         }
-        taken
+        Appended {
+            records: taken,
+            newest,
+        }
     }
 
     pub(crate) fn recolor_last_arena_body(&mut self, color: [f32; 4]) {
@@ -918,8 +900,9 @@ impl RunStore {
     }
 
     pub(crate) fn arena_mesh_records(
-        &self,
+        &mut self,
     ) -> (crate::mesh_fallback::MeshRecords<'_>, &[PlacementData]) {
+        self.staging.lay_in_order();
         let staging = &self.staging;
         (
             crate::mesh_fallback::MeshRecords {
@@ -927,6 +910,7 @@ impl RunStore {
                 curves: &staging.curves,
                 brushes: &staging.brushes,
                 stops: &staging.stops,
+                sides: &staging.sides,
             },
             &staging.placements,
         )
@@ -956,6 +940,7 @@ impl RunStore {
         );
         self.arena.chunks.pop();
         self.staging.clear();
+        self.open_record_hint = 0;
     }
 
     pub(crate) fn close_arena(
@@ -964,25 +949,39 @@ impl RunStore {
         chunk: usize,
         out: &mut Vec<RunDrawCall>,
     ) -> Option<ShapeFill> {
+        let record_hint = std::mem::take(&mut self.open_record_hint);
         if self.staging.is_empty() {
             return None;
         }
         self.cut_arena(device, chunk, out);
-        let placed = self.arena.place(
-            device,
-            &self.layout,
-            [
-                bytemuck::cast_slice(&self.staging.bodies),
-                bytemuck::cast_slice(&self.staging.curves),
-                bytemuck::cast_slice(&self.staging.brushes),
-                bytemuck::cast_slice(&self.staging.stops),
-                bytemuck::cast_slice(&self.staging.placements),
-            ],
-        );
+        let placed = self
+            .arena
+            .place(device, &self.layout, &self.staging.tables(), record_hint);
         self.arena.generations[placed.generation].arcs |= self.staging.arcs;
         self.arena.chunks[chunk] = placed;
         self.fill_stats.then_some(self.staging.fill)
     }
+}
+
+// What the open chunk took of a run: the count of its records, and the newest
+// of the chunk's draws since the last cut that holds one.
+pub(crate) struct Appended {
+    pub(crate) records: u32,
+    pub(crate) newest: usize,
+}
+
+// Whether `run` holds enough for tables of its own.
+#[inline]
+fn fills_tables(run: &RunDraw) -> bool {
+    run.weight() >= STORE_RUN_MIN_WEIGHT
+}
+
+#[inline]
+fn table_index(index: usize) -> u32 {
+    let Ok(index) = u32::try_from(index) else {
+        panic!("a run's tables fit in u32");
+    };
+    index
 }
 
 pub(crate) fn run_has_shapes(run: &RunDraw) -> bool {

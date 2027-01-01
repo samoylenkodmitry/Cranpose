@@ -6,19 +6,25 @@ pub mod draw_scope_text;
 mod hyphenation;
 pub(crate) mod layout_cache;
 mod layout_input;
+mod layout_source;
 /// Text measurement, line wrapping and cursor hit testing.
 pub mod measure;
+mod measure_queries;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
+mod retired_strings;
 mod returning_texts;
 mod scaled_drawing;
 pub(crate) mod shared_plain_text;
 mod shared_text;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+mod short_ascii;
 mod short_plain_interner;
 #[cfg(any(test, feature = "test-helpers"))]
 mod test_fonts;
 pub(crate) mod text_frame;
 mod text_key;
+mod text_metrics;
 
 pub use annotated_string::{
     AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, SpanBoundaries,

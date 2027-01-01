@@ -1,5 +1,5 @@
 // End-to-end tests for `CRANPOSE_SHADER_MANIFEST` loading, captured pipeline
-// records (`CPF2`/`CPV1` + `RSP5`) decoding, module classification, strict mode,
+// records (`CPF3`/`CPV1` + `RSP5`) decoding, module classification, strict mode,
 // and offline SPIR-V / WebGPU WGSL / Apple Metal `MTLBinaryArchive` generation.
 
 use std::{
@@ -65,9 +65,9 @@ fn encode_rsp5_shaders(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
     out
 }
 
-fn encode_cpf2(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
+fn encode_first_screen(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(b"CPF2");
+    out.extend_from_slice(b"CPF3");
     out.extend_from_slice(b"CPKEY003");
     out.push(1); // backend
     out.extend_from_slice(&1280u32.to_le_bytes());
@@ -76,7 +76,7 @@ fn encode_cpf2(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
     out
 }
 
-fn encode_cpv1(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
+fn encode_visited(entries: &[(u64, &[(&str, f64)])]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"CPV1");
     out.extend_from_slice(b"CPKEY003");
@@ -121,11 +121,11 @@ fn write_sample_manifest_fixture(dir: &std::path::Path) -> (PathBuf, PathBuf, u6
     specialize_liquid_glass(&mut glass_shader);
     let unknown_hash = 0xdead_beef_cafe_babe_u64;
 
-    let mut records = encode_cpf2(&[
+    let mut records = encode_first_screen(&[
         (standalone_hash, &[("GAIN", 2.5)]),
         (glass_hash, glass_shader.overrides()),
     ]);
-    records.extend_from_slice(&encode_cpv1(&[
+    records.extend_from_slice(&encode_visited(&[
         (prelude_full_hash, &[("SHIFT", 0.25)]),
         (unknown_hash, &[("UNUSED", 1.0)]),
     ]));
@@ -136,7 +136,7 @@ fn write_sample_manifest_fixture(dir: &std::path::Path) -> (PathBuf, PathBuf, u6
     assert_eq!(
         parsed.len(),
         4,
-        "expected 4 unique captured shader variants across CPF2 + CPV1"
+        "expected 4 unique captured shader variants across CPF3 + CPV1"
     );
 
     let manifest = ShaderManifest {

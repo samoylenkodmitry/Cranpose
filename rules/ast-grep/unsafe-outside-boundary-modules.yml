@@ -56,10 +56,15 @@ ignores:
   - crates/cranpose-services/src/video_decoder/media_foundation_transform.rs
   - crates/cranpose-services/src/video_decoder/pixel_buffer.rs
   - crates/cranpose-services/src/video_decoder/vaapi_capabilities.rs
+  - crates/cranpose-services/src/video_decoder/vaapi_exit.rs
   - crates/cranpose-services/src/video_decoder/vaapi_loader.rs
   - crates/cranpose-services/src/video_decoder/video_toolbox.rs
   - crates/cranpose-services/src/video_decoder/video_toolbox_capabilities.rs
   - crates/cranpose-services/src/video_decoder/web_frame.rs
+  - crates/cranpose-services/src/video_encoder/linux_encoder.rs
+  - crates/cranpose-services/src/video_encoder/media_codec.rs
+  - crates/cranpose-services/src/video_encoder/media_foundation.rs
+  - crates/cranpose-services/src/video_encoder/video_toolbox.rs
   - crates/cranpose-xr/src/android_main.rs
   - crates/cranpose-xr/src/openxr/clock/performance_counter.rs
   - crates/cranpose-xr/src/openxr/clock/timespec.rs
@@ -87,23 +92,17 @@ ignores:
   - crates/cranpose-xr/src/openxr/tracking/system_queries.rs
   - crates/cranpose/src/android/accessibility.rs
   - crates/cranpose/src/android/aeabi_memory.rs
-  - crates/cranpose/src/android/app_update.rs
-  - crates/cranpose/src/android/camera.rs
   - crates/cranpose/src/android/display_timing.rs
+  - crates/cranpose/src/android/drag_and_drop.rs
   - crates/cranpose/src/android_entry.rs
   - crates/cranpose/src/android/file_picker.rs
   - crates/cranpose/src/android/frame_rate.rs
   - crates/cranpose/src/android/frame_telemetry.rs
   - crates/cranpose/src/android/hardware_buffer_device.rs
   - crates/cranpose/src/android/hardware_buffer_image.rs
-  - crates/cranpose/src/android/heart_rate.rs
-  - crates/cranpose/src/android/device_auth.rs
   - crates/cranpose/src/android/device_motion.rs
   - crates/cranpose/src/android/host.rs
-  - crates/cranpose/src/android/input_method.rs
   - crates/cranpose/src/android/jni.rs
-  - crates/cranpose/src/android/media.rs
-  - crates/cranpose/src/android/microphone_standby.rs
   - crates/cranpose/src/android/network_request.rs
   - crates/cranpose/src/android/perf_hint.rs
   - crates/cranpose/src/android/permissions.rs
@@ -111,31 +110,38 @@ ignores:
   - crates/cranpose/src/android/process.rs
   - crates/cranpose/src/android/raw_device.rs
   - crates/cranpose/src/android/purchases.rs
-  - crates/cranpose/src/android/screen_capture.rs
   - crates/cranpose/src/android/services.rs
   - crates/cranpose/src/android/surface.rs
   - crates/cranpose/src/android_symbols.rs
   - crates/cranpose/src/android/text_input.rs
   - crates/cranpose/src/android/vsync.rs
-  - crates/cranpose/src/android/wearable.rs
   - crates/cranpose/src/android/writable_folder.rs
   - crates/cranpose/src/android/ycbcr_converter.rs
   - crates/cranpose/src/android/ycbcr_pipeline.rs
+  - crates/cranpose/src/apple/app_icon.rs
   - crates/cranpose/src/apple/audio_session.rs
+  - crates/cranpose/src/apple/call_ui.rs
   - crates/cranpose/src/apple/camera.rs
+  - crates/cranpose/src/apple/contacts.rs
+  - crates/cranpose/src/apple/media_route.rs
   - crates/cranpose/src/apple/media_source.rs
   - crates/cranpose/src/apple/nv12_converter.rs
   - crates/cranpose/src/apple/microphone.rs
   - crates/cranpose/src/apple/device_auth.rs
   - crates/cranpose/src/apple/device_motion.rs
+  - crates/cranpose/src/apple/location.rs
   - crates/cranpose/src/apple/network.rs
+  - crates/cranpose/src/apple/passkeys.rs
   - crates/cranpose/src/apple/screen_capture.rs
+  - crates/cranpose/src/apple/speech.rs
   - crates/cranpose/src/apple/now_playing.rs
   - crates/cranpose/src/android/media_session.rs
+  - crates/cranpose/src/android/player_display.rs
   - crates/cranpose/src/android/player_extractor.rs
   - crates/cranpose/src/apple/player.rs
   - crates/cranpose/src/apple/player_media.rs
   - crates/cranpose/src/apple/player_route.rs
+  - crates/cranpose/src/apple/player_source.rs
   - crates/cranpose/src/apple/wearable.rs
   - crates/cranpose/src/desktop/accessibility.rs
   - crates/cranpose/src/desktop/media_controls/macos.rs
@@ -150,6 +156,7 @@ ignores:
   - crates/cranpose/src/ios/clipboard.rs
   - crates/cranpose/src/ios/display_link.rs
   - crates/cranpose/src/ios/downloads.rs
+  - crates/cranpose/src/ios/drag_and_drop.rs
   - crates/cranpose/src/ios/file_picker.rs
   - crates/cranpose/src/ios/hardware_keys.rs
   - crates/cranpose/src/ios/host.rs
@@ -163,9 +170,11 @@ ignores:
   - crates/cranpose/src/ios/scene.rs
   - crates/cranpose/src/ios/share_sheet.rs
   - crates/cranpose/src/ios/storage.rs
+  - crates/cranpose/src/ios/theme.rs
   - crates/cranpose/src/ios/touch_clock.rs
   - crates/cranpose/src/ios/uri_handler.rs
   - crates/cranpose/src/ios/writable_folder.rs
+  - crates/cranpose/src/desktop/macos_clipboard.rs
   - crates/cranpose/src/desktop/macos_cursor.rs
   - crates/cranpose/src/desktop/macos_menu.rs
   - crates/cranpose/src/desktop/macos_open.rs
@@ -178,6 +187,7 @@ ignores:
   - crates/cranpose/src/desktop/windows_cursor.rs
   - crates/cranpose/src/desktop/windows_menu.rs
   - crates/cranpose/src/desktop/windows_screen_capture.rs
+  - crates/cranpose/src/desktop/x11_compose_table.rs
   - crates/cranpose/src/linux/player_demux.rs
   - crates/cranpose/src/linux/player_ffmpeg.rs
   - crates/cranpose/src/linux/video_converter.rs

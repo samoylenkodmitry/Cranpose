@@ -125,16 +125,7 @@ fn attach_clipboard_listeners(
         let app = Rc::clone(app);
         let request_frame = Rc::clone(request_frame);
         let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Some(data) = event.clipboard_data()
-                && let Ok(text) = data.get_data("text/plain")
-                && !text.is_empty()
-                && let Ok(mut app_mut) = app.try_borrow_mut()
-            {
-                if app_mut.on_paste(&text) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
+            super::paste::handle(&event, &app, &request_frame);
         }) as Box<dyn FnMut(_)>);
         document.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref())?;
         closure.forget();

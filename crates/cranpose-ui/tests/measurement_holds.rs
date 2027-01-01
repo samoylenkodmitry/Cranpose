@@ -12,7 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::rememberMutableStateOf;
 use cranpose_ui::{
-    AlignmentLines, Box, BoxSpec, Constraints, LayoutTree, Modifier, Row, RowSpec, Size, Text,
+    AlignmentLines, Box, BoxSpec, Constraints, Density, LayoutTree, LinearArrangement, Modifier,
+    Row, RowSpec, Size, Text, density::ProvideDensity,
 };
 use cranpose_ui_layout::{ConstraintsHold, Measurables, MeasurePolicy, MeasureScope};
 
@@ -420,4 +421,155 @@ fn a_changed_child_of_the_same_size_takes_the_new_room_of_its_kept_parents() {
         }
     }
     assert!(stale.is_empty(), "stale widths: {stale:?}");
+}
+
+// Room as wide as a padded glyph leaves the glyph less than its own width
+// where the sum of the two rounded down: the kept measurement and a fresh one
+// then differ in the last bit.
+#[test]
+fn a_padded_layout_in_room_of_its_own_size_lays_out_as_a_fresh_one() {
+    const DENSITY: f32 = 2.625;
+    let glyph = || Glyph {
+        baselines: Baselines::None,
+        holds: true,
+        runs: Rc::new(Cell::new(0)),
+    };
+    let screen = |padding: f32, glyph: Glyph| {
+        ProvideDensity(Density::new(DENSITY, 1.0), move || {
+            Box(
+                Modifier::empty()
+                    .padding(padding)
+                    .content_description("padded"),
+                BoxSpec::default(),
+                move || {
+                    cranpose_ui::Layout(
+                        Modifier::empty().content_description("glyph"),
+                        glyph.clone(),
+                        || {},
+                    );
+                },
+            );
+        });
+    };
+    let mut differences = Vec::new();
+    for pixels in 1..=64_u8 {
+        let padding = f32::from(pixels) / DENSITY;
+        let kept_glyph = glyph();
+        let mut kept = cranpose_ui::run_test_composition(move || {
+            screen(padding, kept_glyph.clone());
+        });
+        let own = rect(
+            &layout_composition(&mut kept, Size::new(400.0, 400.0)),
+            "padded",
+        );
+        let room = Size::new(own.2, own.3);
+        let mut fresh = cranpose_ui::run_test_composition(move || screen(padding, glyph()));
+        let kept = rect(&layout_composition(&mut kept, room), "glyph");
+        let fresh = rect(&layout_composition(&mut fresh, room), "glyph");
+        if kept != fresh {
+            differences.push(format!("{pixels} px: {kept:?}, fresh {fresh:?}"));
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}
+
+#[test]
+fn a_spaced_row_keeps_its_measurement_at_its_exact_width() {
+    let runs = Rc::new(Cell::new(0));
+    let first = Glyph {
+        baselines: Baselines::None,
+        holds: true,
+        runs: Rc::clone(&runs),
+    };
+    let second = Glyph {
+        baselines: Baselines::None,
+        holds: true,
+        runs: Rc::clone(&runs),
+    };
+    let state = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let width = rememberMutableStateOf(|| 150.0_f32);
+        slot.set(Some(width));
+        let first = first.clone();
+        let second = second.clone();
+        Box(
+            Modifier::empty().width_in(0.0, width.get()),
+            BoxSpec::default(),
+            move || {
+                let first = first.clone();
+                let second = second.clone();
+                Row(
+                    Modifier::empty(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::spaced_by(12.0)),
+                    move || {
+                        cranpose_ui::Layout(
+                            Modifier::empty().content_description("first"),
+                            first.clone(),
+                            || {},
+                        );
+                        cranpose_ui::Layout(
+                            Modifier::empty().content_description("second"),
+                            second.clone(),
+                            || {},
+                        );
+                    },
+                );
+            },
+        );
+    });
+    let width = state.get().expect("width state");
+    // Two 40-wide glyphs separated by 12 dp take 92 dp total. Shrinking to
+    // 92 dp (exact fit, below 92 + 12) must reuse the held measurement;
+    // shrinking below 92 dp must remeasure the second child (3 total).
+    for (limit, expected_runs) in [(150.0, 2), (96.0, 2), (92.0, 2), (91.0, 3)] {
+        width.set(limit);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let layout = layout_composition(&mut composition, VIEWPORT);
+        assert_eq!(
+            runs.get(),
+            expected_runs,
+            "spaced row at max width {limit} should have {expected_runs} child measures"
+        );
+        let fresh_runs = Rc::new(Cell::new(0));
+        let fresh_glyph = Glyph {
+            baselines: Baselines::None,
+            holds: true,
+            runs: fresh_runs,
+        };
+        let mut fresh = cranpose_ui::run_test_composition(move || {
+            let fresh_glyph = fresh_glyph.clone();
+            Box(
+                Modifier::empty().width_in(0.0, limit),
+                BoxSpec::default(),
+                move || {
+                    let fresh_glyph = fresh_glyph.clone();
+                    Row(
+                        Modifier::empty(),
+                        RowSpec::new().horizontal_arrangement(LinearArrangement::spaced_by(12.0)),
+                        move || {
+                            cranpose_ui::Layout(
+                                Modifier::empty().content_description("first"),
+                                fresh_glyph.clone(),
+                                || {},
+                            );
+                            cranpose_ui::Layout(
+                                Modifier::empty().content_description("second"),
+                                fresh_glyph.clone(),
+                                || {},
+                            );
+                        },
+                    );
+                },
+            );
+        });
+        let fresh = layout_composition(&mut fresh, VIEWPORT);
+        for tag in ["first", "second"] {
+            assert_eq!(
+                rect(&layout, tag),
+                rect(&fresh, tag),
+                "spaced row child {tag} at max width {limit} should match fresh layout"
+            );
+        }
+    }
 }

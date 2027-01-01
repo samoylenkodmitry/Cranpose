@@ -249,10 +249,12 @@ pub(crate) enum ShownRecorded {
 // recorded at, so resizes keep valid `Shown` entries without re-walking them.
 const SHOWN_CHUNK_MASK_WORDS: usize = 8;
 
+pub(crate) type ShownChunkMask = [u64; SHOWN_CHUNK_MASK_WORDS];
+
 #[derive(Default)]
 pub(crate) struct ShownChunks {
     setting: Option<((u32, u32), f32)>,
-    slot_mask: [u64; SHOWN_CHUNK_MASK_WORDS],
+    slot_mask: ShownChunkMask,
     chunks: HashMap<RecordRef, RetainedChunkKey>,
 }
 
@@ -267,9 +269,19 @@ impl ShownChunks {
     }
 
     #[inline]
-    fn may_hold(&self, record: RecordRef) -> bool {
+    pub(crate) fn slot_mask(&self) -> &ShownChunkMask {
+        &self.slot_mask
+    }
+
+    #[inline]
+    pub(crate) fn mask_may_hold(mask: &ShownChunkMask, record: RecordRef) -> bool {
         let (word, bit) = Self::slot_bit(record);
-        (self.slot_mask[word] & bit) != 0
+        (mask[word] & bit) != 0
+    }
+
+    #[inline]
+    fn may_hold(&self, record: RecordRef) -> bool {
+        Self::mask_may_hold(&self.slot_mask, record)
     }
 
     pub(crate) fn begin(
@@ -303,7 +315,7 @@ impl ShownChunks {
         }
     }
 
-    pub(crate) fn remove_written(&mut self, shown: &[crate::collect::ShownRecord]) {
+    pub(crate) fn remove_written(&mut self, shown: &[crate::target_state::ShownRecord]) {
         for record in shown {
             if self.may_hold(record.record) {
                 self.remove_present(record.record);

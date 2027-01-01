@@ -2,11 +2,14 @@
 script first in its head, hears the lines the script posts back, and tells a
 run waiting on a page what that page said when it failed or stayed silent."""
 
+import gzip
+import os
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -17,10 +20,19 @@ from browser import BrowserServer  # noqa: E402
 
 PAGE = '<!doctype html>\n<html><head><meta charset="utf-8"><title>app</title></head><body>app</body></html>'
 
+CODE = b'\0asm' + b'local.get 0 ' * 400
+
 
 def fetch(server, path):
-    with urllib.request.urlopen(f'{server.base}{path}') as response:
-        return response.read().decode(), response.headers
+    body, headers = fetch_bytes(server, path)
+    return body.decode(), headers
+
+
+def fetch_bytes(server, path, **headers):
+    request = urllib.request.Request(f'{server.base}{path}',
+                                     headers={name.replace('_', '-'): value for name, value in headers.items()})
+    with urllib.request.urlopen(request) as response:
+        return response.read(), response.headers
 
 
 def post(server, text):
@@ -34,6 +46,9 @@ class BrowserServerTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / 'app').mkdir()
         (Path(folder.name) / 'app' / 'index.html').write_text(PAGE)
+        self.code = Path(folder.name) / 'app' / 'app.wasm'
+        self.code.write_bytes(CODE)
+        (Path(folder.name) / 'app' / 'photo.png').write_bytes(CODE)
         self.server = BrowserServer(Path(folder.name))
         self.addCleanup(self.server.server.server_close)
         self.addCleanup(self.server.server.shutdown)
@@ -47,6 +62,31 @@ class BrowserServerTest(unittest.TestCase):
                          "a page's second start takes its files from the browser's cache")
         script, _ = fetch(self.server, '/__perf.js')
         self.assertIn('sendBeacon', script)
+
+    def test_a_browser_that_takes_gzip_gets_the_compressed_file_under_its_own_type(self):
+        body, headers = fetch_bytes(self.server, '/app/app.wasm?tier=8', Accept_Encoding='gzip, deflate, br')
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertEqual(headers['Content-Type'], 'application/wasm', 'the browser compiles it while it arrives')
+        self.assertEqual(headers['Cache-Control'], 'max-age=3600')
+        self.assertEqual(int(headers['Content-Length']), len(body))
+        self.assertLess(len(body), len(CODE))
+        self.assertEqual(gzip.decompress(body), CODE)
+        with self.assertRaises(urllib.error.HTTPError) as unchanged:
+            fetch_bytes(self.server, '/app/app.wasm', Accept_Encoding='gzip',
+                        If_Modified_Since=headers['Last-Modified'])
+        unchanged.exception.close()
+        self.assertEqual(unchanged.exception.code, 304)
+
+    def test_other_browsers_and_files_get_the_bytes_of_the_disk(self):
+        for path, accepted in [('/app/app.wasm', 'identity'), ('/app/photo.png', 'gzip')]:
+            body, headers = fetch_bytes(self.server, path, Accept_Encoding=accepted)
+            self.assertIsNone(headers['Content-Encoding'], path)
+            self.assertEqual(body, CODE, path)
+        rebuilt = CODE + b'rebuilt'
+        self.code.write_bytes(rebuilt)
+        os.utime(self.code, (1, 1))
+        body, headers = fetch_bytes(self.server, '/app/app.wasm', Accept_Encoding='gzip')
+        self.assertEqual(body, rebuilt, 'a file written after the server started')
 
     def test_a_line_is_heard_with_the_time_it_arrived(self):
         since = self.server.mark()

@@ -26,13 +26,24 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::jni::call_cranpose_class;
+use super::jni::{CachedClass, call_cranpose_class, natives};
+use crate::capabilities::Backend;
 
-const NETWORK_REQUEST_CLASS: &str = "dev/cranpose/android/CranposeNetworkRequest";
+static NETWORK_REQUEST_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeNetworkRequest",
+    natives! {
+        fn native_on_available(id: jlong, handle: jlong, interface_name: JString, interface_index: jint, addresses: JString, downstream_kbps: jint, upstream_kbps: jint);
+        fn native_on_lost(id: jlong);
+        fn native_on_unavailable(id: jlong);
+    },
+);
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_network_requester(Arc::new(AndroidNetworkRequester { app }));
-}
+#[doc(hidden)]
+pub const NETWORK_REQUEST: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_network_requester(Arc::new(AndroidNetworkRequester { app }));
+    }
+});
 
 struct AndroidNetworkRequester {
     app: android_activity::AndroidApp,
@@ -52,7 +63,7 @@ fn transport_code(transport: NetworkTransport) -> jint {
 impl NetworkRequester for AndroidNetworkRequester {
     fn request(&self, id: NetworkRequestId, request: NetworkRequest) -> Result<(), String> {
         let taken =
-            call_cranpose_class(&self.app, NETWORK_REQUEST_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &NETWORK_REQUEST_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeRequestNetwork"),
@@ -75,7 +86,7 @@ impl NetworkRequester for AndroidNetworkRequester {
 
     fn release(&self, id: NetworkRequestId) {
         let released =
-            call_cranpose_class(&self.app, NETWORK_REQUEST_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &NETWORK_REQUEST_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeReleaseNetwork"),
@@ -118,11 +129,8 @@ fn request_id(id: jlong) -> NetworkRequestId {
     NetworkRequestId::new(id.cast_unsigned())
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNetworkRequest_nativeOnAvailable<
-    'local,
->(
+// The Java declaration sets the arguments.
+extern "system" fn native_on_available<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     id: jlong,
@@ -155,22 +163,10 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNetworkRequest_n
     publish_network_request_state(request_id(id), NetworkRequestState::Available(network));
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNetworkRequest_nativeOnLost(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    id: jlong,
-) {
+fn native_on_lost(_env: EnvUnowned<'_>, _class: JClass<'_>, id: jlong) {
     publish_network_request_state(request_id(id), NetworkRequestState::Lost);
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeNetworkRequest_nativeOnUnavailable(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    id: jlong,
-) {
+fn native_on_unavailable(_env: EnvUnowned<'_>, _class: JClass<'_>, id: jlong) {
     publish_network_request_state(request_id(id), NetworkRequestState::Unavailable);
 }

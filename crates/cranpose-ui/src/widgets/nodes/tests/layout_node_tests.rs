@@ -7,7 +7,10 @@ use cranpose_ui_layout::{Constraints, Measurables, MeasureResult, MeasureScope};
 use super::*;
 use crate::{
     MovedSceneNode,
-    widgets::nodes::{LayoutCells, layout_node_registry::layout_node_registry_stats},
+    widgets::nodes::{
+        LayoutCells,
+        layout_node_registry::{layout_node_registry_stats, register_layout_node},
+    },
 };
 
 /// The node that places the nodes of these tests.
@@ -604,10 +607,9 @@ fn a_filled_shell_of_a_virtual_node_is_a_plain_node() {
     let mut shell = LayoutNode::new_virtual();
     shell.prepare_for_recycle();
     assert!(shell.is_virtual(), "a shell keeps the kind of its node");
-    shell.fill(
+    shell.fill_pooled(
         crate::widgets::held_policy::StoredMeasurePolicy::from_rc(Rc::new(TestMeasurePolicy)),
         LayoutEnvironment::default(),
-        RecyclableShell::Pooled,
     );
     shell.apply_modifier(&Modifier::empty(), None, ModifierApply::Fill);
     let made = fresh_node();

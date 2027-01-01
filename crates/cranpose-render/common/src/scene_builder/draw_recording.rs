@@ -1,14 +1,14 @@
-use std::{hash::Hasher, ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc};
 
 use cranpose_core::{NodeId, RecordId};
 use cranpose_ui::{BackgroundDraw, Color, DrawCommand, Point, Rect, Size};
 use cranpose_ui_graphics::{
-    CommandRecording, CornerRadii, DrawGroup, DrawPlacement, FxHasher, GraphicsLayer, RecordLane,
+    CommandRecording, CornerRadii, DrawGroup, DrawPlacement, GraphicsLayer, RecordLane,
 };
 
 use super::{
     HeadKind, LayerHead, assign_layer,
-    text_node::{TextNodeParts, refresh_text_node, text_node_from_parts},
+    text_node::{TextNodeParts, add_text_from_parts, refresh_text_node},
 };
 use crate::{
     graph::{CachePolicy, DrawCommandId, DrawRunNode, IsolationReasons, PrimitivePhase},
@@ -574,51 +574,60 @@ fn draw_segments(store: &mut SceneStore, record: RecordId, item: Item, segments:
 
 // The item of a background's shapes: the shape item in its place, which
 // keeps its shapes while their print stays, or a new one.
-#[inline]
-fn update_reused_background(
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn update_reused_background_shape(
     store: &mut SceneStore,
     record: RecordId,
     item: Item,
-    background: &BackgroundDraw,
-    size: Size,
+    shape: (Rect, Option<CornerRadii>),
+    color: Color,
 ) -> Item {
-    let shape = background.shape_in(size);
-    let print = background_print(shape, background.color());
-    if store.shapes_print(item) != print {
-        store.redraw_shapes(record, item, print, |recorder| {
-            background.record(shape, recorder);
-        });
-    }
-    item
+    store.update_background_shapes(record, item, shape.0, shape.1, color)
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(super) fn background_shape_item(
+    store: &mut SceneStore,
+    own: &mut OwnDraws<'_>,
+    shape: (Rect, Option<CornerRadii>),
+    color: Color,
+) -> Item {
+    match own.take(store, |_, item| item.kind() == ItemKind::Shape) {
+        Some((record, item)) => update_reused_background_shape(store, record, item, shape, color),
+        None => store.add_background_shapes(shape, color).0,
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(super) fn background_shape_item_with_coverage(
+    store: &mut SceneStore,
+    own: &mut OwnDraws<'_>,
+    shape: (Rect, Option<CornerRadii>),
+    color: Color,
+) -> (Item, Option<Rect>) {
+    let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
+        return store.add_background_shapes(shape, color);
+    };
+    let item = update_reused_background_shape(store, record, item, shape, color);
+    #[cfg(feature = "window-damage")]
+    let coverage = store.shapes_coverage(item);
+    #[cfg(not(feature = "window-damage"))]
+    let coverage = None;
+    (item, coverage)
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn background_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
     background: &BackgroundDraw,
     size: Size,
 ) -> Item {
-    match own.take(store, |_, item| item.kind() == ItemKind::Shape) {
-        Some((record, item)) => update_reused_background(store, record, item, background, size),
-        None => add_background_with_coverage(store, background, size).0,
-    }
-}
-
-pub(super) fn background_item_with_coverage(
-    store: &mut SceneStore,
-    own: &mut OwnDraws<'_>,
-    background: &BackgroundDraw,
-    size: Size,
-) -> (Item, Option<Rect>) {
-    let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
-        return add_background_with_coverage(store, background, size);
-    };
-    let item = update_reused_background(store, record, item, background, size);
-    #[cfg(feature = "window-damage")]
-    let coverage = store.shapes_coverage(item);
-    #[cfg(not(feature = "window-damage"))]
-    let coverage = None;
-    (item, coverage)
+    background_shape_item(store, own, background.shape_in(size), background.color())
 }
 
 // The item that draws `command`, recorded now. The run that drew the
@@ -686,10 +695,10 @@ fn command_item(
 pub(super) fn text_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
-    parts: &TextNodeParts,
+    parts: &mut TextNodeParts,
 ) -> Option<Item> {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
-        return text_node_from_parts(parts).map(|text| store.add_text(text));
+        return add_text_from_parts(store, parts);
     };
     if refresh_text_node(store.text_mut(record, item), parts) {
         return Some(item);
@@ -705,44 +714,6 @@ fn opens_group(recording: &CommandRecording, segments: &Range<u32>) -> bool {
         && recording
             .segments_in(segments)
             .any(|segment| segment.lane == RecordLane::GroupStart)
-}
-
-// The item of a background's shapes, recorded into the store's chunks
-// unless the item the node drew them in before gives them back.
-#[inline(never)]
-pub(super) fn add_background_with_coverage(
-    store: &mut SceneStore,
-    background: &BackgroundDraw,
-    size: Size,
-) -> (Item, Option<Rect>) {
-    let shape = background.shape_in(size);
-    let color = background.color();
-    let print = background_print(shape, color);
-    store.add_background_shapes(print, shape.0, shape.1, color)
-}
-
-// A hash of a background's shape: its rect, its corners when they are
-// round, and its color. Two numbers take one word: a fold of a word costs a
-// 32-bit target several multiplies.
-fn background_print(
-    (rect, radii): (Rect, Option<CornerRadii>),
-    Color(red, green, blue, alpha): Color,
-) -> u64 {
-    let pair = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
-    let mut print = FxHasher::default();
-    for word in [
-        pair(rect.x, rect.y),
-        pair(rect.width, rect.height),
-        pair(red, green),
-        pair(blue, alpha),
-    ] {
-        print.write_u64(word);
-    }
-    if let Some(radii) = radii {
-        print.write_u64(pair(radii.top_left, radii.top_right));
-        print.write_u64(pair(radii.bottom_right, radii.bottom_left));
-    }
-    print.finish()
 }
 
 // Records `command`, the command `id`, anew into storage its kept

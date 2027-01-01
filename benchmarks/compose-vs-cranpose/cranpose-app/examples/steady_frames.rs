@@ -10,17 +10,17 @@
 //!
 //! The layout comes from the app's own command line, as on a desktop
 //! (`--scenario=feed --speed=12000 --fcols=4 --ui=0.3`), in the 1280 by 820
-//! point window of the desktop apps at `--density` (default 2). The run
-//! starts the app with its first frame in `start`, steps `--warmup` frames,
-//! then counts `--frames` frames in `steady_frames`; the gate's script sets
-//! both. It prints one line of counts: the start's `malloc`, `realloc` and
-//! `free` calls, the bytes its reallocs kept and the nodes it left, then
-//! those of the counted frames.
+//! point window of the desktop apps at `--density` (default 2) and
+//! `--font-scale` (default 1). The run starts the app with its first frame in
+//! `start`, steps `--warmup` frames, then counts `--frames` frames in
+//! `steady_frames`; the gate's script sets both. It prints one line of
+//! counts: the start's `malloc`, `realloc` and `free` calls, the bytes its
+//! reallocs kept and the nodes it left, then those of the counted frames.
 //!
-//! `--semantics-every=N` reads the semantics tree after every Nth frame of
-//! the warm-up and of the counted frames, as an accessibility bridge that
-//! publishes the tree once a second does: from the first read on, layout
-//! notes each node it changes for the next one.
+//! `--semantics-every=N` reads the semantics tree at the end of the start and
+//! after every Nth frame of the warm-up and of the counted frames, as an
+//! accessibility bridge that publishes the tree once a second does: from the
+//! first read on, layout notes each node it changes for the next one.
 //!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
 //! copy or a block in its phase.
@@ -192,37 +192,83 @@ impl PresentSurface {
         }
     }
 
-    fn settle_pipelines(&mut self, shell: &mut AppShell<WgpuRenderer>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let needed = self.images.len();
-        let mut settled = usize::from(
-            shell
-                .renderer()
-                .last_frame_stats()
-                .is_some_and(|stats| stats.pipelines_settled()),
+    fn wait_background_pipelines(
+        &self,
+        shell: &mut AppShell<WgpuRenderer>,
+        deadline: std::time::Instant,
+    ) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "steady_frames pipelines did not settle before measurement: {:?}",
+            shell.renderer().last_frame_stats()
         );
-        while settled < needed {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "steady_frames pipelines did not settle before measurement: {:?}",
-                shell.renderer().last_frame_stats()
-            );
-            if settled == 0 {
-                let idle = shell.renderer().wait_for_background_pipelines(remaining);
-                assert!(
-                    idle || std::time::Instant::now() < deadline,
-                    "steady_frames background pipelines timed out before measurement: {:?}",
-                    shell.renderer().last_frame_stats()
-                );
-            }
+        let idle = shell.renderer().wait_for_background_pipelines(remaining);
+        assert!(
+            idle || std::time::Instant::now() < deadline,
+            "steady_frames background pipelines timed out before measurement: {:?}",
+            shell.renderer().last_frame_stats()
+        );
+    }
+
+    fn wait_initial_pipelines(&self, shell: &mut AppShell<WgpuRenderer>) {
+        let deadline = std::time::Instant::now() + PIPELINE_SETTLE_TIMEOUT;
+        self.wait_background_pipelines(shell, deadline);
+    }
+
+    fn frame_settled(shell: &mut AppShell<WgpuRenderer>) -> bool {
+        let renderer = shell.renderer();
+        renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled())
+            && renderer.wait_for_background_pipelines(std::time::Duration::ZERO)
+    }
+
+    // Waits until every frame draws with its own pipelines and no background
+    // compile is queued or running, and starts cyclic animated card scenarios
+    // at a fixed phase of their cycle.
+    fn settle_pipelines(
+        &mut self,
+        shell: &mut AppShell<WgpuRenderer>,
+        warmup: usize,
+        cycle_period: usize,
+    ) {
+        let deadline = std::time::Instant::now() + PIPELINE_SETTLE_TIMEOUT;
+        let needed = self.images.len();
+        // `pipelines_settled()` can already be true while specialized shape
+        // pipelines finish compiling on background threads; wait unconditionally.
+        self.wait_background_pipelines(shell, deadline);
+        let target_phase = if cycle_period > 1 {
+            (1 + warmup + needed) % cycle_period
+        } else {
+            0
+        };
+        let mut settled = 0;
+        while settled < needed
+            || (cycle_period > 1 && self.presented % cycle_period != target_phase)
+        {
+            self.wait_background_pipelines(shell, deadline);
             self.frame(shell);
-            let complete = shell
-                .renderer()
-                .last_frame_stats()
-                .is_some_and(|stats| stats.pipelines_settled());
-            settled = if complete { settled + 1 } else { 0 };
+            if Self::frame_settled(shell) {
+                settled += 1;
+            } else {
+                settled = 0;
+            }
         }
+    }
+}
+
+const PIPELINE_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+// Animated card grids (`AnimatedCardGrid`) step each card's phase by `0.7` rad
+// while `2t` advances by `1/30` rad a frame, repeating every `0.7 * 30 = 21`
+// frames.
+const CARD_GRID_CYCLE_FRAMES: usize = 21;
+
+fn scenario_cycle_period() -> usize {
+    match arg("scenario").as_deref() {
+        Some("blurs" | "blur_shader" | "backdrop_miss" | "shadows") => CARD_GRID_CYCLE_FRAMES,
+        _ => 1,
     }
 }
 
@@ -263,17 +309,21 @@ fn frames_arg(name: &str) -> usize {
 #[inline(never)]
 fn start(
     window: DesktopWindow,
-    options: PresentOptions,
+    present: Option<(WgpuRenderer, PresentSurface)>,
+    semantics_every: usize,
 ) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
-    if options.images > 0 {
-        let mut renderer = DesktopWindow::new_renderer();
-        let mut surface = PresentSurface::new(&mut renderer, window.size, options);
+    let (mut shell, surface) = if let Some((renderer, mut surface)) = present {
         let mut shell = window.new_shell(renderer);
         surface.frame(&mut shell);
         (shell, Some(surface))
     } else {
         (window.start(), None)
+    };
+    if semantics_every != 0 {
+        shell.set_semantics_enabled(true);
+        read_semantics(&mut shell, 0, semantics_every);
     }
+    (shell, surface)
 }
 
 // The most `malloc` calls one frame made: a burst every few frames shows
@@ -320,18 +370,25 @@ fn main() {
         false,
     )));
     let window = DesktopWindow::new(density);
-    let region = LedgerRegion::new();
     let options = PresentOptions {
         images: present_images,
         force_full_repaint,
         print_stats,
     };
-    let (mut shell, mut surface) = start(window, options);
+    let present = (options.images > 0).then(|| {
+        let mut renderer = DesktopWindow::new_renderer();
+        let surface = PresentSurface::new(&mut renderer, window.size, options);
+        (renderer, surface)
+    });
+    let region = LedgerRegion::new();
+    let (mut shell, mut surface) = start(window, present, semantics_every);
     let started = region.change();
-    let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
-    if semantics_every != 0 {
-        shell.set_semantics_enabled(true);
+    if (warmup > 0 || frames > 0)
+        && let Some(surface) = surface.as_ref()
+    {
+        surface.wait_initial_pipelines(&mut shell);
     }
+    let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
     for frame in 0..warmup {
         if let Some(surface) = surface.as_mut() {
             surface.frame(&mut shell);
@@ -340,8 +397,10 @@ fn main() {
         }
         read_semantics(&mut shell, frame, semantics_every);
     }
-    if let Some(surface) = surface.as_mut() {
-        surface.settle_pipelines(&mut shell);
+    if (warmup > 0 || frames > 0)
+        && let Some(surface) = surface.as_mut()
+    {
+        surface.settle_pipelines(&mut shell, warmup, scenario_cycle_period());
     }
     let region = LedgerRegion::new();
     let peak_malloc = steady_frames(

@@ -24,6 +24,9 @@ impl DeferredDrop {
     }
 }
 
+// The values that leave, in the order in which the composition remembered
+// them. The last one goes first, as in Compose: what a value was remembered
+// after is still there when the value goes.
 #[derive(Default)]
 pub(crate) struct SlotLifecycleCoordinator {
     pending_drops: Vec<DeferredDrop>,
@@ -43,11 +46,11 @@ impl SlotLifecycleCoordinator {
     }
 
     pub(crate) fn queue_subtree_disposal(&mut self, subtree: DetachedSubtree) {
-        self.pending_drops.extend(subtree.into_payload_drops_rev());
+        self.pending_drops.extend(subtree.into_payload_drops());
     }
 
     pub(crate) fn queue_subtree_disposal_in_place(&mut self, subtree: &mut DetachedSubtree) {
-        self.pending_drops.extend(subtree.drain_payload_drops_rev());
+        self.pending_drops.extend(subtree.drain_payload_drops());
     }
 
     pub(crate) fn pop_pending_drop(&mut self) -> Option<DeferredDrop> {

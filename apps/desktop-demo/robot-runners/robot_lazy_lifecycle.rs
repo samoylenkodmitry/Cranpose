@@ -1,17 +1,25 @@
-use crate::robot_launch;
+// Every item of a list that leaves the screen ends its effect, and one that
+// comes back starts it again.
 
-use std::time::Duration;
+use crate::{
+    robot_exit, robot_launch,
+    robot_page::{drag_by, item_counts, pass, text_bounds, ItemCounts},
+};
 
-use cranpose::LazyItems;
+use cranpose::{LazyItems, Robot};
 use cranpose_core::{DisposableEffect, DisposableEffectResult, MutableState};
 use cranpose_foundation::lazy::{rememberLazyListState, LazyListScope, LazyListState};
 use cranpose_macros::composable;
-use cranpose_testing::find_text_in_semantics;
 use cranpose_ui::{
     PaddingValues,
     widgets::*, Color, ColumnSpec, LinearArrangement, Modifier, RowSpec, TextStyle,
     VerticalAlignment,
 };
+
+const ITEMS: usize = 20;
+// The items that the list may keep beside the ones on the screen.
+const SPARE_ITEMS: usize = 4;
+const LIST_MIDDLE: (f32, f32) = (400.0, 330.0);
 
 #[derive(Clone, Default, PartialEq)]
 struct LifecycleStats {
@@ -48,7 +56,7 @@ fn lifecycle_lazy_list(state: LazyListState, stats: MutableState<LifecycleStats>
             .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
             .content_padding(PaddingValues::symmetric(0.0, 8.0)),
         |scope| {
-            scope.items(LazyItems::new(20).key(|i: usize| i as u64), move |index| {
+            scope.items(LazyItems::new(ITEMS).key(|i: usize| i as u64), move |index| {
                 lifecycle_item(index, stats);
             });
         },
@@ -81,7 +89,7 @@ fn lifecycle_test_app() {
             stats_display(stats);
 
             Text(
-                "20 items - scroll to test lifecycle",
+                format!("{ITEMS} items - scroll to test lifecycle"),
                 Modifier::empty().padding(8.0),
                 TextStyle::default(),
             );
@@ -142,91 +150,44 @@ fn lifecycle_item(index: usize, stats: MutableState<LifecycleStats>) {
     );
 }
 
+// The counts of the list, whose live items must be the ones on the screen.
+fn counts_of_shown_items(robot: &Robot, step: &str) -> ItemCounts {
+    let _ = robot.wait_for_idle();
+    let shown: Vec<usize> = (0..ITEMS)
+        .filter(|item| text_bounds(robot, &format!("Item #{item}")).is_some())
+        .collect();
+    println!("{step}: the list shows the items {shown:?}");
+    let counts = item_counts(robot, "Stats:");
+    let alive = counts.alive();
+    if !(shown.len()..=shown.len() + SPARE_ITEMS).contains(&alive) {
+        let shown = shown.len();
+        robot_exit::fail(robot, &format!("{step}: {alive} items are alive and {shown} show"));
+    }
+    counts
+}
+
 pub(crate) fn main() {
     env_logger::init();
     println!("=== LazyList Lifecycle Robot Test ===");
 
     robot_launch::launch("Lifecycle Test", 800, 600)
         .with_test_driver(|robot| {
-            println!("✓ App launched");
-            std::thread::sleep(Duration::from_millis(100));
-
-            let find_visible_items = || {
-                let mut items: Vec<usize> = Vec::new();
-                for i in 0..20 {
-                    let item_text = format!("Item #{i}");
-                    if find_text_in_semantics(&robot, &item_text).is_some() {
-                        items.push(i);
-                    }
-                }
-                items
-            };
-
-            let read_stats = || -> Option<(usize, usize, usize)> {
-                if let Some((_, _, _, _, text)) =
-                    cranpose_testing::find_text_by_prefix_in_semantics(&robot, "Stats: C=")
-                {
-                    let parts: Vec<&str> = text.split_whitespace().collect();
-                    if parts.len() >= 4 {
-                        let c = parts[1].strip_prefix("C=")?.parse().ok()?;
-                        let e = parts[2].strip_prefix("E=")?.parse().ok()?;
-                        let d = parts[3].strip_prefix("D=")?.parse().ok()?;
-                        return Some((c, e, d));
-                    }
-                }
-                None
-            };
-
-            println!("\n--- Step 1: Initial state ---");
-            let initial_items = find_visible_items();
-            println!("  Visible items: {initial_items:?}");
-            if let Some((c, e, d)) = read_stats() {
-                println!("  Stats: Composes={c} Effects={e} Disposes={d}");
+            robot_exit::arm_timeout(50);
+            let start = counts_of_shown_items(&robot, "start");
+            if start.composes != start.effects || start.disposes != 0 {
+                robot_exit::fail(&robot, "an item of the first screen has no effect of its own");
             }
-
-            println!("\n--- Step 2: Scroll down ---");
-            if let Some((x, y, w, h)) = find_text_in_semantics(&robot, "Item #0") {
-                robot
-                    .drag(
-                        x + w / 2.0,
-                        y + h / 2.0 + 100.0,
-                        x + w / 2.0,
-                        y + h / 2.0 - 100.0,
-                    )
-                    .ok();
-                std::thread::sleep(Duration::from_millis(100));
+            drag_by(&robot, LIST_MIDDLE, -200.0);
+            let down = counts_of_shown_items(&robot, "after a scroll down");
+            if down.disposes == 0 {
+                robot_exit::fail(&robot, "no item that left the screen ended its effect");
             }
-            let after_scroll = find_visible_items();
-            println!("  Visible after scroll: {after_scroll:?}");
-            if let Some((c, e, d)) = read_stats() {
-                println!("  Stats: Composes={c} Effects={e} Disposes={d}");
+            drag_by(&robot, LIST_MIDDLE, 200.0);
+            let back = counts_of_shown_items(&robot, "after the way back");
+            if back.effects == down.effects {
+                robot_exit::fail(&robot, "no item that came back started its effect");
             }
-
-            println!("\n--- Step 3: Scroll back ---");
-            if let Some((x, y, w, h)) = find_text_in_semantics(
-                &robot,
-                &format!("Item #{}", after_scroll.first().unwrap_or(&5)),
-            ) {
-                robot
-                    .drag(x + w / 2.0, y + h / 2.0, x + w / 2.0, y + h / 2.0 + 200.0)
-                    .ok();
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let after_back = find_visible_items();
-            println!("  Visible after scroll back: {after_back:?}");
-
-            if let Some((c, e, d)) = read_stats() {
-                println!("\n=== FINAL STATS ===");
-                println!("  Total Composes: {c}");
-                println!("  Total Effects: {e}");
-                println!("  Total Disposes: {d}");
-                if c > 0 && e > 0 {
-                    println!("\n✓ Lifecycle tracking PASSED!");
-                }
-            }
-
-            println!("\n=== Test Complete ===");
-            robot.exit().ok();
+            pass(&robot, "the effects of the items follow the screen");
         })
         .run(lifecycle_test_app);
 }

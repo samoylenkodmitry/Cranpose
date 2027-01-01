@@ -28,7 +28,7 @@ class SurfaceFlingerReportTest(unittest.TestCase):
 LAT_END
 '''
         frames, period, _ = measure.presents(raw)
-        report = measure.frame_stats(frames, 1.0, 2.0, period)
+        report = measure.frame_stats(frames, 1.0, 1.0, period)
         self.assertEqual(report['frames'], 6)
         self.assertEqual(report['fps'], 6)
         self.assertEqual(report['interval_p50_ms'], 20)
@@ -40,7 +40,7 @@ LAT_END
         # second until 13.5 s and none for the last second.
         presents = [12_500_000_000, 12_900_000_000, 13_100_000_000, 13_500_000_000]
         frames = {time: (0, 0) for time in presents}
-        report = measure.frame_stats(frames, 10.0, 15.0, 1000.0 / 60.0)
+        report = measure.frame_stats(frames, 10.0, 5.0, 1000.0 / 60.0)
         self.assertEqual(report['fps_by_second'], [0, 0, 2, 2, 0])
         self.assertEqual(report['frame_ms'], [2500.0, 2900.0, 3100.0, 3500.0], 'every frame, from the launch')
         self.assertAlmostEqual(report['first_frame_s'], 2.5)
@@ -52,7 +52,7 @@ LAT_END
         # page logs PERF first_frame at 1.30 s and real content presents at 1.35 s.
         presents = [10_950_000_000, 10_970_000_000, 11_350_000_000, 11_400_000_000, 12_100_000_000]
         frames = {time: (0, 0) for time in presents}
-        report = measure.frame_stats(frames, 10.0, 14.0, 1000.0 / 60.0, content_after=11.30)
+        report = measure.frame_stats(frames, 10.0, 4.0, 1000.0 / 60.0, content_after=11.30)
         self.assertAlmostEqual(report['first_present_s'], 0.95)
         self.assertAlmostEqual(report['first_frame_s'], 1.35)
         self.assertEqual(report['fps_by_second'], [2, 2, 1, 0], 'fps_by_second keeps all presents from launch')
@@ -61,7 +61,7 @@ LAT_END
         self.assertEqual(report['stalled_seconds'], 1)
 
         # No present after content_after: first_frame_s is None while first_present_s stays set.
-        late = measure.frame_stats(frames, 10.0, 14.0, 1000.0 / 60.0, content_after=13.50)
+        late = measure.frame_stats(frames, 10.0, 4.0, 1000.0 / 60.0, content_after=13.50)
         self.assertAlmostEqual(late['first_present_s'], 0.95)
         self.assertIsNone(late['first_frame_s'])
         self.assertIsNone(late['stalled_seconds'])
@@ -69,7 +69,7 @@ LAT_END
     def test_an_app_that_drew_nothing_in_its_run_reads_no_frames(self):
         # MAUI's gauntlet on the Huawei Mate 20 X: its first frame came after
         # the run's 10 s.
-        report = measure.frame_stats({}, 10.0, 20.0, 1000.0 / 60.0)
+        report = measure.frame_stats({}, 10.0, 10.0, 1000.0 / 60.0)
         self.assertEqual((report['frames'], report['fps'], report['fps_by_second']), (0, 0, [0] * 10))
         self.assertEqual((report['first_frame_s'], report['interval_p99_ms'], report['janky_pct']),
                          (None, None, None))
@@ -89,7 +89,7 @@ LAT_END
 LAT_END
 '''
         frames, period, _ = measure.presents(raw)
-        metrics = measure.frame_stats(frames, 1.0, 2.0, period)
+        metrics = measure.frame_stats(frames, 1.0, 1.0, period)
         self.assertEqual(metrics['frames'], 2)
         self.assertIsNone(metrics['desired_to_present_p50_ms'])
         self.assertIsNone(metrics['desired_to_ready_p50_ms'])
@@ -102,7 +102,7 @@ LAT_END
 LAT_END
 '''
         frames, period, _ = measure.presents(raw)
-        report = measure.frame_stats(frames, 1.0, 2.0, period)
+        report = measure.frame_stats(frames, 1.0, 1.0, period)
         self.assertEqual(report['desired_to_present_p50_ms'], 20)
         self.assertIsNone(report['desired_to_ready_p50_ms'])
 

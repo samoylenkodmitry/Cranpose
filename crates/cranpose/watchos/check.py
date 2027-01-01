@@ -9,6 +9,10 @@ import tomllib
 
 from smoke import smoke
 
+# The device program of the fixture with its symbols. It takes 7 MB, and 23 MB
+# when the linker keeps the code that nothing calls.
+DEVICE_PROGRAM_LIMIT = 10_000_000
+
 
 def main():
     templates = Path(__file__).resolve().parent
@@ -37,6 +41,10 @@ name = "Cranpose"
                         '--manifest', str(fixture / 'Cargo.toml'), '--framework-source', str(workspace),
                         '--target', target, '--output', str(destination / target)], check=True)
         shutil.make_archive(str(destination / target), 'zip', destination / target, 'CranposeWatch.app')
+    size = (destination / 'device/CranposeWatch.app/CranposeWatch').stat().st_size
+    print(f'Device program: {size} bytes')
+    if size > DEVICE_PROGRAM_LIMIT:
+        sys.exit(f'the device program takes {size} bytes, over {DEVICE_PROGRAM_LIMIT}')
     smoke(destination / 'simulator/CranposeWatch.app', destination / 'evidence')
 
 

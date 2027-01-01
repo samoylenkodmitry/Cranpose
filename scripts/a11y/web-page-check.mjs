@@ -13,7 +13,7 @@ const url = process.argv[2];
 assert.ok(url, "pass the URL of a running web demo");
 const output = process.argv[3];
 const { cdp, close } = await launchChrome(
-  ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1024,700"],
+  ["--use-angle=swiftshader", "--window-size=1024,700"],
   output,
 );
 
@@ -95,6 +95,18 @@ try {
   await key('ArrowRight', 'ArrowRight', 39);
   await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Volume value: 40')`);
   report.push('keyboard range adjustment reaches application state');
+  const stepTakesKey = async (step) => evaluate(`(() => {
+    const range = document.querySelector('[aria-label="Volume"]');
+    range.setAttribute('data-cranpose-step', ${JSON.stringify(step)});
+    return !range.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  })()`);
+  const step = await evaluate(`document.querySelector('[aria-label="Volume"]').getAttribute('data-cranpose-step')`);
+  for (const text of ['', '1x', '1,5']) {
+    assert.equal(await stepTakesKey(text), false, `a range without a number for its step leaves the key: "${text}"`);
+  }
+  assert.equal(await stepTakesKey(step), true, 'a range takes the key again with its step');
+  await until(`document.querySelector('[data-cranpose-accessibility]').textContent.includes('Volume value: 50')`);
+  report.push('an empty, a broken and a localized number of a range move nothing');
   await evaluate(`document.querySelector('[aria-label="Express"]').focus()`);
   await key('ArrowRight', 'ArrowRight', 39);
   await until(`document.activeElement?.getAttribute('aria-label') === 'Collection' && document.activeElement.getAttribute('aria-checked') === 'true'`);

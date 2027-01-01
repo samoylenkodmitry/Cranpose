@@ -10,6 +10,7 @@ pub mod modifier_helpers;
 /// Modifier nodes that handle input.
 pub mod nodes;
 mod running_scroll;
+mod settle_policy;
 pub mod text;
 pub mod velocity_tracker;
 
@@ -25,6 +26,7 @@ pub use nodes::input::{
     RotaryStepAccumulator, rotary_scroll_pixels_from_detents,
 };
 pub use running_scroll::{RunningScroll, ScrollId, ScrollStop};
+pub use settle_policy::{SettlePolicy, SettleSpring};
 pub use velocity_tracker::VelocityTracker1D;
 
 /// The traits, macros and types needed to implement a modifier node.

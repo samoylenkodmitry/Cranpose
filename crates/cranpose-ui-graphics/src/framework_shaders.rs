@@ -3,15 +3,31 @@
 //! They live in this pure data crate, packaged with a crate every renderer
 //! already depends on. The build script embeds them without their comments.
 
-/// Batched shape shader. The uniform array lengths in the source are the
-/// wasm/downlevel defaults; native pipelines rewrite them per device class.
-pub static SHAPE_WGSL: &str = static_framework_wgsl!("shape.wgsl");
-/// The arc trig fill's compute stage, appended to the storage tables' shape
-/// shader on a device with one.
-pub static ARC_TRIG_FILL_WGSL: &str = static_framework_wgsl!("arc_trig_fill.wgsl");
+/// Batched shape shader, with its tables in uniform buffers.
+pub static SHAPE_WGSL: &str = fixed_module_wgsl!("shape.wgsl");
+/// The pipeline constants of [`SHAPE_WGSL`] that have one value on WebGL, with
+/// that value in WGSL. WebGL has no storage buffers. A frame's records all come
+/// from the arena there, a band is no strip and no pass fills the trig of arcs.
+pub static WEBGL_CONSTANTS: [(&str, &str); 4] = [
+    ("SHAPE_TIER", "TIER_ARENA"),
+    ("SHAPE_BANDS", "false"),
+    ("DRAWS_BANDS", "false"),
+    ("SHAPE_TRIG_FILLED", "false"),
+];
+// The arc trig fill's compute stage.
+static ARC_TRIG_FILL_WGSL: &str = fixed_part_wgsl!("arc_trig_fill.wgsl");
+/// [`SHAPE_WGSL`] for a device whose shaders read storage buffers. Its tables
+/// have no fixed length.
+pub fn storage_shape_wgsl() -> String {
+    crate::shape_tables::with_storage_tables(SHAPE_WGSL)
+}
+/// [`storage_shape_wgsl`] with the compute stage that fills the arcs' table.
+pub fn filling_shape_wgsl() -> String {
+    [storage_shape_wgsl().as_str(), ARC_TRIG_FILL_WGSL].concat()
+}
 /// The image shader, with the rounded-rect distance its rounded clip takes.
-pub static IMAGE_WGSL: &str = static_framework_wgsl!("sdf_rounded_rect_fn.wgsl", "image.wgsl");
-static INSTANT_FS_WGSL: &str = static_framework_wgsl!("instant_fs.wgsl");
+pub static IMAGE_WGSL: &str = fixed_module_wgsl!("sdf_rounded_rect_fn.wgsl", "image.wgsl");
+static INSTANT_FS_WGSL: &str = fixed_part_wgsl!("instant_fs.wgsl");
 /// Textured triangles, which stand in for the images, shadows, turned texts and
 /// layers whose pipeline has not compiled yet: the image shader and one more
 /// fragment stage.
@@ -19,46 +35,45 @@ pub fn instant_wgsl() -> String {
     [IMAGE_WGSL, INSTANT_FS_WGSL].concat()
 }
 /// The hash of [`instant_wgsl`], which [`crate::runtime_shader_source_hash`] gives.
-pub const INSTANT_WGSL_HASH: u64 = crate::runtime_shader_source_hash(concat!(
-    framework_wgsl!("sdf_rounded_rect_fn.wgsl"),
-    framework_wgsl!("image.wgsl"),
-    framework_wgsl!("instant_fs.wgsl")
-));
+pub const INSTANT_WGSL_HASH: u64 =
+    fixed_module_hash!("sdf_rounded_rect_fn.wgsl", "image.wgsl", "instant_fs.wgsl");
 /// Draws text glyphs from the glyph atlas texture.
-pub static GLYPH_ATLAS_WGSL: &str = static_framework_wgsl!("glyph_atlas.wgsl");
+pub static GLYPH_ATLAS_WGSL: &str = fixed_module_wgsl!("glyph_atlas.wgsl");
 /// Elevation shadows drawn straight into a pass: Skia's round rect shadow
 /// at each pixel.
-pub static RRECT_SHADOW_WGSL: &str = static_framework_wgsl!("rrect_shadow.wgsl");
+pub static RRECT_SHADOW_WGSL: &str = fixed_module_wgsl!("rrect_shadow.wgsl");
 
 /// Fullscreen-triangle vertex stage shared by the post-process shaders.
-pub static FULLSCREEN_QUAD_VS_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl");
+pub static FULLSCREEN_QUAD_VS_WGSL: &str = fixed_module_wgsl!("fullscreen_quad_vs.wgsl");
 
 /// One separable blur pass. Its uniform table holds `BLUR_TAP_PAIRS` pairs.
-pub static BLUR_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl", "blur_fs.wgsl");
+pub static BLUR_WGSL: &str = fixed_module_wgsl!("fullscreen_quad_vs.wgsl", "blur_fs.wgsl");
 /// Fast fragment path for the unrefracted flat face inside a liquid-glass rect.
 pub static LIQUID_GLASS_INTERIOR_WGSL: &str = runtime_shader_wgsl!("liquid_glass_interior.wgsl");
 /// Shifts a layer by an offset in physical pixels, leaving the vacated area transparent.
-pub static OFFSET_WGSL: &str = static_framework_wgsl!("fullscreen_quad_vs.wgsl", "offset_fs.wgsl");
+pub static OFFSET_WGSL: &str = fixed_module_wgsl!("fullscreen_quad_vs.wgsl", "offset_fs.wgsl");
 /// Composites a layer, with the rounded-rect distance of its clip and the
 /// box-filtered sampling of a scaled source.
-pub static BLIT_WGSL: &str = static_framework_wgsl!(
+pub static BLIT_WGSL: &str = fixed_module_wgsl!(
     "fullscreen_quad_vs.wgsl",
     "sdf_rounded_rect_fn.wgsl",
     "blit_fs.wgsl",
     "composite_sample_fn.wgsl",
     "blit_fs_main.wgsl"
 );
+/// Composites layers texel for texel, many of one texture in one draw.
+pub static TEXEL_BLIT_WGSL: &str =
+    fixed_module_wgsl!("sdf_rounded_rect_fn.wgsl", "texel_blit.wgsl");
 /// Composites a layer under a projective (perspective) transform.
-pub static PROJECTIVE_BLIT_WGSL: &str = static_framework_wgsl!(
+pub static PROJECTIVE_BLIT_WGSL: &str = fixed_module_wgsl!(
     "projective_blit_fs.wgsl",
     "composite_sample_fn.wgsl",
     "projective_blit_main.wgsl"
 );
 /// Rounds a frame to 8-bit color for an output that stores more.
-pub static OUTPUT_CONVERSION_WGSL: &str = static_framework_wgsl!("output_conversion.wgsl");
+pub static OUTPUT_CONVERSION_WGSL: &str = fixed_module_wgsl!("output_conversion.wgsl");
 /// Draws a composable's surface on a mesh in a 3D scene, depth tested.
-pub static MESH_SURFACE_WGSL: &str =
-    static_framework_wgsl!("mesh_common.wgsl", "mesh_surface.wgsl");
+pub static MESH_SURFACE_WGSL: &str = fixed_module_wgsl!("mesh_common.wgsl", "mesh_surface.wgsl");
 /// The framework's part of a volume's shader, which the app's `volume`
 /// function follows: see [`crate::space::Volume`].
 pub static MESH_VOLUME_PRELUDE_WGSL: &str = static_framework_wgsl!("mesh_volume.wgsl");
@@ -69,18 +84,18 @@ pub static MESH_SHADED_PRELUDE_WGSL: &str =
 
 /// Triangles of position and colour, which stand in for the shapes whose
 /// pipeline has not compiled yet.
-pub static MESH_FALLBACK_WGSL: &str = static_framework_wgsl!("mesh_fallback.wgsl");
+pub static MESH_FALLBACK_WGSL: &str = fixed_module_wgsl!("mesh_fallback.wgsl");
 /// Fills rectangles of a cleared pass with the clear's colour, on a driver whose
 /// fast clear leaves stale pixels.
-pub static PRE_CLEAR_WGSL: &str = static_framework_wgsl!("pre_clear.wgsl");
+pub static PRE_CLEAR_WGSL: &str = fixed_module_wgsl!("pre_clear.wgsl");
 /// Writes a frame read from an sRGB texture into a texture without the sRGB
 /// conversion.
-pub static EXTERNAL_FRAME_ENCODE_WGSL: &str = static_framework_wgsl!("external_frame_encode.wgsl");
+pub static EXTERNAL_FRAME_ENCODE_WGSL: &str = fixed_module_wgsl!("external_frame_encode.wgsl");
 /// Crops and turns a browser's video picture.
-pub static VIDEO_BLIT_WGSL: &str = static_framework_wgsl!("video_blit.wgsl");
+pub static VIDEO_BLIT_WGSL: &str = fixed_module_wgsl!("video_blit.wgsl");
 
-/// Each module the renderer builds pipelines from, by name: the shaders a
-/// WebGL page gets as GLSL templates written at build time.
+/// Each module the renderer builds pipelines from on every backend, by name: the
+/// shaders a WebGL page gets as GLSL templates written at build time.
 pub const MODULES: [(&str, &str); 15] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
@@ -98,6 +113,9 @@ pub const MODULES: [(&str, &str); 15] = [
     ("EXTERNAL_FRAME_ENCODE", EXTERNAL_FRAME_ENCODE_WGSL),
     ("VIDEO_BLIT", VIDEO_BLIT_WGSL),
 ];
+
+/// Each module of the renderer that WebGL draws nothing with, by name.
+pub const MODULES_WITHOUT_WEBGL: [(&str, &str); 1] = [("TEXEL_BLIT", TEXEL_BLIT_WGSL)];
 
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).
 pub static GPU_TEXT_BRUSH_EFFECT_WGSL: &str =

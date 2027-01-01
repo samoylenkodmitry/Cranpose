@@ -4,7 +4,10 @@ use ash::vk;
 use core::{mem, ops::Range};
 use hashbrown::hash_map::Entry;
 
-const ALLOCATION_GRANULARITY: u32 = 16;
+/// The most command buffers that one call allocates. A pool starts with one and
+/// doubles: a driver may take tens of kilobytes for a command buffer that
+/// records nothing (25 KB on a Mali-G31), and most pools record two to four.
+const MAX_ALLOCATION_BATCH: u32 = 16;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
 /// The layout for `usage`. Identical to [`conv::derive_image_layout`] except that
@@ -79,6 +82,15 @@ impl super::Texture {
 }
 
 impl super::CommandEncoder {
+    unsafe fn end_recording(&self, raw: vk::CommandBuffer) -> Result<(), crate::DeviceError> {
+        fn map_err(err: vk::Result) -> crate::DeviceError {
+            // We don't use VK_KHR_video_encode_queue
+            // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR
+            super::map_host_device_oom_err(err)
+        }
+        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(map_err)
+    }
+
     fn ray_tracing_pipeline_functions(&self) -> &ash::khr::ray_tracing_pipeline::Device {
         self.device
             .extension_fns
@@ -348,15 +360,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
         if self.free.is_empty() {
+            let count = self.allocated.clamp(1, MAX_ALLOCATION_BATCH);
             let vk_info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(self.raw)
-                .command_buffer_count(ALLOCATION_GRANULARITY);
+                .command_buffer_count(count);
             let cmd_buf_vec = unsafe {
                 self.device
                     .raw
                     .allocate_command_buffers(&vk_info)
                     .map_err(super::map_host_device_oom_err)?
             };
+            self.allocated += count;
             self.free.extend(cmd_buf_vec);
         }
         let raw = self.free.pop().unwrap();
@@ -386,15 +400,44 @@ impl crate::CommandEncoder for super::CommandEncoder {
         Ok(())
     }
 
+    fn sets_aside(&self) -> bool {
+        true
+    }
+
+    unsafe fn set_aside(&mut self) -> super::CommandBuffer {
+        assert_ne!(self.active, vk::CommandBuffer::null());
+        super::CommandBuffer {
+            raw: mem::replace(&mut self.active, vk::CommandBuffer::null()),
+            texture_stages_widened: self.texture_stages_widened,
+        }
+    }
+
+    unsafe fn take_up(&mut self, buffer: super::CommandBuffer) {
+        assert_eq!(self.active, vk::CommandBuffer::null());
+        self.active = buffer.raw;
+        self.texture_stages_widened = buffer.texture_stages_widened;
+    }
+
+    unsafe fn swap_aside(&mut self, buffer: &mut super::CommandBuffer) {
+        assert_ne!(self.active, vk::CommandBuffer::null());
+        mem::swap(&mut self.active, &mut buffer.raw);
+        mem::swap(
+            &mut self.texture_stages_widened,
+            &mut buffer.texture_stages_widened,
+        );
+    }
+
+    unsafe fn end_aside(
+        &mut self,
+        buffer: &mut super::CommandBuffer,
+    ) -> Result<(), crate::DeviceError> {
+        unsafe { self.end_recording(buffer.raw) }
+    }
+
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         let raw = self.active;
         self.active = vk::CommandBuffer::null();
-        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(map_err)?;
-        fn map_err(err: vk::Result) -> crate::DeviceError {
-            // We don't use VK_KHR_video_encode_queue
-            // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR
-            super::map_host_device_oom_err(err)
-        }
+        unsafe { self.end_recording(raw) }?;
         Ok(super::CommandBuffer {
             raw,
             texture_stages_widened: self.texture_stages_widened,

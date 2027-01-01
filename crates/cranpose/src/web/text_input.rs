@@ -445,8 +445,8 @@ fn attach_composition_listener(
         target.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }
-    stop_events(target, &["copy", "cut", "paste"], |_, element| {
-        field_value(element).is_some()
+    stop_events(target, &["copy", "cut", "paste"], |event, element| {
+        field_value(element).is_some() && !super::paste::brings_files(event)
     })
 }
 
@@ -587,7 +587,7 @@ fn place(
     geometry: &ImeCaretGeometry,
     placement: &Placement,
 ) -> Result<(), JsValue> {
-    let text = geometry.range_rect(0, geometry.caret_xs.len().saturating_sub(1));
+    let text = geometry.range_rect(0, geometry.caret_xs().len().saturating_sub(1));
     let rect = placement.rect(AccessibilityRect::new(
         text.x,
         text.y,
@@ -815,7 +815,7 @@ impl cranpose_app_shell::PlatformTextInputHandler for WebTextInput {
             if !self.opening.replace(true)
                 && let Some(input) = self.me.upgrade()
             {
-                wasm_bindgen_futures::spawn_local(async move { input.open_after_event() });
+                super::task::spawn(async move { input.open_after_event() });
             }
             return;
         }

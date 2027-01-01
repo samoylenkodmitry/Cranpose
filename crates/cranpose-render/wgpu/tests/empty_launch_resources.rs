@@ -370,6 +370,26 @@ fn wait_presented(
     }
 }
 
+// Waits until the thread returned a frame that nobody drained yet. The thread counts a frame as
+// presented a moment before it returns the frame, so the count alone does not say that it is here.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn wait_returned(renderer: &cranpose_render_wgpu::WgpuRenderer) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !renderer.frame_credit_returned() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for a returned frame"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn drain_returned(renderer: &mut cranpose_render_wgpu::WgpuRenderer) -> usize {
+    wait_returned(renderer);
+    renderer.drain_present_returns()
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
@@ -399,7 +419,7 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
         );
         assert_eq!(pipelines_created(), inline_t);
         assert_eq!(pipelines_created_off_frame(), off_t);
-        assert_eq!(threaded.drain_present_returns(), 1);
+        assert_eq!(drain_returned(&mut threaded), 1);
         support::wait_for_background_compiler_idle();
         assert_eq!(pipelines_created(), inline_t);
         assert!(
@@ -855,7 +875,7 @@ fn persistence_dirty_activates_watcher_off_frame_and_writes_after_quiet() {
     );
     wait_presented(&mut renderer, &wake_rx, 1);
     assert!(!cache.path.exists());
-    assert_eq!(renderer.drain_present_returns(), 1);
+    assert_eq!(drain_returned(&mut renderer), 1);
     support::wait_for_background_compiler_idle();
     let (rev, _) = clock.wait_until_settled_quiet_wait();
     assert!(!cache.path.exists());
@@ -965,19 +985,9 @@ fn compiled_in_background(tag: &str) -> support::LockedRenderer {
     renderer
 }
 
+// Draws the frames after which an idle compiler lets go.
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-#[test]
-fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_alone() {
-    let _lock = support::gpu_test_lock();
-    let _cache = support::TempCacheToggle::new("idle-frames.bin");
-    let mut renderer = compiled_in_background("idle-frames");
-    let threads = cranpose_render_wgpu::background_compile_threads();
-    support::pause(std::time::Duration::from_millis(2400));
-    assert!(
-        cranpose_render_wgpu::parsed_shaders_held()
-            && cranpose_render_wgpu::background_compile_threads() == threads,
-        "time with no frame releases nothing"
-    );
+fn draw_idle_frames(renderer: &mut support::LockedRenderer) {
     let device = renderer.try_device().expect("GPU device").clone();
     let (texture, view) = support::render_target(
         &device,
@@ -993,6 +1003,22 @@ fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_al
             "every frame draws"
         );
     }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_alone() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("idle-frames.bin");
+    let mut renderer = compiled_in_background("idle-frames");
+    let threads = cranpose_render_wgpu::background_compile_threads();
+    support::pause(std::time::Duration::from_millis(2400));
+    assert!(
+        cranpose_render_wgpu::parsed_shaders_held()
+            && cranpose_render_wgpu::background_compile_threads() == threads,
+        "time with no frame releases nothing"
+    );
+    draw_idle_frames(&mut renderer);
     assert!(
         support::compiler_lets_go_within(std::time::Duration::from_secs(2), |left| left <= 1),
         "frames with no compile let the warm-up threads and the parsed modules go"
@@ -1013,6 +1039,93 @@ fn a_resting_renderer_lets_its_idle_compiler_go() {
     // The renderer lives through the wait: its drop would stop the compiler
     // threads too, and the wait would pass without the rest.
     drop(renderer);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+static HEAP_RELEASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn count_heap_releases() {
+    cranpose_render_wgpu::set_heap_release(|| {
+        HEAP_RELEASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn heap_releases() -> usize {
+    HEAP_RELEASES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn the_heap_goes_back_once_after_each_batch_of_compiles() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("heap-release.bin");
+    count_heap_releases();
+    let before = heap_releases();
+    let mut batches = Vec::new();
+    for (tag, releases) in [("heap-release-1", 1), ("heap-release-2", 2)] {
+        let mut renderer = compiled_in_background(tag);
+        assert_eq!(heap_releases() - before, releases - 1);
+        // The second rest finds nothing new to give back.
+        for _ in 0..2 {
+            renderer.trim();
+            assert!(
+                support::compiler_lets_go_within(std::time::Duration::from_millis(500), |left| {
+                    // Each renderer keeps one thread.
+                    left <= releases && heap_releases() - before == releases
+                }),
+                "a rest after the compiles gives the heap back once"
+            );
+            support::pause(std::time::Duration::from_millis(50));
+        }
+        batches.push(renderer);
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn the_heap_goes_back_once_after_a_start_that_left_no_compiler_thread() {
+    let _lock = support::gpu_test_lock();
+    let _cache = support::TempCacheToggle::new("heap-release-start.bin");
+    count_heap_releases();
+    let device = support::device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "heap-release-start",
+    )
+    .expect("GPU required");
+    let started = || {
+        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+        support::capture_graph_settled(&mut renderer, &text_page(), WIDTH, HEIGHT);
+        draw_idle_frames(&mut renderer);
+        support::wait_for_background_compiler_idle();
+        draw_idle_frames(&mut renderer);
+        renderer
+    };
+    let wait = std::time::Duration::from_secs(2);
+    let first = started();
+    assert!(
+        support::compiler_lets_go_within(wait, |left| left <= 1),
+        "the first renderer's compiler lets go"
+    );
+    let (threads, before) = (
+        cranpose_render_wgpu::background_compile_threads(),
+        heap_releases(),
+    );
+    // This one finds every pipeline of the first.
+    let mut renderer = started();
+    for _ in 0..2 {
+        assert!(
+            support::compiler_lets_go_within(wait, |left| {
+                left == threads && heap_releases() - before == 1
+            }),
+            "the frames after the start give the heap back once"
+        );
+        draw_idle_frames(&mut renderer);
+        support::pause(std::time::Duration::from_millis(50));
+    }
+    drop(first);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -1220,7 +1333,7 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
             assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
             presented += 1;
             wait_presented(&mut renderer, &wake_rx, presented);
-            let _: usize = renderer.drain_present_returns();
+            assert_eq!(drain_returned(&mut renderer), 1);
         }
     }
     assert_eq!(
@@ -1239,6 +1352,7 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
         assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
         presented += 1;
         wait_presented(&mut renderer, &wake_rx, presented);
+        wait_returned(&renderer);
         assert!(
             background_compiles_in_flight() > 0,
             "trigger shader must stay queued before drain"
@@ -1256,10 +1370,8 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
         for _ in 0..(round % 4) {
             std::thread::yield_now();
         }
-        assert!(
-            renderer.drain_present_returns() >= 1,
-            "trigger frame return must drain"
-        );
+        let drained = renderer.drain_present_returns();
+        assert!(drained >= 1, "trigger frame return must drain");
         presented += 1;
         wait_presented(&mut renderer, &wake_rx, presented);
         assert!(
@@ -1282,7 +1394,9 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
             break;
         }
         let _fail_drain = WorkerSpawnFailureGuard::install();
-        let _: usize = renderer.drain_present_returns();
+        if drained < 2 {
+            assert_eq!(drained + drain_returned(&mut renderer), 2);
+        }
     }
     assert!(
         saw_live_after_rollback,
@@ -1341,6 +1455,7 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
             PublishOutcome::Published
         );
         wait_presented(&mut fixed_r, &fixed_wake, 1);
+        wait_returned(&fixed_r);
         let fail = WorkerSpawnFailureGuard::install();
         let rejected_before = fail.rejected_spawns();
         let page = text_page();

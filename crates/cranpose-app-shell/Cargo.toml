@@ -75,3 +75,7 @@ harness = false
 [[bench]]
 name = "scene_lower"
 harness = false
+
+[[bench]]
+name = "multiline_ime_geometry"
+harness = false

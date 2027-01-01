@@ -124,7 +124,7 @@ fn painted(layer: LayerRef<'_>, parent: ProjectiveTransform, out: &mut Vec<(Rect
             ItemRef::Draw(draw) => vec![draw.primitive.clone()],
             ItemRef::Text(text) => {
                 out.push((
-                    transform.bounds_for_rect(text.rect),
+                    transform.bounds_for_rect(text.rect()),
                     text.render_text.text().to_owned(),
                 ));
                 continue;

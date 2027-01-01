@@ -15,7 +15,9 @@ description = "Moves the branches that a page's first screen does not run out of
 workspace = true
 
 [dependencies]
-thiserror = "2.0.21"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+thiserror = "2.0.27"
+wasm-encoder = { version = "0.259.0", default-features = false, features = ["std", "wasmparser"] }
 wasmparser = { version = "0.259.0", default-features = false, features = ["std", "validate", "features", "simd"] }
 
 [dev-dependencies]

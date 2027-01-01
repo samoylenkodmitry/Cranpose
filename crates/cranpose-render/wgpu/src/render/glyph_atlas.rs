@@ -1,21 +1,23 @@
-use std::{hash::Hash, rc::Rc};
+use std::rc::Rc;
 
-use cranpose_core::collections::{bounded_lru::BoundedLruCache, recent_slots::RecentSlots};
+use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
-    glyph_mask::{GlyphMask, GlyphMaskKey},
+    glyph_mask::{GlyphMask, GlyphMaskCache},
     scene_store::SceneVersion,
-    text_atlas::AtlasGlyph,
-    text_mask_gamma::TextLuminance,
 };
-use cranpose_ui_graphics::{BlendMode, Color};
+use cranpose_text::{GlyphId, Typeface};
+use cranpose_ui_graphics::BlendMode;
 
 use super::{
-    GlyphInstance, GlyphQuads, ImageUvRect, PassDepth, TurnedGlyph, blend_state_for_mode,
+    GlyphInstance, GlyphQuads, PassDepth, TurnedGlyph, blend_state_for_mode,
     create_render_pipeline_logged,
+    glyph_instance::AtlasTexels,
+    glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey, GlyphTable},
 };
 use crate::{
     geometry::SegmentTransform,
     gpu_stats::{self},
+    owned::Owned,
     shared_shader::SharedShader,
 };
 
@@ -34,7 +36,10 @@ pub(super) const GLYPH_ATLAS_PIPELINES: [&str; 6] = [
     "glyph/atlas/turned/depth",
 ];
 
-const _: () = assert!(TEXT_GLYPH_ATLAS_MAX_SIZE <= u16::MAX as u32);
+const _: () = assert!(
+    TEXT_GLYPH_ATLAS_MAX_SIZE <= AtlasTexels::MAX_SIDE,
+    "a glyph's row names its first texel in 14 bits an axis"
+);
 
 const TEXT_GLYPH_ATLAS_PADDING: u32 = 1;
 
@@ -101,7 +106,7 @@ pub(super) fn create_glyph_atlas_pipeline(
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct GlyphAtlasEntry {
     pub(super) x: u16,
     pub(super) y: u16,
@@ -121,28 +126,10 @@ pub(super) struct GlyphSamplers<'a> {
     pub(super) linear: &'a wgpu::Sampler,
 }
 
-/// A glyph's atlas slot: its mask corrected for the luminance class of the
-/// text it is drawn in, so one glyph in light and dark text takes two slots.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct GlyphAtlasSlotKey {
-    glyph: GlyphMaskKey,
-    luminance: TextLuminance,
-}
-
-impl GlyphAtlasSlotKey {
-    fn new(glyph: GlyphMaskKey, color: Color) -> Self {
-        Self {
-            glyph,
-            luminance: TextLuminance::of_color(color),
-        }
-    }
-}
-
 struct AtlasGpu {
     texture: wgpu::Texture,
-    _view: wgpu::TextureView,
-    texel_bind_group: Rc<wgpu::BindGroup>,
-    filtered_bind_group: Rc<wgpu::BindGroup>,
+    texel_bind_group: Rc<Owned<wgpu::BindGroup>>,
+    filtered_bind_group: Rc<Owned<wgpu::BindGroup>>,
 }
 
 pub(super) struct TextGlyphAtlas {
@@ -152,14 +139,14 @@ pub(super) struct TextGlyphAtlas {
     linear_sampler: wgpu::Sampler,
     gpu: Option<AtlasGpu>,
     empty_text_scene: Option<SceneVersion>,
-    entries: BoundedLruCache<GlyphAtlasSlotKey, GlyphAtlasEntry>,
-    // The entries this frame looked up, by glyph id and color: texts repeat
-    // their letters, and a lookup by slot key works the color's luminance
-    // out, hashes the key and moves the entry up the recency order, where
-    // the frame's first lookup already put it.
-    recent: RecentSlots<(GlyphMaskKey, Color), GlyphAtlasEntry>,
+    entries: BoundedLruCache<GlyphStyleKey, GlyphAtlasEntry>,
+    // The places of the glyphs this frame looked up: a look in `entries`
+    // hashes the key and moves the entry up the recency order, where the
+    // frame's first one already put it.
+    table: GlyphTable,
     generation: u64,
     size: u32,
+    atlas_texels: AtlasTexels,
     max_size: u32,
     cursor_x: u32,
     cursor_y: u32,
@@ -178,8 +165,8 @@ impl TextGlyphAtlas {
         samplers: GlyphSamplers<'_>,
         size: u32,
     ) -> Self {
-        // The side stays a power of two, whose texel is exact: see
-        // [`TextGlyphAtlas::texel`].
+        // The side stays a power of two: a glyph's row names it by the power, and
+        // the share that a texel is of it is exact.
         let device_max = device.limits().max_texture_dimension_2d.max(1);
         let max_size = TEXT_GLYPH_ATLAS_MAX_SIZE.min(1 << device_max.ilog2());
         let size = size
@@ -193,9 +180,10 @@ impl TextGlyphAtlas {
             gpu: None,
             empty_text_scene: None,
             entries: BoundedLruCache::with_capacity_at_least_one(MAX_TEXT_GLYPH_ATLAS_ITEMS),
-            recent: RecentSlots::new(),
+            table: GlyphTable::default(),
             generation: 0,
             size,
+            atlas_texels: AtlasTexels::of_atlas(size),
             max_size,
             cursor_x: TEXT_GLYPH_ATLAS_PADDING,
             cursor_y: TEXT_GLYPH_ATLAS_PADDING,
@@ -251,9 +239,9 @@ impl TextGlyphAtlas {
             return;
         }
         let texture = Self::create_texture(&self.device, self.size);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = Owned::view_of(&texture);
         let bind = |label: &'static str, sampler: &wgpu::Sampler| {
-            Rc::new(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &self.image_layout,
                 entries: &[
@@ -266,14 +254,14 @@ impl TextGlyphAtlas {
                         resource: wgpu::BindingResource::Sampler(sampler),
                     },
                 ],
-            }))
+            });
+            Rc::new(view.shared_with(group))
         };
         let texel_bind_group = bind("Text Glyph Atlas Bind Group", &self.nearest_sampler);
         let filtered_bind_group =
             bind("Filtered Text Glyph Atlas Bind Group", &self.linear_sampler);
         self.gpu = Some(AtlasGpu {
             texture,
-            _view: view,
             texel_bind_group,
             filtered_bind_group,
         });
@@ -314,16 +302,23 @@ impl TextGlyphAtlas {
     /// The atlas bound for glyphs drawn under `transform`: texel for texel
     /// on the pixel grid, filtered once a transform turns the glyph quads
     /// off it. Requires [`Self::prepare`] before binding.
-    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<wgpu::BindGroup> {
+    pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<Owned<wgpu::BindGroup>> {
+        Rc::clone(self.bind_group_ref(transform))
+    }
+
+    pub(crate) fn bind_group_ref(
+        &self,
+        transform: SegmentTransform,
+    ) -> &Rc<Owned<wgpu::BindGroup>> {
         let gpu = self
             .gpu
             .as_ref()
             .expect("glyph atlas must be prepared before binding");
-        Rc::clone(if transform.is_identity() {
+        if transform.is_identity() {
             &gpu.texel_bind_group
         } else {
             &gpu.filtered_bind_group
-        })
+        }
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -339,47 +334,75 @@ impl TextGlyphAtlas {
         self.size == self.max_size
     }
 
-    /// One texel's share of the atlas side. The side is a power of two, so
-    /// this reciprocal is exact and a coordinate times it is the coordinate
-    /// divided by the side: a glyph's quad takes eight of them.
-    pub(crate) fn texel(&self) -> f32 {
-        (self.size() as f32).recip()
+    // The style whose glyphs are those of `key`: see [`GlyphTable::style`].
+    #[inline]
+    pub(super) fn style(&mut self, key: GlyphStyleKey) -> GlyphStyle {
+        self.table.style(key)
     }
 
-    // The entry of `glyph` if the atlas holds it.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn entry(&mut self, glyph: &AtlasGlyph) -> Option<GlyphAtlasEntry> {
-        let key = (glyph.key, glyph.color);
-        if let Some(entry) = self.recent.get(glyph.key.glyph_id, &key) {
-            return Some(entry);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.entry_miss(glyph.key, glyph.color)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let entry = *self
-                .entries
-                .get(&GlyphAtlasSlotKey::new(glyph.key, glyph.color))?;
-            self.recent.put(glyph.key.glyph_id, key, entry);
-            Some(entry)
+    // The place of `glyph` in `style`, when this frame looked it up lately.
+    #[inline]
+    pub(super) fn recent_place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
+        self.table.place(style, glyph)
+    }
+
+    #[inline]
+    pub(super) fn table(&self) -> &GlyphTable {
+        &self.table
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    pub(super) fn touch_used_table_slots(
+        &mut self,
+        used: &[u64; super::glyph_table::GLYPH_TABLE_SLOTS_WORDS],
+    ) {
+        for (word_index, &bits) in used.iter().enumerate() {
+            let mut mask = bits;
+            while mask != 0 {
+                let bit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let slot_index = word_index * 64 + bit;
+                if let Some(key) = self.table.slot_key(slot_index) {
+                    let _: Option<&GlyphAtlasEntry> = self.entries.get(&key);
+                }
+            }
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    // The place of `glyph` of `typeface` in `style`, whose key is `key`: its
+    // mask from `masks`, put in the atlas now when it is not there; a placed
+    // glyph reaches the texture at [`Self::flush_uploads`]. `None` when the
+    // atlas is full.
     #[cold]
     #[inline(never)]
-    fn entry_miss(&mut self, mask: GlyphMaskKey, color: Color) -> Option<GlyphAtlasEntry> {
-        let entry = *self.entries.get(&GlyphAtlasSlotKey::new(mask, color))?;
-        self.recent.put(mask.glyph_id, (mask, color), entry);
-        Some(entry)
+    pub(super) fn find_place(
+        &mut self,
+        (style, key): (GlyphStyle, &GlyphStyleKey),
+        (typeface, glyph): (&Typeface, GlyphId),
+        masks: &mut GlyphMaskCache,
+        frame_stats: &mut gpu_stats::FrameStats,
+    ) -> Option<GlyphPlace> {
+        let key = key.with_glyph(glyph);
+        let place = match masks.mask_of(key.masks, typeface) {
+            Some(mask) => {
+                let entry = match self.entries.get(&key) {
+                    Some(entry) => *entry,
+                    None => self.place_mask(key, mask, frame_stats)?,
+                };
+                GlyphPlace::of(mask, entry, self.atlas_texels)?
+            }
+            None => GlyphPlace::default(),
+        };
+        self.table.put(style, glyph, place);
+        Some(place)
     }
 
-    // Starts a frame: its first lookup of each glyph moves the glyph up the
-    // recency order again.
+    // Starts a frame: keeps the direct-mapped table warm while `entries` is
+    // well below eviction pressure, clearing only once recency refresh matters.
     pub(super) fn begin_frame(&mut self) {
-        self.recent.clear();
+        if self.entries.len() >= MAX_TEXT_GLYPH_ATLAS_ITEMS / 2 {
+            self.table.clear();
+        }
     }
 
     fn allocate(&mut self, width: u32, height: u32) -> Option<GlyphAtlasEntry> {
@@ -414,20 +437,13 @@ impl TextGlyphAtlas {
         Some(entry)
     }
 
-    /// The atlas entry of `glyph`, placed now if the atlas does not hold it
-    /// yet; a placed glyph reaches the texture at [`Self::flush_uploads`].
-    /// `None` when the atlas is full.
-    pub(super) fn upload_glyph(
+    // Puts `mask` in the atlas under `key`; `None` when the atlas is full.
+    fn place_mask(
         &mut self,
-        (glyph, mask): (&AtlasGlyph, &GlyphMask),
+        key: GlyphStyleKey,
+        mask: &GlyphMask,
         frame_stats: &mut gpu_stats::FrameStats,
     ) -> Option<GlyphAtlasEntry> {
-        if let Some(entry) = self.entry(glyph) {
-            frame_stats.record_text_glyph_atlas_hits(1);
-            return Some(entry);
-        }
-        let key = GlyphAtlasSlotKey::new(glyph.key, glyph.color);
-
         let width = u32::try_from(mask.width).ok()?;
         let height = u32::try_from(mask.height).ok()?;
         assert!(
@@ -444,8 +460,6 @@ impl TextGlyphAtlas {
         self.pending.push(entry);
         frame_stats.record_text_glyph_atlas_miss(width, height);
         self.entries.put(key, entry);
-        self.recent
-            .put(glyph.key.glyph_id, (glyph.key, glyph.color), entry);
         Some(entry)
     }
 
@@ -530,28 +544,5 @@ impl TextGlyphAtlas {
         }
         self.pending.clear();
         self.pending_coverage.clear();
-    }
-}
-
-/// `entry`'s rect in an atlas whose texel is `texel` of its side, an
-/// exact power of two: the products are the quotients by the side.
-pub(super) fn glyph_atlas_uv_rect(entry: GlyphAtlasEntry, texel: f32) -> ImageUvRect {
-    let min = [entry.x as f32 * texel, entry.y as f32 * texel];
-    let max = [
-        (entry.x + entry.width) as f32 * texel,
-        (entry.y + entry.height) as f32 * texel,
-    ];
-    let center_min = [
-        (entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + 0.5) * texel,
-    ];
-    let center_max = [
-        (entry.x as f32 + entry.width as f32 - 0.5).max(entry.x as f32 + 0.5) * texel,
-        (entry.y as f32 + entry.height as f32 - 0.5).max(entry.y as f32 + 0.5) * texel,
-    ];
-    ImageUvRect {
-        min,
-        max,
-        sample_bounds: [center_min[0], center_min[1], center_max[0], center_max[1]],
     }
 }

@@ -21,6 +21,8 @@ impl CommandEncoder {
         // Lock command encoder for recording
         let mut cmd_buf_data = self.data.lock();
         cmd_buf_data.push_with(|| -> Result<_, TransitionResourcesError> {
+            #[cfg(webgl)]
+            transition_resources::link();
             Ok(ArcCommand::TransitionResources {
                 buffer_transitions: buffer_transitions
                     .map(|t| {
@@ -60,6 +62,7 @@ impl CommandEncoder {
     }
 }
 
+#[cfg_attr(webgl, macro_rules_attribute::apply(link_on_record!))]
 #[inline(never)]
 pub(crate) fn transition_resources(
     state: &mut EncodingState,

@@ -472,31 +472,40 @@ fn subcompose_state_transfer_clears_precomposed_entry_before_eviction() {
     reused_state.register_precomposed(slot_c, reused_node);
     reused_state.begin_pass();
     assert_eq!(
-        reused_state.take_node_from_reusables(slot_b),
-        Some((reused_node, true)),
-        "slot B takes reusable node from slot A"
+        reused_state.take_node_from_reusables(slot_a),
+        None,
+        "precomposed node must leave slot A reuse pool so exact reuse cannot hand it out"
     );
-    let reuse_precomposed_evicted = reused_state.drain_inactive_precomposed();
+    assert_eq!(
+        reused_state.take_node_from_reusables(slot_b),
+        None,
+        "precomposed node must leave reuse pool so compatible reuse cannot hand it out"
+    );
+    assert!(
+        reused_state.reusable().is_empty(),
+        "transitioning pooled node to precomposed clears reuse pool"
+    );
     reused_state.register_active(slot_b, &[reused_node], &[]);
+    let reuse_precomposed_evicted = reused_state.drain_inactive_precomposed();
     let reuse_pass_evicted = reused_state.finish_pass();
 
     assert!(
         reuse_precomposed_evicted.nodes().is_empty(),
-        "draining inactive precomposed slot C must not dispose reused node: {:?}",
+        "draining inactive precomposed slot C must not dispose node claimed by slot B: {:?}",
         reuse_precomposed_evicted.nodes()
     );
     assert!(
         reuse_pass_evicted.nodes().is_empty(),
-        "finishing pass must not dispose reused node"
+        "finishing pass must not dispose node claimed by slot B"
     );
     assert!(
         reused_state.precomposed().is_empty(),
-        "precomposed map must drop reused node from slot C"
+        "precomposed map must drop claimed node from slot C"
     );
     assert_eq!(
         reused_state.active_slot_for_node(reused_node),
         Some(slot_b),
-        "slot B must own reused node"
+        "slot B must own node claimed from slot C precomposition"
     );
 }
 

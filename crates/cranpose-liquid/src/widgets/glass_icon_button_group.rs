@@ -327,9 +327,10 @@ impl IconGroupState {
         let (active, drag_x) = (self.active, self.drag_x);
         let gesture_items = Rc::clone(&self.live_items);
         let gesture_press_orphaned = Rc::clone(&self.press_orphaned);
+        let key = (count, size.width.to_bits(), size.height.to_bits());
         modifier
             .size(size)
-            .pointer_input(count, move |scope: PointerInputScope| {
+            .pointer_input(key, move |scope: PointerInputScope| {
                 let gesture_items = Rc::clone(&gesture_items);
                 let gesture_press_orphaned = Rc::clone(&gesture_press_orphaned);
                 async move {
@@ -510,7 +511,7 @@ impl IconGroupFrame {
         super::control_lens::lens_node(Size::new(node_width, node_height))
             .offset(-pad, (spec.diameter - node_height) * 0.5)
             .glass_effect_with(
-                Glass::regular()
+                Glass::frosted()
                     .blur_radius(0.0)
                     .tint(union_tint)
                     .lift(0.0)

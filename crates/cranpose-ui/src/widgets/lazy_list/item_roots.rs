@@ -3,9 +3,22 @@
 use std::{any::Any, rc::Rc};
 
 use cranpose_foundation::lazy::{LazyItemRoots, SmallNodeVec};
+use smallvec::SmallVec;
 
-use super::{LazyItemMeasureContext, RootMeasurements, lazy_list_child_constraints};
+use super::{LazyItemMeasureContext, lazy_list_child_constraints};
 use crate::{layout::MeasuredNode, modifier::Size, subcompose_layout::SubcomposeMeasureScopeImpl};
+
+// The measurements of all an item's roots, in the order of its roots: what
+// `LazyItemRoots::measurements` holds as `dyn Any`.
+pub(super) type RootMeasurements = SmallVec<[MeasuredNode; 4]>;
+
+// The measurement of each of `roots`, when the item holds one for each.
+pub(crate) fn root_measurements(roots: &LazyItemRoots) -> Option<&RootMeasurements> {
+    roots
+        .measurements
+        .as_ref()?
+        .downcast_ref::<RootMeasurements>()
+}
 
 // Measures `node_ids`, the roots of the item of `context`, into `room`, the
 // roots of an item the list let go of this pass, or into new roots where it
@@ -13,14 +26,16 @@ use crate::{layout::MeasuredNode, modifier::Size, subcompose_layout::SubcomposeM
 // across it.
 pub(super) fn measure_item_roots(
     scope: &mut SubcomposeMeasureScopeImpl<'_>,
-    node_ids: SmallNodeVec,
+    node_ids: Option<SmallNodeVec>,
     room: Option<Rc<LazyItemRoots>>,
     context: &LazyItemMeasureContext,
 ) -> (Rc<LazyItemRoots>, f32, f32) {
     let constraints = lazy_list_child_constraints(context.axis, context.cross_axis_size);
     let mut roots = room.unwrap_or_default();
     let parts = Rc::get_mut(&mut roots).expect("a room or new roots have no other holder");
-    parts.node_ids = node_ids;
+    if let Some(node_ids) = node_ids {
+        parts.node_ids = node_ids;
+    }
     parts.child_offsets.clear();
     parts.child_cross_axis_sizes.clear();
     let mut measurements: Rc<RootMeasurements> = parts

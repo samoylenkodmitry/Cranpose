@@ -124,7 +124,7 @@ dylint-lower: _dylint-tools
 
 _dylint-tools:
     @command -v cargo-dylint >/dev/null && command -v dylint-link >/dev/null || cargo install --locked cargo-dylint dylint-link
-    @rustup toolchain install {{nightly}} --profile minimal --component rustc-dev,llvm-tools-preview >/dev/null 2>&1
+    @scripts/ci/install_toolchains.sh rustc-dev llvm-tools
 
 # A plain build does not catch `Arc<dyn Trait>` values that pay for
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
@@ -132,6 +132,11 @@ _dylint-tools:
 # Wasm clippy and the Emscripten checks build into a target of their own, so
 # they do not share a cargo lock with `web`, which builds into the workspace's.
 wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
+
+# The small pages build in their own folders, so these paths are whole ones.
+workspace_target := join(justfile_directory(), env("CARGO_TARGET_DIR", "target"))
+web_pages_target := workspace_target / "web-pages"
+web_isolated_target := web_pages_target / "isolated-demo"
 
 # Lint the exact package and feature sets the web demo ships, plus the
 # single-module web+wgpu configuration third-party web apps use.
@@ -204,6 +209,9 @@ clippy-no-atomic64:
 esp32_toolchain := "esp-1.100.0"
 esp32_demo := "apps/esp32-demo"
 esp32_elf := esp32_demo + "/target/xtensa-esp32s3-espidf/release/esp32-demo"
+# The demo's busy screen for the classic ESP32.
+esp32_busy_elf := "target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo"
+esp32_hot_code := "crates/cranpose-platform/esp-idf/components/cranpose_hot_code"
 # The fewest bytes of the main task's stack that the QEMU checks let a screen
 # leave unused. The stack sits above the heap's control block, so an overflow
 # shows as a heap fault in another function; this floor names it first.
@@ -258,12 +266,12 @@ esp32-bench board app="demo" port="": _disk-guard
 # crates/cranpose-platform/esp-idf/components/cranpose_hot_code/README.md.
 # `mode` drawn or composed shows a line of text that changes every frame
 # (the demo's text-drawn or text-composed feature), workload the work of a
-# busier screen (its workload feature), dashboard, paths and moves the
+# busier screen (its workload feature), dashboard, paths, moves and wall the
 # benchmarks' screens of those names.
 # Profiles the demo on a board with the sampler and prints the hottest functions.
 # `port` as for esp32-bench.
 esp32-profile board mode="demo" seconds="40" port="": _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
+    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else if mode == "wall" { "--feature still-wall" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
 
 # For the ES3C35P's IRAM list (see crates/cranpose-platform/esp-idf/
 # components/cranpose_hot_code/README.md): builds the demo for QEMU's ESP32-S3
@@ -275,14 +283,14 @@ esp32-profile board mode="demo" seconds="40" port="": _disk-guard
 esp32-sim-profile mode="demo" cache="instructions": (_esp32-sim-build mode)
     . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/sim_profile.py target/esp32/sim-{{mode}}.elf target/esp32/sim-{{mode}}{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin
 
-# Profiles the five screens of the ES3C35P's lists as esp32-sim-profile does:
+# Profiles the six screens of the ES3C35P's lists as esp32-sim-profile does:
 # builds them one after another, then runs their QEMUs at once, a core each,
 # so the set takes about as long as its slowest screen.
-esp32-sim-profiles cache="instructions": (_esp32-sim-build "demo") (_esp32-sim-build "drawn") (_esp32-sim-build "composed") (_esp32-sim-build "workload") (_esp32-sim-build "dashboard")
-    . "$HOME/export-{{esp32_toolchain}}.sh" && pids="" && for mode in demo drawn composed workload dashboard; do python3 scripts/esp32/sim_profile.py target/esp32/sim-$mode.elf target/esp32/sim-$mode{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin > target/esp32/sim-$mode.out 2>&1 & pids="$pids $!"; done; status=0; for pid in $pids; do wait $pid || status=1; done; exit $status
+esp32-sim-profiles cache="instructions": (_esp32-sim-build "demo") (_esp32-sim-build "drawn") (_esp32-sim-build "composed") (_esp32-sim-build "workload") (_esp32-sim-build "dashboard") (_esp32-sim-build "wall")
+    . "$HOME/export-{{esp32_toolchain}}.sh" && pids="" && for mode in demo drawn composed workload dashboard wall; do python3 scripts/esp32/sim_profile.py target/esp32/sim-$mode.elf target/esp32/sim-$mode{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin > target/esp32/sim-$mode.out 2>&1 & pids="$pids $!"; done; status=0; for pid in $pids; do wait $pid || status=1; done; exit $status
 
 _esp32-sim-build mode: _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;{{justfile_directory()}}/scripts/esp32/sdkconfig.no_hot_code" CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-sim python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release {{ if mode == "demo" { "" } else if mode == "workload" { "--features workload" } else if mode == "dashboard" { "--features dashboard" } else if mode == "paths" { "--features changing-paths" } else if mode == "moves" { "--features deep-moves" } else { "--features text-" + mode } }}
+    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;{{justfile_directory()}}/scripts/esp32/sdkconfig.no_hot_code" CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-sim python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release {{ if mode == "demo" { "" } else if mode == "workload" { "--features workload" } else if mode == "dashboard" { "--features dashboard" } else if mode == "paths" { "--features changing-paths" } else if mode == "moves" { "--features deep-moves" } else if mode == "wall" { "--features still-wall" } else { "--features text-" + mode } }}
     mkdir -p target/esp32 && cp target/esp32-sim/xtensa-esp32s3-espidf/release/esp32-demo target/esp32/sim-{{mode}}.elf
 
 # Lints the ESP-IDF platform crate and the demo for the ESP32-S3.
@@ -301,7 +309,17 @@ esp32-qemu-check: esp32-build
 # main task's stack unused.
 esp32-qemu-check-esp32: _disk-guard
     . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu_esp32" MCU=esp32 CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-qemu-esp32 python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release --target xtensa-esp32-espidf --features workload
-    python3 scripts/esp32/qemu_run.py --chip esp32 --elf target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+    python3 scripts/esp32/qemu_run.py --chip esp32 --elf {{esp32_busy_elf}} --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+
+# Fails when more than 5% of a hot code list's patterns name functions that
+# neither image of the two QEMU checks holds: that code runs from flash, and
+# the lists want to be made again (crates/cranpose-platform/esp-idf/
+# components/cranpose_hot_code/README.md). Run it after both checks.
+esp32-hot-code-check:
+    python3 scripts/esp32/hot_code.py --stale 5 --image {{esp32_elf}} --image {{esp32_busy_elf}} {{esp32_hot_code}}/esp32s3.ld {{esp32_hot_code}}/esp32s3.order {{esp32_hot_code}}/esp32.ld {{esp32_hot_code}}/esp32.order
+
+# The boards' firmware checks of the main lane and the nightly.
+esp32-check: esp32-clippy esp32-qemu-check esp32-qemu-check-esp32 esp32-size-budget esp32-hot-code-check
 
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build
@@ -396,8 +414,11 @@ clippy-robot:
 # The third line lints the Android media backend, which no in-repo app
 # enables: it gathered lint errors unseen until an app turned `media` on. It
 # also lints the video import, which the demo's platform crate leaves out.
+#
+# One ABI of each pointer width: no Android source asks for x86.
 clippy-android:
-    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
+    python3 scripts/ci/check_android_call_ui.py
+    cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a clippy -p desktop-app-platform --lib --no-default-features --features android,renderer-wgpu -- -D warnings -A clippy::missing_const_for_thread_local
     cargo clippy --target aarch64-linux-android -p cranpose --no-default-features --features android -- -D warnings -A clippy::missing_const_for_thread_local
     cargo ndk --platform 24 -t arm64-v8a clippy -p cranpose --no-default-features --features android,renderer-wgpu,media,video -- -D warnings -A clippy::missing_const_for_thread_local
 
@@ -442,9 +463,10 @@ check-forks base="origin/main":
     done
 
 # The wgpu fork's own tests, the Metal backend's among them, which only a Mac
-# compiles, the GL backend's, and a device imported from wgpu-hal in builds
-# with and without `ray-tracing`: the workspace leaves the forks out, so `test`
-# runs none of them. Runs when the diff against `base` touches `forks/`.
+# compiles, the GL backend's, a device imported from wgpu-hal in builds with and
+# without `ray-tracing`, and the text of an error in both profiles: the
+# workspace leaves the forks out, so `test` runs none of them. Runs when the
+# diff against `base` touches `forks/`.
 test-forks base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -455,6 +477,9 @@ test-forks base="origin/main":
     cargo test --manifest-path forks/wgpu/wgpu-hal/Cargo.toml --features metal,gles --target-dir target/forks --lib
     for features in std,noop std,noop,ray-tracing; do
         cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features "$features" --target-dir target/forks --test hal_import_ray_tracing --test hal_import_buffer_cleanup --test queue_submit_batch
+    done
+    for profile in dev release; do
+        cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features std,noop,wgsl --target-dir target/forks --profile "$profile" --test error_text
     done
 
 # Copy-paste budget for a block the diff adds, at either end of the copy.
@@ -595,15 +620,14 @@ wasm-feature-floor module="":
         scripts/ci/wasm_feature_floor.sh apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm
     fi
 
-# The ESP32-S3 app image after `just esp32-build`: 3.3 MiB, the image of
-# 2026-10-29 (3,366,944 bytes) and about 2.4%. The text engine of #1961 added
-# 500 KB: HarfRust shapes every script and read-fonts reads every outline
-# format. Glyph masks drawn without tiny-skia's raster pipeline took 220,832
-# bytes off it. The factory partition holds 8,323,072 bytes.
+# The ESP32-S3 app image after `just esp32-build`: 3,188,656 bytes and 1%. The
+# panic messages hold no path of the checkout (`trim-paths` of the demo), so
+# the image has one size in every folder. The factory partition holds 8,323,072
+# bytes.
 esp32-size-budget:
     mkdir -p target/esp32
     . "$HOME/export-{{esp32_toolchain}}.sh" && espflash save-image --chip esp32s3 --flash-mode dio --flash-size 8mb --partition-table {{esp32_demo}}/partitions.csv {{esp32_elf}} target/esp32/app.bin
-    just _size-ceiling target/esp32/app.bin 3226919 "ESP32-S3 app image"
+    just _size-ceiling target/esp32/app.bin 3220000 "ESP32-S3 app image"
 
 # Each feature of the framework crates built alone, so a feature that only
 # compiles beside another is found. About 12 minutes: the nightly runs it.
@@ -663,7 +687,7 @@ workflow-lint *files:
 
 # The gates fast enough to run before every commit: what `.githooks/pre-commit`
 # runs. Everything here finishes in seconds against a warm xtask build.
-precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
+precommit: fmt-check typos lock-files workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
 
 # The gates that describe CI to itself: which scheduling class each robot
 # example is in, what a parallel worker can reach, and the twenty-minute cap
@@ -679,6 +703,7 @@ ci-contract-gates:
     scripts/ci/robot_worker_contract_test.sh
     scripts/ci/pr_budget_test.sh
     scripts/ci/terminate_descendants_test.sh
+    scripts/ci/with_window_manager_test.sh
     scripts/ci/cancel_pr_runs_test.sh
     scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
@@ -687,6 +712,8 @@ ci-contract-gates:
     scripts/ci/rerun_unacquired_test.sh
     scripts/ci/hosted_packages_test.sh
     scripts/ci/provision_hosted_test.sh
+    scripts/ci/download_checked_test.sh
+    scripts/ci/drop_replaced_caches_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
@@ -726,6 +753,11 @@ layout-parity out="target/layout-parity": _benchmark-python layout-parity-check
 # on H; `--repeats 3` measures the spread for the budget file.
 steady-ledger *args:
     scripts/perf/steady_ledger.sh {{args}}
+
+# Write the ledger's budgets that fell in every one of these rows files, which
+# `just steady-ledger --repeats 3` leaves in target/steady-ledger.
+steady-ledger-lower +rows:
+    scripts/perf/steady_ledger.sh --lower scripts/perf/steady_ledger_budget.txt {{rows}}
 
 # Arena occlusion-cut scan benchmark (#2616): mixed segments with many small
 # shapes, large strokes and late large fills. Nightly runs it.
@@ -1020,7 +1052,7 @@ test-features-platform:
     cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
     cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
     cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
-    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
+    cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts --test system_fallback
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings
     cargo clippy -p cranpose --features installed-fonts -- -D warnings
@@ -1115,10 +1147,13 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_first_content.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_memory_readings.py
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_cpu_counters.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_replay.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
@@ -1136,6 +1171,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_browser_tiers.py
     python3 benchmarks/compose-vs-cranpose/tests/test_shared_apks.py
     python3 benchmarks/compose-vs-cranpose/tests/test_starts.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_accessibility_state.py
     python3 benchmarks/compose-vs-cranpose/tests/test_present_clock.py
     python3 benchmarks/compose-vs-cranpose/tests/test_android_span.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_launch.py
@@ -1205,14 +1241,18 @@ test-property-stress frames="10000":
 # The demo apps are excluded: `desktop-app` and `desktop-app-platform` both
 # build a lib called `desktop_app`, so rustdoc writes them to the same path and
 # refuses. They are demos, not published API, so the gate loses nothing.
+documented_crates := "--no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask"
 
-# Build the docs for the published crates, denying every rustdoc warning.
+# It writes no page. rustdoc joins the search index of all crates in one folder,
+# one crate after the other: that took 16 s for each of 52 crates.
+
+# Check the docs of the published crates, denying every rustdoc warning.
 doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask
+    RUSTDOCFLAGS="-D warnings --emit=dep-info" cargo doc --keep-going {{documented_crates}}
 
 # Open the docs locally.
 doc-open:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask --open
+    RUSTDOCFLAGS="-D warnings" cargo doc {{documented_crates}} --open
 
 # --- architecture budgets --------------------------------------------------
 
@@ -1268,6 +1308,11 @@ versions:
     cargo xtask versions
     cargo xtask publish-order > /dev/null
 
+# The lock files of the benchmark apps and the demos name every dependency of
+# the crates that they build: eight seconds, one when nothing is to download.
+lock-files:
+    scripts/ci/lock_files_current.sh
+
 # Everything the architecture-budget job enforces.
 # This is the heavy job on the machine the robot suite measures on --
 # `featureless` alone builds the workspace three ways -- so it takes the
@@ -1310,17 +1355,20 @@ web variant="all": _disk-guard
 
 # Build the starter template for web from the published crates.
 web-isolated:
-    apps/isolated-demo/build-web.sh
+    CARGO_TARGET_DIR={{quote(web_isolated_target)}} apps/isolated-demo/build-web.sh
 
-# Build the starter template for web and check in headless Chrome that it draws
-# its texts.
+# Build the starter template for web and let its page ask for the module early,
+# as a packaged app does. Check in headless Chrome that the page asks once, that
+# it finds the code compiled at an earlier visit and that it draws its texts.
 web-isolated-check output: web-isolated
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-isolated.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     cp -R apps/isolated-demo/index.html apps/isolated-demo/pkg "$stage"
+    scripts/web/request_early.sh . "$stage/index.html" "$stage/pkg/isolated_demo_bg.wasm"
     python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check early-request --site "$stage" --output {{quote(output / "early-request")}}
 
 test-web-accessibility url:
     node scripts/a11y/web-page-check.mjs {{quote(url)}}
@@ -1353,9 +1401,21 @@ web-touch-scroll-check site output:
 # Open a packaged web demo in headless Chrome across boot-failure and CPU
 # fallback paths: Lockdown Mode (no WebAssembly), noscript, no-GPU CPU 2D
 # canvas fallback, forced GPU backend errors, and native-vs-browser CPU
-# frame-hash parity.
+# frame-hash parity. Then put a newer release of the demo on the server between
+# two visits. Last, open the demo's GPU module from a document that asks early
+# for it and for the files of its first screen, as a packaged app's does.
 web-boot-check site output:
+    #!/usr/bin/env bash
+    set -euo pipefail
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check page-releases --site {{quote(site)}} --output {{quote(output / "page-releases")}}
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-boot.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp scripts/a11y/tests/early-links.html "$stage/index.html"
+    links="$(ls {{quote(site)}}/assets/*/first_screen_glsl.txt)"
+    cp -R "$(dirname "$links")" "$stage/pkg"
+    scripts/web/request_early.sh . "$stage/index.html" "$stage/pkg/desktop_app_bg.wasm" "$stage/pkg/$(basename "$links")" "$stage/pkg/first_screen_webgpu.json"
+    python3 scripts/a11y/web_robot.py --check early-links --site "$stage" --output {{quote(output / "early-links")}}
 
 # Open a built Cranpose gauntlet web page in headless Chrome on WebGL2 across
 # all 16 phone and desktop tiers and fail if any tier links an unrecorded
@@ -1381,23 +1441,50 @@ web-first-picture-code output site="":
     fi
     python3 scripts/a11y/web_robot.py --check first-picture-code --site "$site" --output {{quote(output)}}
 
-# Build a crate's page into `pkg` with the web demo's profile.
-_web-page crate pkg:
+# Build a crate's page into `pkg` with the web demo's profile. Pages differ in
+# the features of the framework, so each has a target of its own.
+_web-page crate pkg target=(web_pages_target / file_name(crate)):
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        just _in-web-page {{quote(crate)}} {{quote(target)}} \
+        wasm-pack --log-level error build --release --target web --out-dir {{quote(pkg)}}
+
+_compile-web-page crate:
+    just _in-web-page {{quote(crate)}} {{quote(web_pages_target / file_name(crate))}} \
+        cargo build --lib --release --target wasm32-unknown-unknown
+
+_in-web-page crate target +command:
+    cd {{quote(crate)}} && CARGO_TARGET_DIR={{quote(target)}} \
     CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
     CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir {{quote(pkg)}} {{quote(crate)}}
+        {{command}}
 
-# Build the page of one text, the least that a web application downloads, and
-# compare its size and its parts with scripts/perf/one_text_page_budget.txt.
+# Compile the pages of the checks below at once. wasm-pack starts cargo in the
+# same way, so each check finds its page compiled and only packs it.
+web-pages-build: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 5 <<COMMANDS
+    just _compile-web-page apps/coroflow-demo/web
+    just _compile-web-page crates/cranpose-render/wgpu/tests/shared-device-web
+    just _compile-web-page crates/cranpose-services/tests/services-web
+    just _compile-web-page crates/cranpose/tests/effects-web
+    cd apps/isolated-demo && CARGO_TARGET_DIR={{quote(web_isolated_target)}} cargo build --lib --release --target wasm32-unknown-unknown --no-default-features --features web,renderer-wgpu
+    COMMANDS
+
+# Build the page of one text, the least that a web application downloads, with
+# its functions in the order that `just web` gives them, and compare its size
+# and its parts with scripts/perf/one_text_page_budget.txt. It links as an
+# application's release does, with fat LTO of one codegen unit: thin LTO copies
+# functions between its units, by another choice after every change of the code.
 web-one-text-page: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
-    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg"
+    CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+        just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
+    scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check
@@ -1414,6 +1501,7 @@ web-effects-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
     python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
     python3 scripts/a11y/web_robot.py --check web-held-pipelines --site "$stage" --output {{quote(output / "held-pipelines")}}
+    python3 scripts/a11y/web_robot.py --check web-held-paths --site "$stage" --output {{quote(output / "held-paths")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
@@ -1431,8 +1519,8 @@ web-combined-check output: _disk-guard
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
 # submit validation pools and error recovery on one shared browser GPUDevice. The
-# page also takes a WebGL device and hands it WGSL before and after
-# `wgpu::enable_wgsl_on_gl()`.
+# page also takes a WebGL device, hands it WGSL before and after
+# `wgpu::enable_wgsl_on_gl()` and reads back what queued writes left in buffers.
 web-shared-device-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1442,6 +1530,7 @@ web-shared-device-check output: _disk-guard
     just _web-page crates/cranpose-render/wgpu/tests/shared-device-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check shared-device --site "$stage" --output {{quote(output)}}
     python3 scripts/a11y/web_robot.py --check webgl-errors --site "$stage" --output {{quote(output)}}/webgl-errors
+    python3 scripts/a11y/web_robot.py --check webgl-buffer-writes --site "$stage" --output {{quote(output)}}/webgl-buffer-writes
 
 # Build a page that uses what a browser has for the services and check in
 # headless Chrome that each works without a setup call and stays cleared.
@@ -1474,6 +1563,7 @@ web-backends: web
     just web-music-check "$run/site" "$run/music"
     just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"
+    just web-pages-build
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
@@ -1552,17 +1642,18 @@ test-windows-accessibility:
 test-windows-lib filter:
     python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose --lib --features desktop,renderer-wgpu {{quote(filter)}}
 
+test-windows-delays:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-core --test integration short_delays
+
+test-windows-video:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose-services --test integration video_encoder -- --nocapture
+
 # `--no-daemon` keeps a shared Gradle daemon on the self-hosted boxes from
 # serving a foreign project's build.
 
-# Build the Android demo.
-# Type-check the Cranpose Gradle plugin's Kotlin. Eleven seconds, and on a
-# pull request it is the only thing that does: `clippy-android` checks the Rust
-# side, and assembling the APK -- which used to be what compiled this -- runs
-# after the merge. A plugin that does not compile reached main exactly once
-# that way.
+# Run the plugin tests through the same included build as the Android demo.
 android-plugin-check:
-    cd apps/android-demo/android && ./gradlew --no-daemon :cranpose-gradle-plugin:compileKotlin
+    cd apps/android-demo/android && ./gradlew --no-daemon :cranpose-gradle-plugin:test
 
 android: _disk-guard
     cd apps/android-demo/android && ../../../scripts/ci/with_host_lock.sh --shared \
@@ -1846,10 +1937,10 @@ robot-linux classes="all": (robot-gpu classes) (robot-captures classes)
 # The half of the Linux suite a pull request waits for.
 robot-linux-fast: robot-gpu-fast
 
-# The MPRIS player a desktop app publishes, read and driven over a disposable
-# session bus.
-mpris:
-    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,embedded-default-font --lib media_controls -- --include-ignored
+# The MPRIS player and the tray icon that a desktop app publishes, read and
+# driven over a disposable session bus.
+session-bus:
+    dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,desktop-menus,embedded-default-font --lib -- --include-ignored media_controls menus::tray
 
 # The Linux screenshot backend's PNG writer and its cut of a desktop portal
 # picture.
@@ -1862,14 +1953,18 @@ vulkan-sync:
     scripts/ci/vulkan_sync.sh
 
 # The X11 cases against a disposable X server: a custom cursor shown again,
-# where winit frees a cursor's server image when a window drops its copy, and
-# an app that draws on a server without DRI3.
+# where winit frees a cursor's server image when a window drops its copy, an
+# app that draws on a server without DRI3, the window's place on the screen
+# before the first pointer event, a drag from one window into another, a window
+# that shows its picture again after a cover goes, frames that each reach the
+# GPU in one submission, a DPI that changes under an open window, and a parsed
+# Compose table that a start keeps for the next one.
 x11:
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
     scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
     env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present --test x11_startup_origin --test x11_cross_window_drag --test x11_uncovered_window --test x11_held_button --test x11_one_submission --test x11_window_scale --test x11_compose_table -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:
@@ -1992,12 +2087,12 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions lock-files twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
+ci-full: ci clippy-ios clippy-android clippy-windows web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'

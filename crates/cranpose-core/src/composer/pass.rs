@@ -30,7 +30,7 @@ impl SlotHostPassGuard {
         if self.host.has_active_pass() {
             self.abandon_active_pass();
         }
-        match self.core.slot_hosts.pop() {
+        match self.core.slot_hosts.pop(&self.core.slots) {
             Some(host) if Rc::ptr_eq(&host, &self.host) => {}
             Some(_) => {
                 log::error!("slot host stack mismatch while closing slot host pass");
@@ -178,7 +178,9 @@ impl Composer {
         self.core.shared_state.movable_owners.enter_pass_depth();
         let fold_base = self.core.branch_folds.len();
         slots.begin_pass(mode, &self.core.branch_folds);
-        self.core.slot_hosts.push(Rc::clone(&slots));
+        self.core
+            .slot_hosts
+            .push(Rc::clone(&slots), &self.core.slots);
         SlotHostPassGuard {
             core: self.clone_core(),
             host: slots,

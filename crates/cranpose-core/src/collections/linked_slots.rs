@@ -26,6 +26,7 @@ pub(super) struct Order {
     pub(super) oldest: Option<u32>,
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 fn occupied<K, V>(slots: &[Option<LinkedSlot<K, V>>], slot: u32) -> &LinkedSlot<K, V> {
     slots[slot as usize]
         .as_ref()
@@ -44,12 +45,20 @@ where
     K: Eq + Hash,
 {
     pub(super) fn new() -> Self {
+        Self::with_hasher(RandomState::default())
+    }
+
+    pub(super) fn with_hasher(hasher: RandomState) -> Self {
         Self {
             index: HashTable::new(),
-            hasher: RandomState::default(),
+            hasher,
             slots: Vec::new(),
             free: Vec::new(),
         }
+    }
+
+    pub(super) fn hasher(&self) -> &RandomState {
+        &self.hasher
     }
 
     pub(super) fn len(&self) -> usize {
@@ -60,6 +69,7 @@ where
         self.index.is_empty()
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn hash<Q>(&self, key: &Q) -> u64
     where
         Q: Hash + ?Sized,
@@ -76,6 +86,7 @@ where
     }
 
     // The slot of `key`, which `hash` is the hash of.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn find_hashed<Q>(&self, hash: u64, key: &Q) -> Option<u32>
     where
         K: Borrow<Q>,
@@ -87,10 +98,12 @@ where
             .copied()
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn slot(&self, slot: u32) -> &LinkedSlot<K, V> {
         occupied(&self.slots, slot)
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn slot_mut(&mut self, slot: u32) -> &mut LinkedSlot<K, V> {
         self.slots[slot as usize]
             .as_mut()
@@ -164,12 +177,37 @@ where
     }
 
     // Makes `slot`, linked into `order`, the newest of it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(super) fn promote(&mut self, slot: u32, order: &mut Order) {
         if order.newest == Some(slot) {
             return;
         }
-        self.unlink(slot, order);
-        self.link_newest(slot, order);
+        self.promote_non_newest(slot, order);
+    }
+
+    // Unlinks `slot`, which is linked into `order` and is not `order.newest`,
+    // and links it as the new `order.newest` with one lookup of `slot`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn promote_non_newest(&mut self, slot: u32, order: &mut Order) {
+        let previous_newest = order.newest;
+        let (newer, older) = {
+            let entry = self.slot_mut(slot);
+            let links = (entry.newer, entry.older);
+            entry.newer = None;
+            entry.older = previous_newest;
+            links
+        };
+        if let Some(newer) = newer {
+            self.slot_mut(newer).older = older;
+        }
+        match older {
+            Some(older) => self.slot_mut(older).newer = newer,
+            None => order.oldest = newer,
+        }
+        if let Some(previous) = previous_newest {
+            self.slot_mut(previous).newer = Some(slot);
+        }
+        order.newest = Some(slot);
     }
 
     pub(super) fn link_newest(&mut self, slot: u32, order: &mut Order) {

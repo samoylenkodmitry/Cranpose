@@ -1,7 +1,7 @@
 //! What a text draws besides its glyphs: the background of its spans and
 //! the lines under and through them, line by line from its layout.
 
-use cranpose_text::TextLayout;
+use cranpose_text::{FontHinting, TextLayout};
 use cranpose_ui::{
     Brush, Color,
     text::{TextDecoration, TextStyle},
@@ -72,7 +72,7 @@ pub fn visit_text_lines(
         else {
             return;
         };
-        let brush = SpanPaint::of(merged, fallback).brush;
+        let brush = SpanPaint::of(merged, fallback, FontHinting::None).brush;
         rects.clear();
         layout.selection_rects(range.start, range.end, &mut rects);
         for rect in &rects {

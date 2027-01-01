@@ -5,6 +5,6 @@
   "main": "main.cjs",
   "devDependencies": {
     "@electron/packager": "20.3.1",
-    "electron": "45.6.1"
+    "electron": "45.8.2"
   }
 }

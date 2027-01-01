@@ -105,7 +105,7 @@ fn main() {
         "wall" => still_wall::StillWall("Cranpose"),
         _ => Screen(rows, shadow),
     };
-    let mut app = match Application::new(WIDTH, HEIGHT, DENSITY, screen) {
+    let mut app = match Application::new(WIDTH, HEIGHT, DENSITY, &[], screen) {
         Ok(app) => app,
         Err(error) => {
             eprintln!("no surface: {error:?}");

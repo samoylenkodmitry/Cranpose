@@ -110,7 +110,7 @@ fn apply_state(node: &mut Node, element: &AccessibilityElement) {
     if details.is_modal {
         node.set_modal();
     }
-    if let Some(value) = &element.value {
+    if let Some(value) = &element.details().value {
         node.set_value(value.as_str());
     }
     if let Some(description) = accessibility::description_text(element) {
@@ -122,7 +122,7 @@ fn apply_state(node: &mut Node, element: &AccessibilityElement) {
     if details.error.is_some() {
         node.set_invalid(Invalid::True);
     }
-    if let Some(item) = element.collection_item {
+    if let Some(item) = element.details().collection_item {
         node.set_position_in_set(item.position.saturating_sub(1));
         node.set_size_of_set(item.count);
     }

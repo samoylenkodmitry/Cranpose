@@ -138,8 +138,8 @@ const COMMANDS: &[XtaskCommand] = &[
     },
     XtaskCommand {
         name: "platform-contracts",
-        run: |args| workspace_check("platform-contracts", args, platform_contracts),
-        print_usage: print_platform_contracts_usage,
+        run: |args| workspace_check("platform-contracts", args, platform_contracts::check),
+        print_usage: platform_contracts::print_usage,
     },
 ];
 
@@ -158,16 +158,6 @@ fn workspace_check(
 ) -> Result<(), String> {
     no_options(name, args)?;
     check(&workspace_root()?)
-}
-
-fn platform_contracts(root: &Path) -> Result<(), String> {
-    let mut problems = workflow_contracts::problems(root)?;
-    problems.extend(android_contracts::problems(root)?);
-    if problems.is_empty() {
-        println!("platform-contracts: the workflows and the Android sources keep their contracts");
-        return Ok(());
-    }
-    Err(format!("platform-contracts:\n  {}", problems.join("\n  ")))
 }
 
 fn run(args: Vec<String>) -> Result<(), String> {
@@ -202,7 +192,7 @@ fn print_usage() {
            dependency-budget   Fail if new duplicate dependency families appear\n\
            versions            Check that workspace, lockfile and isolated-demo versions agree\n\
            sync-isolated-demo  Point apps/isolated-demo at a published cranpose version\n\
-           bump-release-version Bump Cargo.toml and Cargo.lock to a release tag's version\n\
+           bump-release-version Bump Cargo.toml and every Cargo.lock to a release tag's version\n\
            verify-tag           Check a release tag against the workspace version\n\
            publish-order        Print/write the cranpose crate publish order\n\
            wait-for-crates-io   Poll crates.io until a release is live\n\
@@ -403,15 +393,6 @@ fn print_robot_suite_partition_usage() {
          runs, and the reverse. CI splits the suite across those two halves;\n\
          an example dropped from one and not added to the other stops running\n\
          anywhere, in silence.\n"
-    );
-}
-
-fn print_platform_contracts_usage() {
-    eprintln!(
-        "usage: cargo xtask platform-contracts\n\
-         \n\
-         Parses the workflows under .github/workflows and the Android manifests, and\n\
-         reads the Java bridges, for the rules that each guard a past failure."
     );
 }
 
@@ -2027,49 +2008,9 @@ fn sorted_release_dependencies(table: &toml::Table) -> Vec<(&String, &toml::Valu
     entries
 }
 
-/// Assert a lockfile resolves every Cranpose crate from crates.io.
-///
-/// `apps/isolated-demo` is the canary that proves a release is consumable by
-/// an outside project, so its lockfile has to pin the *published* crates. A
-/// local `[patch]` -- the one `cargo xtask binary-size
-/// --patch-workspace-cranpose` applies -- makes cargo drop the `source` and
-/// `checksum` lines, which silently turns the canary into a path build that
-/// verifies nothing.
-fn check_published_lock(
-    path: &Path,
-    relative: &str,
-    workspace_version: &str,
-    failures: &mut Vec<String>,
-) -> Result<(), String> {
-    let lockfile = load_toml(path)?;
-    let packages = lock_packages(&lockfile, published_release_crates(&lockfile));
-    if packages.is_empty() {
-        failures.push(format!("{relative} locks no cranpose packages"));
-        return Ok(());
-    }
-
-    for package in &packages {
-        let name = &package.name;
-        if package.source.as_deref() != Some(CRATES_IO_SOURCE) {
-            let origin = package.source.as_deref().unwrap_or("a local path");
-            failures.push(format!(
-                "{relative} resolves {name} from {origin}, expected the published crate at {CRATES_IO_SOURCE}"
-            ));
-        } else if package.checksum.is_none() {
-            failures.push(format!("{relative} package {name} has no checksum"));
-        }
-        if package.version.as_deref() != Some(workspace_version) {
-            failures.push(format!(
-                "{relative} package {name} is {}, expected {workspace_version}",
-                display_version(&package.version)
-            ));
-        }
-    }
-    Ok(())
-}
-
-// `just versions`: workspace, lockfile and `apps/isolated-demo` agree on one
-// cranpose package version, and each requirement on a fork is exact.
+// `just versions`: workspace and lockfile agree on one cranpose package version,
+// `apps/isolated-demo` on it or on the one released before it, and each
+// requirement on a fork is exact.
 fn check_versions() -> Result<(), String> {
     let root = workspace_root()?;
     check_versions_at(&root)
@@ -2104,13 +2045,7 @@ fn check_versions_at(root: &Path) -> Result<(), String> {
     )?;
     check_member_manifest_versions(root, &mut failures);
     check_fork_requirements(root, &root_manifest, &mut failures)?;
-    check_isolated_demo_manifest_versions(root, &workspace_version, &mut failures)?;
-    check_published_lock(
-        &root.join("apps/isolated-demo/Cargo.lock"),
-        "apps/isolated-demo/Cargo.lock",
-        &workspace_version,
-        &mut failures,
-    )?;
+    isolated_demo_versions::check(root, &workspace_version, &mut failures)?;
 
     if failures.is_empty() {
         println!("cranpose package versions are aligned at {workspace_version}");
@@ -2210,29 +2145,6 @@ fn all_dependency_tables(manifest: &toml::Value) -> Vec<&toml::Table> {
         .chain(targets)
         .flat_map(|scope| KINDS.iter().filter_map(|kind| scope.get(*kind)?.as_table()))
         .collect()
-}
-
-/// `apps/isolated-demo`'s manifest must also pin `workspace_version` for
-/// every cranpose dependency, in `[dependencies]` and any
-/// `[target.'cfg(..)'.dependencies]`.
-fn check_isolated_demo_manifest_versions(
-    root: &Path,
-    workspace_version: &str,
-    failures: &mut Vec<String>,
-) -> Result<(), String> {
-    let isolated_manifest = load_toml(&root.join("apps/isolated-demo/Cargo.toml"))?;
-    for table in dependency_tables(&isolated_manifest) {
-        for (name, spec) in sorted_release_dependencies(table) {
-            let version = dependency_version(spec);
-            if version.as_deref() != Some(workspace_version) {
-                failures.push(format!(
-                    "apps/isolated-demo dependency {name} is {}, expected {workspace_version}",
-                    display_version(&version)
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2575,52 +2487,6 @@ fn follows_workspace_version(name: &str, versioned: &BTreeSet<String>) -> bool {
     is_release_crate(name) || versioned.contains(name)
 }
 
-/// Bumps every `[[package]]` in `path` (a `Cargo.lock`) that
-/// [`follows_workspace_version`] to `version`, leaving `source`, `checksum`
-/// and `dependencies` lines alone. Always rewrites the file (matching the
-/// release script this replaces), even when no line actually changed.
-fn bump_cargo_lock_version(
-    path: &Path,
-    version: &str,
-    versioned: &BTreeSet<String>,
-) -> Result<(), String> {
-    if !path.exists() {
-        return Err("Cargo.lock not found".to_owned());
-    }
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
-    let mut lines = split_keepends(&text);
-
-    let mut in_package = false;
-    let mut update_version = false;
-    for line in &mut lines {
-        let stripped = line.trim();
-        if stripped == "[[package]]" {
-            in_package = true;
-            update_version = false;
-            continue;
-        }
-        if in_package && stripped.starts_with('[') && stripped.ends_with(']') {
-            in_package = false;
-            update_version = false;
-            continue;
-        }
-        if in_package && stripped.starts_with("name = ") {
-            let name = stripped["name = ".len()..].trim().trim_matches('"');
-            update_version = follows_workspace_version(name, versioned);
-            continue;
-        }
-        if in_package && update_version && stripped.starts_with("version = ") {
-            let indent = leading_whitespace(line).to_owned();
-            *line = format!("{indent}version = \"{version}\"\n");
-            update_version = false;
-        }
-    }
-
-    fs::write(path, lines.concat())
-        .map_err(|error| format!("failed to write `{}`: {error}", path.display()))
-}
-
 /// `cargo xtask bump-release-version`: ported from the former inline
 /// `python3` heredocs in `publish.yml`'s `sync_versions` job. Neither
 /// heredoc imported `tomllib`, so this pair was not the release-breaking
@@ -2654,8 +2520,9 @@ fn bump_release_version_at(root: &Path, tag: &str) -> Result<(), String> {
     let version = release_version_from_tag(tag)?;
     bump_cargo_toml_version(&root.join("Cargo.toml"), version)?;
     let versioned = workspace_versioned_packages(root);
-    bump_cargo_lock_version(&root.join("Cargo.lock"), version, &versioned)?;
-    Ok(())
+    lock_versions::bump_lock_versions(root, version, |name| {
+        follows_workspace_version(name, &versioned)
+    })
 }
 
 /// `cargo xtask verify-tag`: ported from the `import tomllib` heredoc in
@@ -3018,9 +2885,13 @@ fn wait_for_crates_io(tag_or_version: &str) -> Result<(), String> {
 
 mod android_contracts;
 mod complexity_gate;
+mod docs_contracts;
 mod duplicate_debt;
 mod duplication_gate;
 mod forked_crates;
+mod isolated_demo_versions;
+mod lock_versions;
+mod platform_contracts;
 mod test_layout;
 mod thread_local_budget;
 mod workflow_contracts;

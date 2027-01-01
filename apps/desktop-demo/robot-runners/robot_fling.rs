@@ -1,186 +1,57 @@
-use crate::{robot_exit, robot_launch};
+// A quick swipe over a lazy list scrolls it. A swipe back lets it go with a
+// speed.
 
 use std::time::Duration;
 
-use cranpose_testing::{
-    find_bounds_by_text, find_button_in_semantics, find_in_semantics, find_text,
-    visible_bounds_in_viewport,
-};
+use cranpose_testing::visible_bounds_in_viewport;
 use desktop_app::app;
+
+use crate::{
+    robot_exit, robot_launch,
+    robot_page::{pass, press, see, see_no_more},
+};
+
+const SWIPE_STEPS: u16 = 5;
+const STEP_MS: u32 = 10;
+// In pixels a second.
+const LEAST_SPEED: f32 = 50.0;
 
 pub(crate) fn main() {
     env_logger::init();
     println!("=== Robot Fling Test ===");
-    println!("Testing velocity detection for fling gestures\n");
-
-    const TEST_TIMEOUT_SECS: u64 = 60;
 
     robot_launch::launch("Robot Fling Test", 800, 600)
         .with_test_driver(|robot| {
-            robot_exit::arm_timeout(TEST_TIMEOUT_SECS);
-
-            println!("✓ App launched\n");
-            std::thread::sleep(Duration::from_millis(500));
-
-            match robot.wait_for_idle() {
-                Ok(()) => println!("✓ App ready\n"),
-                Err(e) => println!("Note: {e}\n"),
-            }
-
-            let mut all_passed = true;
-
-            println!("--- Navigating to Lazy List Tab ---");
-
-            if let Some((x, y, w, h)) = find_button_in_semantics(&robot, "Lazy List") {
-                let cx = x + w / 2.0;
-                let cy = y + h / 2.0;
-                println!("  Found 'Lazy List' tab at ({cx:.1}, {cy:.1})");
-
-                let _ = robot.mouse_move(cx, cy);
-                std::thread::sleep(Duration::from_millis(50));
-                let _ = robot.mouse_down();
-                std::thread::sleep(Duration::from_millis(50));
-                let _ = robot.mouse_up();
-                std::thread::sleep(Duration::from_millis(500));
-
-                println!("  ✓ Clicked Lazy List tab\n");
-            } else {
-                println!("  ✗ Could not find 'Lazy List' tab\n");
-                all_passed = false;
-            }
-
-            println!("--- Test 1: Verify List Content ---");
-
-            let has_list_item = find_in_semantics(&robot, |elem| find_text(elem, "Item 0"))
-                .is_some()
-                || find_in_semantics(&robot, |elem| find_text(elem, "Item 1")).is_some()
-                || find_in_semantics(&robot, |elem| find_text(elem, "0")).is_some();
-
-            if has_list_item {
-                println!("  ✓ PASS: List content visible\n");
-            } else {
-                println!("  ? List content not found - looking for scrollable area\n");
-            }
-
-            println!("--- Test 2: Quick Swipe (Fling Gesture) ---");
-            println!("Performing fast downward swipe to trigger velocity detection...\n");
-
-            let Some(list_bounds) = find_bounds_by_text(&robot, "LazyListViewport") else {
-                println!("  ✗ Could not find LazyListViewport bounds");
-                let _ = robot.exit();
-                return;
+            robot_exit::arm_timeout(50);
+            press(&robot, "Lazy List");
+            see(&robot, "FirstIndex: 0");
+            let list = see(&robot, "LazyListViewport");
+            let Some((x, y, width, height)) = visible_bounds_in_viewport(&robot, list, 12.0) else {
+                robot_exit::fail(&robot, "the window does not show the list");
+            };
+            let low = (x + width * 0.5, y + height * 0.8);
+            let high = (x + width * 0.5, y + height * 0.2);
+            let swipe = |from, to| {
+                if let Err(err) = robot.timed_swipe(from, to, SWIPE_STEPS, STEP_MS) {
+                    robot_exit::fail(&robot, &format!("swipe over the list: {err}"));
+                }
             };
 
-            let Some(visible_bounds) = visible_bounds_in_viewport(&robot, list_bounds, 12.0) else {
-                println!("  ✗ LazyListViewport is not visible in the viewport");
-                let _ = robot.exit();
-                return;
-            };
-
-            let start_x = visible_bounds.0 + visible_bounds.2 * 0.5;
-            let start_y = visible_bounds.1 + visible_bounds.3 * 0.8;
-            let end_y = visible_bounds.1 + visible_bounds.3 * 0.2;
-            let swipe_distance = (start_y - end_y).abs();
-            let swipe_steps = 5;
-            let step_delay_ms = 10;
+            swipe(low, high);
+            see_no_more(&robot, "FirstIndex: 0");
 
             if let Err(err) = robot.reset_last_fling_velocity() {
-                println!("  ✗ Failed to reset fling velocity: {err}\n");
-                all_passed = false;
+                robot_exit::fail(&robot, &format!("forget the speed of the last fling: {err}"));
             }
-
-            let item_before = find_in_semantics(&robot, |elem| find_text(elem, "Item 5"));
-            let before_y = item_before.map(|(_, y, _, _)| y);
-
-            if let Some(y) = before_y {
-                println!("  Item 5 before swipe at Y={y:.1}");
-            }
-
-            println!("  Swiping {swipe_distance:.0}px and releasing...");
-            if let Err(err) = robot.timed_swipe(
-                (start_x, start_y),
-                (start_x, end_y),
-                swipe_steps,
-                step_delay_ms,
-            ) {
-                println!("  ✗ Swipe failed: {err}\n");
-                all_passed = false;
-            }
-
+            swipe(high, low);
             std::thread::sleep(Duration::from_millis(300));
-
-            let item_after = find_in_semantics(&robot, |elem| find_text(elem, "Item 5"));
-            let after_y = item_after.map(|(_, y, _, _)| y);
-
-            match (before_y, after_y) {
-                (Some(by), Some(ay)) => {
-                    let delta = ay - by;
-                    if delta.abs() > 5.0 {
-                        println!("  ✓ PASS: Item 5 moved by {delta:.1}px (scroll detected)\n");
-                    } else {
-                        println!("  ? Item 5 at same position (delta={delta:.1})\n");
-                    }
+            match robot.last_fling_velocity() {
+                Ok(speed) if speed.abs() > LEAST_SPEED => {
+                    println!("  ✓ the list flew at {speed:.0} px/s");
                 }
-                (Some(_), None) => {
-                    println!("  ✓ PASS: Item 5 no longer visible (scrolled off screen)\n");
-                }
-                (None, Some(_)) => {
-                    println!("  ✓ PASS: Item 5 now visible (scrolled into view)\n");
-                }
-                (None, None) => {
-                    println!("  ? Could not track Item 5 position\n");
-                }
+                speed => robot_exit::fail(&robot, &format!("the list flew at {speed:?}")),
             }
-
-            println!("--- Test 3: Reverse Swipe with Velocity Check ---");
-
-            if let Err(err) = robot.reset_last_fling_velocity() {
-                println!("  ✗ Failed to reset fling velocity: {err}\n");
-                all_passed = false;
-            }
-
-            if let Err(err) = robot.timed_swipe(
-                (start_x, end_y),
-                (start_x, start_y),
-                swipe_steps,
-                step_delay_ms,
-            ) {
-                println!("  ✗ Swipe failed: {err}\n");
-                all_passed = false;
-            }
-            std::thread::sleep(Duration::from_millis(300));
-
-            let velocity = match robot.last_fling_velocity() {
-                Ok(value) => value,
-                Err(err) => {
-                    println!("  ✗ Failed to query fling velocity: {err}\n");
-                    all_passed = false;
-                    0.0
-                }
-            };
-            println!("  Measured fling velocity: {velocity:.1} px/sec");
-
-            if velocity.abs() > 50.0 {
-                println!("  ✓ PASS: Velocity detected ({velocity:.1} px/sec > 50 threshold)\n");
-            } else {
-                println!("  ✗ FAIL: Velocity too low ({velocity:.1} px/sec, expected > 50)\n");
-                all_passed = false;
-            }
-
-            println!("\n=== Test Summary ===");
-            if all_passed {
-                println!("✓ ALL TESTS PASSED");
-                println!("\nNote: This test verifies velocity DETECTION.");
-                println!("Runtime-backed fling animation is covered by scroll animation tests.");
-                std::thread::sleep(Duration::from_secs(1));
-                let _ = robot.exit();
-            } else {
-                println!("✗ SOME TESTS FAILED");
-                std::thread::sleep(Duration::from_secs(1));
-                let _ = robot.exit();
-            }
+            pass(&robot, "a swipe scrolls the list and flings it");
         })
-        .run(|| {
-            app::combined_app_with_initial_tab(Some(app::DemoTab::Counter));
-        });
+        .run(|| app::combined_app_with_initial_tab(Some(app::DemoTab::Counter)));
 }

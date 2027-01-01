@@ -8,11 +8,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use cranpose_services::{
     Connectivity, Metering, NetworkMonitor, NetworkStatus, set_platform_network_monitor,
 };
-use zbus::blocking::{Connection, Proxy, fdo::PropertiesProxy};
 
-const SERVICE: &str = "org.freedesktop.NetworkManager";
-const PATH: &str = "/org/freedesktop/NetworkManager";
-const INTERFACE: &str = "org.freedesktop.NetworkManager";
+use crate::dbus::{BusAddress, BusError, Connection, Destination};
+
+const NETWORK_MANAGER: Destination<'_> = Destination {
+    name: "org.freedesktop.NetworkManager",
+    path: "/org/freedesktop/NetworkManager",
+    interface: "org.freedesktop.NetworkManager",
+};
 
 /// `NM_STATE_*`: the overall state of the machine's networking.
 const NM_STATE_ASLEEP: u32 = 10;
@@ -69,30 +72,15 @@ pub(crate) fn register() {
 
 /// Reads NetworkManager's state now and after each change, until the bus
 /// connection ends.
-fn watch(status: &Mutex<NetworkStatus>) -> zbus::Result<()> {
-    let connection = Connection::system()?;
-    let manager = Proxy::new_owned(connection.clone(), SERVICE, PATH, INTERFACE)?;
-    let properties = PropertiesProxy::builder(&connection)
-        .destination(SERVICE)?
-        .path(PATH)?
-        .build()?;
-    let changes = properties.receive_properties_changed()?;
-    let read = || -> zbus::Result<NetworkStatus> {
-        Ok(manager_status(
-            manager.get_property::<u32>("State")?,
-            manager.get_property::<u32>("Metered")?,
-        ))
-    };
-    store(status, read()?);
-    for change in changes {
-        if change
-            .args()
-            .is_ok_and(|args| args.interface_name().as_str() == INTERFACE)
-        {
-            store(status, read()?);
-        }
+fn watch(status: &Mutex<NetworkStatus>) -> Result<(), BusError> {
+    let mut bus = Connection::open(&BusAddress::system())?;
+    bus.watch_properties(NETWORK_MANAGER)?;
+    loop {
+        let state = bus.property(NETWORK_MANAGER, "State")?;
+        let metered = bus.property(NETWORK_MANAGER, "Metered")?;
+        store(status, manager_status(state, metered));
+        bus.wait_for_change()?;
     }
-    Ok(())
 }
 
 fn store(status: &Mutex<NetworkStatus>, reading: NetworkStatus) {

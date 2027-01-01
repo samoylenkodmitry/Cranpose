@@ -73,6 +73,11 @@ WASM_PACK_LOG_LEVEL="${WASM_PACK_LOG_LEVEL:-error}"
 enable_local_tmpdir
 enable_local_cargo_job_limit
 
+# wasm-pack keeps the snippets of an earlier build, whose folders have another
+# name after a new version or profile. The page would ship both.
+[ "$BUILD_VARIANT" = "cpu" ] || rm -rf "$SCRIPT_DIR/pkg/snippets"
+[ "$BUILD_VARIANT" = "gpu" ] || rm -rf "$SCRIPT_DIR/pkg/cpu/snippets"
+
 if [ "$BUILD_MODE" = "fast" ]; then
     enable_local_sccache
     if [ -n "${TMPDIR:-}" ]; then
@@ -182,8 +187,7 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
     if [ "${RELEASE_GPU_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
         REPO_ROOT="$SCRIPT_DIR/../.."
         RECORDED="$PLATFORM_DIR/target/first-screen"
-        # The page starts only from a packaged site, whose asset-manifest.json
-        # names the bundle.
+        # The page it records is the packaged one, which is what ships.
         RECORD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/first-screen.XXXXXX")"
         trap 'rm -rf "$RECORD_DIR"' EXIT
         if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null; then
@@ -227,6 +231,13 @@ if [ "$BUILD_MODE" = "release" ] && [ "$BUILD_VARIANT" != "gpu" ]; then
             exit 1
         fi
     fi
+fi
+
+if [ "$BUILD_MODE" = "release" ]; then
+    MODULES=()
+    [ "$BUILD_VARIANT" = "cpu" ] || MODULES+=(pkg/desktop_app_bg.wasm)
+    [ "$BUILD_VARIANT" = "gpu" ] || MODULES+=(pkg/cpu/desktop_app_bg.wasm)
+    "$SCRIPT_DIR/../../scripts/web/order_functions.sh" "$SCRIPT_DIR/../.." "${MODULES[@]}"
 fi
 
 # Show resulting binary sizes

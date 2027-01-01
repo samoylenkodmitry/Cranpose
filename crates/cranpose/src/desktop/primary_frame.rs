@@ -14,7 +14,7 @@ use super::{
     frame_pacing::pace_surface_config,
     headless_requested_viewport, log_desktop_frame_telemetry, native_window_trace_enabled,
     next_frame_anchor, pace_after_empty_redraw,
-    present_choice::{FrameDriver, PresentChoice},
+    present_choice::PresentChoice,
     presented_frame_anchor, primary_declaration_host_needs_direct_update,
     primary_present::{PresentHost, PrimaryPresent},
     print_native_window_trace, record_pacing_event, request_redraw_once,
@@ -113,11 +113,7 @@ impl App {
         surface: wgpu::Surface<'static>,
         config: &wgpu::SurfaceConfiguration,
     ) -> PrimaryPresent {
-        let choice = PresentChoice::new(match (self.settings.headless, self.robot.drives()) {
-            (true, _) => FrameDriver::Headless,
-            (false, true) => FrameDriver::Robot,
-            (false, false) => FrameDriver::User,
-        });
+        let choice = PresentChoice::new(self.primary_frame_driver());
         let host = PresentHost {
             gpu,
             config,
@@ -209,9 +205,10 @@ impl App {
     ) -> ControlFlow<()> {
         self.settle_primary_frames();
         let viewport_override = headless_requested_viewport(&self.settings);
-        let (Some(app), Some(window), Some(surface), Some(config)) = (
+        let (Some(app), Some(window), Some(platform), Some(surface), Some(config)) = (
             self.app.as_mut(),
             self.window.as_ref(),
+            self.platform.as_ref(),
             self.surface.as_mut(),
             self.surface_config.as_mut(),
         ) else {
@@ -231,6 +228,7 @@ impl App {
         }
         let mut primary = PrimarySurface {
             window,
+            scale_factor: platform.scale_factor(),
             surface,
             config,
             viewport_override,

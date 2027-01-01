@@ -10,17 +10,16 @@ mod drawn_text;
 mod outer_layer;
 mod primary;
 mod snapshot;
+pub(crate) mod storage;
 
 pub use drawn_text::DrawnText;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
 use primary::{PrimarySlice, TextSlice, TextSliceRef};
-pub use snapshot::{ModifierSlicesRef, collect_modifier_slices, collect_slices_from_modifier};
-pub(crate) use snapshot::{
-    SlicesSnapshot, SlicesSource, SlicesStorage, TextFieldSliceCollector, collect_slices_aside,
-    collect_text_field_slice,
-};
+pub(crate) use snapshot::{TextFieldSliceCollector, collect_text_field_slice};
+pub use snapshot::{collect_modifier_slices, collect_slices_from_modifier};
+pub use storage::{InlineBackground, ModifierSlicesRef, NodeSlices, NodeSlicesGuard};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{
@@ -199,7 +198,7 @@ struct FieldText {
     content: crate::text::AnnotatedString,
     style: TextStyle,
     layout: TextFieldLayoutHandle,
-    pan: Option<TextPanResolver>,
+    pan: TextPanResolver,
     coordinator: CoordinatorRect,
 }
 
@@ -643,7 +642,7 @@ impl ModifierNodeSlices {
     pub fn text_content(&self) -> Option<SliceTextRef<'_, str>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSliceRef::Field(field) => TextBorrow::Field(field.content.text()),
-            text => TextBorrow::Layout(text.text_layout()?.text_str()),
+            text => TextBorrow::Layout(Ref::map(text.borrow_text_node()?, |node| node.text())),
         }))
     }
 
@@ -651,14 +650,14 @@ impl ModifierNodeSlices {
     pub fn annotated_text(&self) -> Option<SliceTextRef<'_, crate::text::AnnotatedString>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSliceRef::Field(field) => TextBorrow::Field(&field.content),
-            text => TextBorrow::Owned(Box::new(text.text_layout()?.annotated_text())),
+            text => TextBorrow::Owned(Box::new(text.borrow_text_node()?.annotated_text())),
         }))
     }
 
     pub(crate) fn annotated_text_owned(&self) -> Option<crate::text::AnnotatedString> {
         Some(match self.primary.text()? {
             TextSliceRef::Field(field) => field.content.clone(),
-            text => text.text_layout()?.annotated_text(),
+            text => text.borrow_text_node()?.annotated_text(),
         })
     }
 
@@ -681,7 +680,7 @@ impl ModifierNodeSlices {
     pub fn text_style(&self) -> Option<SliceTextRef<'_, TextStyle>> {
         Some(SliceTextRef(match self.primary.text()? {
             TextSliceRef::Field(field) => TextBorrow::Field(&field.style),
-            text => TextBorrow::Layout(text.text_layout()?.style()),
+            text => TextBorrow::Layout(Ref::map(text.borrow_text_node()?, |node| node.style())),
         }))
     }
 
@@ -691,20 +690,20 @@ impl ModifierNodeSlices {
     pub fn text_layout_options(&self) -> Option<TextLayoutOptions> {
         match self.primary.text()? {
             TextSliceRef::Field(_) => Some(TextLayoutOptions::default()),
-            text => Some(text.text_layout()?.options()),
+            text => Some(text.borrow_text_node()?.options()),
         }
     }
 
-    /// Returns the horizontal pan resolver for single-line text fields.
+    /// Returns the resolver of how far a text field moves its text, or `None` when the node has
+    /// no text field.
     ///
-    /// The resolver takes the content viewport width (px) and returns the
-    /// horizontal scroll offset that keeps the cursor visible. Renderers
-    /// subtract this offset from the text origin so the glyphs pan together
-    /// with the cursor and selection.
+    /// The resolver takes the size of the content viewport and returns the scroll offset that
+    /// keeps the cursor visible. Renderers subtract this offset from the text origin, so the
+    /// glyphs move together with the cursor and the selection.
     #[inline]
     pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
         match self.primary.text()? {
-            TextSliceRef::Field(field) => field.pan.clone(),
+            TextSliceRef::Field(field) => Some(Rc::clone(&field.pan)),
             _ => None,
         }
     }
@@ -725,10 +724,8 @@ impl ModifierNodeSlices {
         self.rare().is_some_and(|rare| rare.follows_window)
     }
 
-    /// The write target for a scroll container's composited window rect, if this
-    /// node carries a `report_window_rect` modifier. The layout pass writes the
-    /// node's true on-screen viewport rect here so a `BringIntoViewResponder`
-    /// can scroll a focused field's caret above the soft keyboard.
+    /// Where the layout pass writes the place of this node in the window, if the
+    /// node carries a `report_window_rect` modifier.
     pub fn viewport_window_rect(&self) -> Option<&Rc<dyn crate::modifier_nodes::WindowRectSink>> {
         self.rare()?.viewport_window_rect.as_ref()
     }
@@ -743,7 +740,7 @@ impl ModifierNodeSlices {
     pub fn measured_text_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
         match self.primary.text()? {
             TextSliceRef::Field(field) => Some(field.layout.measured_layout(&field.style)),
-            text => text.text_layout()?.measured_layout(),
+            text => text.borrow_text_node()?.measured_layout(),
         }
     }
 
@@ -752,19 +749,7 @@ impl ModifierNodeSlices {
     /// measured yet.
     #[inline]
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
-        let text = self.primary.text()?;
-        let (layout, pan) = match text {
-            TextSliceRef::Field(field) => (
-                field.layout.measured_layout(&field.style),
-                field.pan.clone(),
-            ),
-            text => (text.text_layout()?.measured_layout()?, None),
-        };
-        Some(DrawnText {
-            rect: text.rect(node_size),
-            pan,
-            layout,
-        })
+        drawn_text::drawn_text_for_slice(self.primary.text()?, node_size)
     }
 
     /// Returns the graphics layer that the layer modifiers of the chain combine into, or `None`
@@ -942,7 +927,7 @@ impl ModifierNodeSlices {
 
     // Whether the chain gave nothing: no draws, text, layer, clip, shape or
     // rare part.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.primary.is_empty()
     }
 

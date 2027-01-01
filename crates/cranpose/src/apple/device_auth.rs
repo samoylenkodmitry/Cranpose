@@ -16,10 +16,12 @@ use objc2_foundation::{NSError, NSString};
 use objc2_local_authentication::{LAContext, LAErrorDomain, LAPolicy};
 
 use super::device_auth_codes::{PASSCODE_NOT_SET, outcome};
+use crate::capabilities::Backend;
 
-pub(crate) fn register() {
+#[doc(hidden)]
+pub const DEVICE_AUTH: Backend = Backend::new(|_| {
     set_platform_device_authenticator(Some(Arc::new(AppleDeviceAuth)));
-}
+});
 
 struct AppleDeviceAuth;
 

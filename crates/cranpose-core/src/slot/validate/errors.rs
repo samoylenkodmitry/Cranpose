@@ -53,12 +53,6 @@ pub(crate) enum SlotInvariantError {
         expected: u32,
         actual: u32,
     },
-    PayloadStartMismatch {
-        tree: SlotTreeContext,
-        group_index: usize,
-        expected: usize,
-        actual: usize,
-    },
     PayloadOutOfRange {
         tree: SlotTreeContext,
         group_index: usize,
@@ -100,12 +94,6 @@ pub(crate) enum SlotInvariantError {
         expected_owner: AnchorId,
         expected_payload_index: usize,
         actual: Option<PayloadAnchor>,
-    },
-    NodeStartMismatch {
-        tree: SlotTreeContext,
-        group_index: usize,
-        expected: usize,
-        actual: usize,
     },
     NodeOutOfRange {
         tree: SlotTreeContext,
@@ -202,8 +190,5 @@ pub(crate) enum SlotInvariantError {
         next_child_index: usize,
         expected_parent: AnchorId,
         actual_parent: AnchorId,
-    },
-    WriterPendingPayloadLocationRefreshes {
-        count: usize,
     },
 }

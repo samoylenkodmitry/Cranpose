@@ -1,3 +1,5 @@
+// robot-class: parallel. It waits for frames and asserts no time.
+
 use std::{path::Path, time::Duration};
 
 use crate::{
@@ -81,6 +83,8 @@ fn selects_by_itself(robot: &Robot, shots: &Path, wall: Area, floor: Area) {
         if glass >= GLASS_PIXELS {
             break;
         }
+        // The lamp counts the time to its first letter by the wall clock.
+        std::thread::sleep(Duration::from_millis(250));
         wait(robot, Duration::from_millis(250));
     }
     if glass < GLASS_PIXELS {

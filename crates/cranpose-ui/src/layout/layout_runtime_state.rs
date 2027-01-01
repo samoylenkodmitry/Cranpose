@@ -1,17 +1,20 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
-    ModifierChainInputs, SubcomposeChainPlan, apparent_size::AnsweredSizes,
-    coordinator_chain::CoordinatorChain, layout_child_measure_state::LayoutChildren,
+    SubcomposeChainPlan, apparent_size::AnsweredSizes, coordinator_chain::CoordinatorChain,
+    layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
+    widgets::{
+        held_policy::StoredMeasurePolicy,
+        nodes::{LayoutNode, LayoutParts},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -135,14 +138,15 @@ pub(super) enum NextLayoutChild {
     Refuse,
     Dirty {
         child_id: cranpose_core::NodeId,
+        parts: Rc<LayoutParts>,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
 }
 
 pub(crate) struct LayoutRuntimeState {
-    // `None` until the node first binds a child: most nodes are leaves.
-    pub(super) children: Option<Box<LayoutChildren>>,
+    // Up to two children fit inline; 3+ spill to a boxed `Vec`.
+    pub(super) children: LayoutChildren,
     pub(super) coordinator_chain: CoordinatorChain,
     pub(super) measure_policy: StoredMeasurePolicy,
 }
@@ -150,7 +154,7 @@ pub(crate) struct LayoutRuntimeState {
 impl LayoutRuntimeState {
     pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
         Self {
-            children: None,
+            children: LayoutChildren::default(),
             coordinator_chain: CoordinatorChain::default(),
             measure_policy,
         }
@@ -159,10 +163,9 @@ impl LayoutRuntimeState {
     // Lets go of what the node held, as it leaves the tree for the recycle
     // pool: its children, its coordinators and its measure policy. The
     // children's list keeps its room for the node that comes in.
-    pub(crate) fn release_for_recycle(&mut self) {
-        self.release_children();
-        self.coordinator_chain.clear_rare_inner_size();
-        self.coordinator_chain = CoordinatorChain::default();
+    pub(crate) fn release_for_recycle(&mut self, parent_id: Option<cranpose_core::NodeId>) {
+        self.release_children(parent_id);
+        self.coordinator_chain.reset();
         self.measure_policy = StoredMeasurePolicy::empty();
     }
 
@@ -198,6 +201,7 @@ impl LayoutRuntimeState {
             };
             return NextLayoutChild::Dirty {
                 child_id: record.child_id(),
+                parts: Rc::clone(state),
                 constraints,
                 parent_data: record.parent_data_record(),
             };
@@ -205,8 +209,61 @@ impl LayoutRuntimeState {
         NextLayoutChild::End
     }
 
-    pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
-        self.coordinator_chain.sync(node)
+    #[inline]
+    pub(crate) fn bind_fresh_made_children_in(
+        &mut self,
+        parent_id: cranpose_core::NodeId,
+        children: &[cranpose_core::NodeId],
+        nodes: &mut cranpose_core::TypedNodes<'_, LayoutNode>,
+    ) -> bool {
+        super::layout_child_measure_state::bind_fresh_made_children_in(
+            &mut self.children,
+            parent_id,
+            children,
+            nodes,
+        )
+    }
+
+    pub(super) fn sync_node(&mut self, node: &LayoutNode) {
+        self.coordinator_chain.sync(node);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_empty(&mut self, revision: u32, density_id: u16) -> bool {
+        self.coordinator_chain
+            .sync_fresh_empty(revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_text_slab(
+        &mut self,
+        handle: crate::text_modifier_node::TextSlabHandle,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain
+            .sync_fresh_text_slab(handle, revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_packed(
+        &mut self,
+        packed: &crate::modifier::packed::Packed,
+        direction: crate::LayoutDirection,
+        revision: u32,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain
+            .sync_fresh_packed(packed, direction, revision, density_id)
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    pub(crate) fn sync_fresh_chain(
+        &mut self,
+        chain_handle: &crate::modifier::ModifierChainHandle,
+        density_id: u16,
+    ) -> bool {
+        self.coordinator_chain.sync_fresh(chain_handle, density_id)
     }
 
     pub(crate) fn bind_subcompose(
@@ -240,8 +297,23 @@ impl LayoutRuntimeState {
     }
 
     #[inline]
+    pub(crate) const fn has_empty_measure_policy(&self) -> bool {
+        self.measure_policy.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn flex_measure_policy(&self) -> Option<&super::policies::FlexMeasurePolicy> {
+        self.measure_policy.as_flex()
+    }
+
+    #[inline]
     pub(super) fn answered_sizes(&self) -> AnsweredSizes {
         self.measure_policy.answered_sizes()
+    }
+
+    #[inline]
+    pub(super) fn may_ignore_child_sizes(&self, constraints: Constraints) -> bool {
+        self.measure_policy.may_ignore_child_sizes(constraints)
     }
 
     // Gives the node `policy`; false when it holds that one already.

@@ -113,6 +113,22 @@ fn webgl_builtin_runtime_templates(
     Some(entry)
 }
 
+// How much code the WebGL program of `shader` holds, where its GLSL was
+// written ahead.
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+pub(super) fn program_code(shader: &cranpose_ui_graphics::RuntimeShader) -> Option<usize> {
+    let (_, templates) =
+        webgl_builtin_runtime_templates(shader.source_hash(), shader.source().len())?;
+    let fragment = templates
+        .iter()
+        .find(|template| template.stage == ShaderStage::Fragment)?;
+    let constant = |name: &str| {
+        let mut held = shader.overrides().iter();
+        held.find(|held| held.0 == name).map(|held| held.1)
+    };
+    Some(fragment.expand(&constant).ok()?.len())
+}
+
 // What a runtime shader's module tells of the shader.
 #[derive(Clone, Copy)]
 pub(crate) struct ModuleFacts {
@@ -120,6 +136,8 @@ pub(crate) struct ModuleFacts {
     pub(crate) position_independent: bool,
     // it asks `textureDimensions` of its input texture
     pub(crate) sizes_input: bool,
+    // about how many operations its fragment stage runs for one pixel
+    pub(crate) operations: u64,
 }
 
 pub(crate) struct RuntimeShaderModule {
@@ -188,6 +206,7 @@ pub(super) fn create_runtime_shader_module(
     let facts = ModuleFacts {
         position_independent: checked.facts.position_independent,
         sizes_input: checked.facts.sizes_input,
+        operations: checked.facts.operations,
     };
     crate::render::pipeline_builds::record_runtime_module_fallback();
     Some(RuntimeShaderModule {
@@ -351,10 +370,12 @@ fn kept_module(
 }
 
 impl ModuleFacts {
-    // Facts that hold of any shader.
+    // Facts that hold of any shader not read yet, and of one that failed the
+    // check. The latter draws nothing.
     pub(super) const UNKNOWN: Self = Self {
         position_independent: false,
         sizes_input: true,
+        operations: 0,
     };
 }
 
@@ -449,7 +470,7 @@ pub(crate) fn create_volume_shader_module(
     create_app_shader_module(
         device,
         (
-            cranpose_ui_graphics::framework_shaders::MESH_VOLUME_PRELUDE_WGSL,
+            cranpose_ui_graphics::space::shader_preludes::volume()?,
             source,
         ),
         (backend, AppShaderKind::Volume),
@@ -468,7 +489,7 @@ pub(crate) fn create_shaded_shader_module(
     create_app_shader_module(
         device,
         (
-            cranpose_ui_graphics::framework_shaders::MESH_SHADED_PRELUDE_WGSL,
+            cranpose_ui_graphics::space::shader_preludes::shaded()?,
             source,
         ),
         (backend, AppShaderKind::ShadedSurface),

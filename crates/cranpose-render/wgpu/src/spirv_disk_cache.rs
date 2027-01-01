@@ -17,9 +17,10 @@ use web_time::Instant;
 use crate::{
     folded_stage_cache::{StageKey, fnv1a_bytes},
     pipeline_disk_cache::{
-        BUILD_KEY_LEN, create_vulkan_spirv_passthrough_module, file_path, write_atomic,
+        BUILD_KEY_LEN, create_vulkan_spirv_passthrough_module, file_path, vulkan_spirv_options,
+        write_atomic,
     },
-    spirv_codegen::{compile_naga_to_spirv, valid_spirv_bytes},
+    spirv_codegen::{compile_naga_to_spirv, options_key, valid_spirv_bytes},
 };
 
 const MAGIC: [u8; 4] = *b"CSPV";
@@ -248,6 +249,8 @@ fn read_file(path: &Path, build_key: [u8; BUILD_KEY_LEN]) -> Option<Stages> {
 
 pub(crate) struct SpirvStageCache {
     device: wgpu::Device,
+    // How the device writes SPIR-V.
+    options: naga::back::spv::Options<'static>,
     path: PathBuf,
     build_key: [u8; BUILD_KEY_LEN],
     stages: Mutex<Stages>,
@@ -263,10 +266,14 @@ impl SpirvStageCache {
         {
             return None;
         }
+        let options = vulkan_spirv_options(device)?;
+        // An update of the driver may change the options.
+        let build_key = (u64::from_le_bytes(build_key) ^ options_key(&options)).to_le_bytes();
         let path = cache_path_for(&file_path()?);
         let stages = read_file(&path, build_key).unwrap_or_default();
         let cache = Arc::new(Self {
             device: device.clone(),
+            options,
             path,
             build_key,
             stages: Mutex::new(stages),
@@ -309,7 +316,11 @@ impl SpirvStageCache {
         module: &naga::Module,
         binding_map: naga::back::spv::BindingMap,
     ) -> Option<wgpu::ShaderModule> {
-        let bytes = compile_naga_to_spirv(module, stage, entry, binding_map)?;
+        let options = naga::back::spv::Options {
+            binding_map,
+            ..self.options.clone()
+        };
+        let bytes = compile_naga_to_spirv(module, stage, entry, &options)?;
         let shader = create_vulkan_spirv_passthrough_module(&self.device, &bytes)?;
         let stage = StoredStage {
             source_hash,

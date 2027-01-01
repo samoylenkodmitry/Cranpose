@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+use cranpose_ui_graphics::float::is_finite_positive;
 use foldhash::fast::FixedState;
 use read_fonts::{
     FontRef, TableProvider,
@@ -120,6 +121,7 @@ struct Loaded {
     style_axes: SmallVec<[StyleAxis; 3]>,
     is_color: bool,
     takes_whole_sizes: bool,
+    units_per_em: u16,
     // The axis positions the typeface is instanced at, sorted by tag.
     variations: Box<[([u8; 4], f32)]>,
     content_hash: u64,
@@ -146,7 +148,10 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        let bytes = bytes.into();
+        Self::undeclared(bytes.into())
+    }
+
+    fn undeclared(bytes: FontBytes) -> Result<Self, TypefaceError> {
         let content_hash = content_hash(bytes_hash(&bytes), &[]);
         let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
@@ -176,6 +181,7 @@ impl Typeface {
             style_axes,
             is_color: is_color(&font),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
+            units_per_em: font.units_per_em(),
             variations: Box::default(),
             content_hash,
             found: Found::default(),
@@ -199,7 +205,16 @@ impl Typeface {
         bytes: impl Into<FontBytes>,
         variations: &[([u8; 4], f32)],
     ) -> Result<Self, TypefaceError> {
-        let bytes = bytes.into();
+        Self::declared(family, weight, style, bytes.into(), variations)
+    }
+
+    fn declared(
+        family: &FontFamily,
+        weight: FontWeight,
+        style: FontStyle,
+        bytes: FontBytes,
+        variations: &[([u8; 4], f32)],
+    ) -> Result<Self, TypefaceError> {
         let bytes_hash = bytes_hash(&bytes);
         let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let mut applied = declared_variations(&style_axes(&font), weight, style);
@@ -239,6 +254,7 @@ impl Typeface {
             style_axes: SmallVec::new(),
             is_color: is_color(&font),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
+            units_per_em: font.units_per_em(),
             variations: applied.into_boxed_slice(),
             content_hash,
             found: Found::default(),
@@ -272,6 +288,7 @@ impl Typeface {
 
     /// Whether the font draws glyphs in color (a `COLR`, `CBDT`, `sbix` or
     /// `SVG` table), as emoji fonts do.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn is_color(&self) -> bool {
         self.0.is_color
     }
@@ -285,6 +302,7 @@ impl Typeface {
     /// this typeface, as `synthesis` allows: a bold for a weight of 600 or
     /// more when the typeface draws none that heavy, and an italic when it
     /// draws none.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn synthesis(
         &self,
         weight: FontWeight,
@@ -336,13 +354,15 @@ impl Typeface {
 
     /// A hash of the font's bytes and its axis positions: equal for two
     /// loads of one instance.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn content_hash(&self) -> u64 {
         self.0.content_hash
     }
 
     /// The font's design units in an em.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn units_per_em(&self) -> u16 {
-        self.0.font.units_per_em()
+        self.0.units_per_em
     }
 
     /// The font's line metrics at the instance, in design units: the
@@ -388,7 +408,7 @@ impl Typeface {
     // either end; zero for a font without a `trak` table.
     pub(crate) fn tracking(&self, size: f32) -> f32 {
         let track = &self.0.tracking;
-        if track.is_empty() || !size.is_finite() || size <= 0.0 {
+        if track.is_empty() || !is_finite_positive(size) {
             return 0.0;
         }
         self.tracked(size)

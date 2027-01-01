@@ -30,6 +30,8 @@ pub struct TextFonts {
     /// How many of `typefaces`, at its end, are installed faces.
     #[cfg(feature = "installed-fonts")]
     installed: usize,
+    #[cfg(feature = "installed-fonts")]
+    system_fallback: bool,
 }
 
 impl TextFonts {
@@ -39,7 +41,17 @@ impl TextFonts {
             typefaces: Arc::from(typefaces),
             #[cfg(feature = "installed-fonts")]
             installed: 0,
+            #[cfg(feature = "installed-fonts")]
+            system_fallback: false,
         }
+    }
+
+    /// Enables lazy on-demand loading of platform fallback fonts when a text
+    /// run encounters a glyph missing from every loaded typeface.
+    #[cfg(feature = "installed-fonts")]
+    pub fn with_system_fallback(mut self) -> Self {
+        self.system_fallback = true;
+        self
     }
 
     /// Parses each of `fonts` and keeps those that parse; with none that
@@ -62,7 +74,13 @@ impl TextFonts {
 
     /// The resolver text lays out with over these typefaces.
     pub fn resolver(&self) -> FontFamilyResolver {
-        FontFamilyResolver::new(self.typefaces.iter().cloned())
+        let resolver = FontFamilyResolver::new(self.typefaces.iter().cloned());
+        #[cfg(feature = "installed-fonts")]
+        if self.system_fallback {
+            return resolver
+                .with_missing_glyph_handler(crate::system_fallback::load_system_fallback_for);
+        }
+        resolver
     }
 
     /// These fonts with the faces installed through
@@ -81,6 +99,7 @@ impl TextFonts {
         Some(Self {
             typefaces: Arc::from(typefaces),
             installed: installed.len(),
+            system_fallback: self.system_fallback,
         })
     }
 }

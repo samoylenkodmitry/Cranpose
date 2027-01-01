@@ -5,6 +5,7 @@
 
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui::text::{SpanStyle, TextUnit};
+use cranpose_ui_graphics::{Brush, Point, Rect, Stroke};
 use support::page::*;
 
 use crate::support;
@@ -261,4 +262,62 @@ fn shapes_and_texts_that_cover_each_other_keep_their_order() {
             > 1_000,
         "the second shape shows"
     );
+}
+
+// A chart over a text: one bar whose height is a division by zero, one bar
+// over the text and a slanted line, drawn in one run in a layer turned by
+// `degrees`.
+#[composable]
+fn ChartOverText(degrees: f32) {
+    FramePage(STACK[0], STACK[1], PAGE, move || {
+        Text(
+            "MMMM",
+            rect_modifier([50.0, 30.0, 100.0, 40.0]),
+            style(BACK, 30.0),
+        );
+        Box(
+            rect_modifier([0.0, 0.0, 200.0, 100.0])
+                .rotate(degrees)
+                .draw_behind(|scope| {
+                    let bar = |x, y, width, height| Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    let endless = bar(2.0, f32::NEG_INFINITY, 4.0, f32::INFINITY);
+                    scope.draw_rect_at(endless, Brush::solid(DOT));
+                    scope.draw_rect_at(bar(40.0, 10.0, 120.0, 80.0), Brush::solid(SHEET));
+                    scope.draw_line(
+                        Brush::solid(DOT),
+                        Point::new(180.0, 20.0),
+                        Point::new(190.0, 80.0),
+                        Stroke::default(),
+                    );
+                }),
+            BoxSpec::default(),
+            || {},
+        );
+    });
+}
+
+#[test]
+fn a_bar_beside_an_endless_one_covers_the_text_under_it() {
+    let covers = |frame: &CapturedFrame, turn: &str| {
+        assert_eq!(
+            count(frame, 50..150, 30..70, is_white),
+            0,
+            "{turn}: the bar hides the text"
+        );
+        let blue = count(frame, 50..150, 30..70, |pixel| {
+            pixel[2] > 200 && pixel[0] < 60
+        });
+        assert_eq!(blue, 100 * 40, "{turn}: the bar shows");
+    };
+    if let Some((frame, _)) = support::warm_app_frame(|| ChartOverText(0.0), STACK[0], STACK[1]) {
+        covers(&frame, "upright");
+    }
+    if let Some((frame, _)) = support::warm_app_frame(|| ChartOverText(4.0), STACK[0], STACK[1]) {
+        covers(&frame, "turned");
+    }
 }

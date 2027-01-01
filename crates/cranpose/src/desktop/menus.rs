@@ -13,15 +13,20 @@
 
 use std::{
     rc::Rc,
-    sync::{Arc, Mutex, Once, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
+#[cfg(any(feature = "global-shortcuts", not(target_os = "linux")))]
 mod accelerator;
 #[cfg(feature = "global-shortcuts")]
 mod global_shortcut;
+#[cfg(not(target_os = "linux"))]
+mod native_items;
+#[cfg_attr(target_os = "linux", path = "menus/status_notifier.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "menus/native_tray.rs")]
+mod tray;
 mod window_menu_bar;
 
-use accelerator::accelerator;
 use cranpose_app_shell::AppShell;
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 use cranpose_core::SideEffect;
@@ -33,59 +38,23 @@ use cranpose_ui::composable;
 pub use global_shortcut::robot_press_global_shortcut;
 #[cfg(feature = "global-shortcuts")]
 pub(in crate::desktop) use global_shortcut::run_global_shortcut_of_window_key;
-use muda::{CheckMenuItem, IsMenuItem, MenuId, PredefinedMenuItem, Submenu};
-use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(target_os = "macos")]
+use muda::{PredefinedMenuItem, Submenu};
 pub use window_menu_bar::WindowMenuBar;
 use winit::event_loop::EventLoopProxy;
+#[cfg(not(target_os = "linux"))]
+use {
+    muda::IsMenuItem,
+    native_items::{build_submenu, item_refs},
+};
 
 use crate::menu_host::{KeyShortcut, Menu, MenuEntry, TraySpec, with_requests};
-
-#[cfg(target_os = "macos")]
-fn with_tray_icon(
-    builder: TrayIconBuilder,
-    icon: tray_icon::Icon,
-    spec: &TraySpec,
-) -> TrayIconBuilder {
-    match spec.template {
-        true => builder.with_icon_templated(icon),
-        false => builder.with_icon(icon),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn with_tray_icon(
-    builder: TrayIconBuilder,
-    icon: tray_icon::Icon,
-    _spec: &TraySpec,
-) -> TrayIconBuilder {
-    builder.with_icon(icon)
-}
-
-#[cfg(target_os = "macos")]
-fn set_tray_icon(
-    tray: &tray_icon::TrayIcon,
-    icon: tray_icon::Icon,
-    spec: &TraySpec,
-) -> tray_icon::Result<()> {
-    match spec.template {
-        true => tray.set_icon_templated(Some(icon)),
-        false => tray.set_icon(Some(icon)),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn set_tray_icon(
-    tray: &tray_icon::TrayIcon,
-    icon: tray_icon::Icon,
-    _spec: &TraySpec,
-) -> tray_icon::Result<()> {
-    tray.set_icon(Some(icon))
-}
 
 // A native menu or tray event, queued by the platform's handler until the
 // shell's main thread takes it.
 enum NativeEvent {
-    Menu(MenuId),
+    // Where the registry finds the item.
+    Menu(String),
     TrayAction,
     #[cfg(feature = "global-shortcuts")]
     Shortcut(u32),
@@ -93,7 +62,8 @@ enum NativeEvent {
 
 static EVENTS: Mutex<Vec<NativeEvent>> = Mutex::new(Vec::new());
 static WAKER: Mutex<Option<EventLoopProxy>> = Mutex::new(None);
-static HANDLERS: Once = Once::new();
+#[cfg(any(feature = "global-shortcuts", not(target_os = "linux")))]
+static HANDLERS: std::sync::Once = std::sync::Once::new();
 
 fn queue(event: NativeEvent) {
     EVENTS
@@ -112,7 +82,7 @@ pub(crate) struct NativeMenus {
     // A click flipped a check mark natively: build again to show the state
     // the app keeps.
     stale: bool,
-    tray: Option<tray_icon::TrayIcon>,
+    tray: Option<tray::TrayIcon>,
     #[cfg(feature = "global-shortcuts")]
     shortcuts: global_shortcut::DesktopShortcuts,
     #[cfg(target_os = "macos")]
@@ -130,20 +100,10 @@ impl NativeMenus {
         window: Option<&dyn winit::window::Window>,
     ) {
         *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(proxy.clone());
+        #[cfg(any(feature = "global-shortcuts", not(target_os = "linux")))]
         HANDLERS.call_once(|| {
-            muda::MenuEvent::set_event_handler(Some(Arc::new(|event: muda::MenuEvent| {
-                queue(NativeEvent::Menu(event.id));
-            })));
-            TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    queue(NativeEvent::TrayAction);
-                }
-            }));
+            #[cfg(not(target_os = "linux"))]
+            tray::queue_events();
             #[cfg(feature = "global-shortcuts")]
             global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
                 |event: global_hotkey::GlobalHotKeyEvent| {
@@ -177,7 +137,7 @@ impl NativeMenus {
             NativeEvent::TrayAction => requests.active_tray()?.on_action.clone(),
             #[cfg(feature = "global-shortcuts")]
             NativeEvent::Shortcut(id) => global_shortcut::callback(requests, *id),
-            NativeEvent::Menu(id) => match requests.entry(id.as_ref())? {
+            NativeEvent::Menu(id) => match requests.entry(id)? {
                 MenuEntry::Item(item) => Some(Rc::clone(&item.on_click)),
                 MenuEntry::Check(item) => {
                     // The native mark flipped with the click.
@@ -205,53 +165,15 @@ impl NativeMenus {
                 requests.active_menu_bar().map(<[Menu]>::to_vec),
             )
         });
-        self.build_tray(tray);
+        self.build_tray(tray.as_ref());
         self.build_menu_bar(menu_bar, window);
     }
 
-    fn build_tray(&mut self, spec: Option<TraySpec>) {
-        let Some(spec) = spec else {
-            self.tray = None;
-            return;
-        };
-        let icon = match tray_icon::Icon::from_rgba(
-            spec.icon.rgba8_pixels().into_owned(),
-            spec.icon.width(),
-            spec.icon.height(),
-        ) {
-            Ok(icon) => icon,
-            Err(error) => {
-                log::warn!("cranpose: the tray icon is unusable: {error}");
-                return;
-            }
-        };
-        let menu = muda::Menu::new();
-        if let Err(error) = menu.append_items(&item_refs(&build_items(&spec.menu, "tray"))) {
-            log::warn!("cranpose: the tray menu could not be built: {error}");
-        }
-        let menu_on_left_click = spec.on_action.is_none();
-        match &self.tray {
-            Some(tray) => {
-                if let Err(error) = set_tray_icon(tray, icon, &spec) {
-                    log::warn!("cranpose: the tray icon could not change: {error}");
-                }
-                if let Err(error) = tray.set_tooltip(Some(&spec.tooltip)) {
-                    log::warn!("cranpose: the tray tooltip could not change: {error}");
-                }
-                tray.set_menu(Some(Box::new(menu)));
-                tray.set_show_menu_on_left_click(menu_on_left_click);
-            }
-            None => {
-                match with_tray_icon(TrayIconBuilder::new(), icon, &spec)
-                    .with_tooltip(&spec.tooltip)
-                    .with_menu(Box::new(menu))
-                    .with_menu_on_left_click(menu_on_left_click)
-                    .build()
-                {
-                    Ok(tray) => self.tray = Some(tray),
-                    Err(error) => log::warn!("cranpose: the tray icon could not show: {error}"),
-                }
-            }
+    fn build_tray(&mut self, spec: Option<&TraySpec>) {
+        match (&mut self.tray, spec) {
+            (tray, None) => *tray = None,
+            (Some(tray), Some(spec)) => tray.show(spec),
+            (tray, Some(spec)) => *tray = tray::TrayIcon::new(spec),
         }
     }
 
@@ -337,57 +259,6 @@ impl NativeMenus {
     }
 }
 
-fn build_items(entries: &[MenuEntry], path: &str) -> Vec<Box<dyn IsMenuItem>> {
-    let mut items: Vec<Box<dyn IsMenuItem>> = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        let id = MenuId::new(format!("{path}/{index}"));
-        match entry {
-            MenuEntry::Item(item) => {
-                items.push(Box::new(muda::MenuItem::with_id(
-                    id,
-                    &item.label,
-                    item.enabled,
-                    item.shortcut.and_then(accelerator),
-                )));
-            }
-            MenuEntry::Check(item) => {
-                items.push(Box::new(CheckMenuItem::with_id(
-                    id,
-                    &item.label,
-                    item.enabled,
-                    item.checked,
-                    None,
-                )));
-            }
-            MenuEntry::Separator => items.push(Box::new(PredefinedMenuItem::separator())),
-            MenuEntry::Submenu(menu) => {
-                if let Some(submenu) = build_submenu(menu, &format!("{path}/{index}")) {
-                    items.push(Box::new(submenu));
-                }
-            }
-        }
-    }
-    items
-}
-
-fn build_submenu(menu: &Menu, path: &str) -> Option<Submenu> {
-    let items = build_items(&menu.entries, path);
-    match Submenu::with_id_and_items(MenuId::new(path), &menu.title, true, &item_refs(&items)) {
-        Ok(submenu) => Some(submenu),
-        Err(error) => {
-            log::warn!(
-                "cranpose: the menu {:?} could not be built: {error}",
-                menu.title
-            );
-            None
-        }
-    }
-}
-
-fn item_refs(items: &[Box<dyn IsMenuItem>]) -> Vec<&dyn IsMenuItem> {
-    items.iter().map(Box::as_ref).collect()
-}
-
 #[cfg(feature = "robot")]
 pub(crate) fn choose(tray: bool, labels: &[String]) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -405,7 +276,7 @@ pub(crate) fn choose(tray: bool, labels: &[String]) -> Result<(), String> {
     };
     let id = with_requests(|requests| requests.id_of(surface, labels))
         .ok_or_else(|| format!("no menu item {labels:?}"))?;
-    queue(NativeEvent::Menu(MenuId::new(id)));
+    queue(NativeEvent::Menu(id));
     Ok(())
 }
 

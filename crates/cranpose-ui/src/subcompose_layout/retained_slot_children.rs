@@ -1,7 +1,7 @@
 // Keeping a slot's retained composition for a measure pass without composing
 // it: a clean slot, and an exact slot whose children a lazy item knows.
 
-use cranpose_core::{Composer, NodeId, SlotId, SubcomposeState};
+use cranpose_core::{NodeId, SlotId};
 use cranpose_foundation::lazy::SmallNodeVec;
 
 use super::{SubcomposeMeasureScopeImpl, record_clean_slot_skip};
@@ -9,27 +9,8 @@ use crate::widgets::nodes::LayoutNode;
 
 pub(crate) enum RetainedSlotChildren {
     Clean,
-    Remeasure {
-        children: SmallNodeVec,
-        children_match: bool,
-    },
-}
-
-/// Activates `slot_id`'s retained composition in `state` for this pass and
-/// hangs its slot hosts under `root_id`; returns the hosts.
-fn activate_slot_hosts<'s>(
-    state: &'s mut SubcomposeState,
-    composer: &Composer,
-    root_id: NodeId,
-    slot_id: SlotId,
-) -> Option<&'s [NodeId]> {
-    let virtual_node_ids = state.activate_current_active_slot(slot_id)?;
-    for &virtual_node_id in virtual_node_ids {
-        let _ = composer.with_node_mut::<LayoutNode, _>(virtual_node_id, |node| {
-            node.set_parent(root_id);
-        });
-    }
-    Some(virtual_node_ids)
+    RemeasureMatched,
+    RemeasureChanged(SmallNodeVec),
 }
 
 #[expect(
@@ -58,8 +39,7 @@ impl SubcomposeMeasureScopeImpl<'_> {
     ) -> bool {
         let kept = self.state.retained_capture_key_matches(slot_id, key)
             && self.clean_slot_ready(slot_id)
-            && activate_slot_hosts(&mut *self.state, &self.composer, self.root_id, slot_id)
-                .is_some();
+            && self.state.activate_current_active_slot(slot_id).is_some();
         if kept {
             record_clean_slot_skip();
         }
@@ -93,8 +73,7 @@ impl SubcomposeMeasureScopeImpl<'_> {
         if !self.clean_slot_ready(slot_id) {
             return None;
         }
-        let virtual_node_ids =
-            activate_slot_hosts(&mut *self.state, &self.composer, self.root_id, slot_id)?;
+        let virtual_node_ids = self.state.activate_current_active_slot(slot_id)?;
 
         let mut children = SmallNodeVec::new();
         for virtual_node_id in virtual_node_ids {
@@ -142,13 +121,13 @@ impl SubcomposeMeasureScopeImpl<'_> {
         }
 
         let activation = self.state.activate_exact_slot(slot_id)?;
-        for &virtual_node_id in activation.nodes {
-            if activation.was_recycled {
-                let _ = self
-                    .composer
-                    .with_node_mut::<LayoutNode, _>(virtual_node_id, |node| {
-                        node.set_parent(self.root_id);
-                    });
+        if activation.was_recycled {
+            for &virtual_node_id in activation.nodes {
+                let _: Result<(), _> =
+                    self.composer
+                        .with_node_mut::<LayoutNode, _>(virtual_node_id, |node| {
+                            node.set_parent(self.root_id);
+                        });
             }
         }
 
@@ -163,17 +142,18 @@ impl SubcomposeMeasureScopeImpl<'_> {
                 });
         }
         children_match &= expected.next().is_none();
-        if children_match && !needs_relayout {
-            return Some(RetainedSlotChildren::Clean);
+        if children_match {
+            return Some(if needs_relayout {
+                RetainedSlotChildren::RemeasureMatched
+            } else {
+                RetainedSlotChildren::Clean
+            });
         }
 
         let mut children = SmallNodeVec::new();
         for &virtual_node_id in activation.nodes {
             children.extend(self.composer.get_node_children(virtual_node_id));
         }
-        Some(RetainedSlotChildren::Remeasure {
-            children,
-            children_match,
-        })
+        Some(RetainedSlotChildren::RemeasureChanged(children))
     }
 }

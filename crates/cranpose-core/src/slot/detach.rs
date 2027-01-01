@@ -134,7 +134,7 @@ impl SlotTable {
             };
         };
         let root_subtree_node_count = self.groups[root_index].subtree_node_count;
-        let mut removed_groups = self.detach_range(removed_group_range);
+        let removed_groups = self.detach_range(removed_group_range);
         if removed_groups.is_empty() {
             log::error!("slot table detached an empty subtree for group index {root_index}");
             return DetachedSubtree {
@@ -145,13 +145,9 @@ impl SlotTable {
                 nodes: Vec::new(),
             };
         }
-        let removed_payloads = self.detach_payloads_for_groups(root_index, &mut removed_groups);
-        let removed_nodes = self.detach_nodes_for_groups(root_index, &mut removed_groups);
         let subtree = self.finish_detached_subtree(
             root_parent_anchor,
             removed_groups,
-            removed_payloads,
-            removed_nodes,
             root_subtree_node_count,
             refresh_indexes.then_some(root_index),
         );
@@ -162,16 +158,18 @@ impl SlotTable {
         subtree
     }
 
-    #[inline]
+    // The subtree of `removed_groups`, which just left the table, with what
+    // they own.
     pub(in crate::slot) fn finish_detached_subtree(
         &mut self,
         root_parent_anchor: AnchorId,
         mut removed_groups: Vec<super::DetachedGroup>,
-        removed_payloads: Vec<super::PayloadRecord>,
-        removed_nodes: Vec<super::NodeRecord>,
         root_subtree_node_count: u32,
         refresh_from: Option<usize>,
     ) -> DetachedSubtree {
+        let removed_payloads = self.detach_payloads_for_groups(&mut removed_groups);
+        let removed_nodes =
+            self.detach_nodes_for_groups(&mut removed_groups, root_subtree_node_count as usize);
         let root_subtree_len = removed_groups.len();
         let detached_root_depth = removed_groups[0].depth();
         for group in &mut removed_groups {
@@ -356,8 +354,8 @@ impl SlotTable {
             .group_side
             .reintern_node_sources(&mut subtree.nodes, &mut self.source_interner);
         self.group_side.merge_from(subtree.group_side);
-        self.restore_payloads_for_groups(insert_index, &mut subtree.groups, subtree.payloads);
-        self.restore_nodes_for_groups(insert_index, &mut subtree.groups, subtree.nodes);
+        self.restore_payloads_for_groups(&mut subtree.groups, subtree.payloads);
+        self.restore_nodes_for_groups(&mut subtree.groups, subtree.nodes);
         self.movables.note_detached_groups(&subtree.groups);
         for group in &subtree.groups {
             if let Some(explicit) = group.explicit_key() {

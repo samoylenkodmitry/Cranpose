@@ -1,12 +1,21 @@
-use cranpose_core::NodeId;
+use cranpose_core::{NodeId, collections::map::HashSet};
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, ColorFilter, DrawScope, DrawScopeDefault, Point, Rect, Size, Stroke,
+    BlendMode, Brush, Color, ColorFilter, CornerRadii, DrawScope, DrawScopeDefault, Point, Rect,
+    Size, Stroke,
 };
 
 use super::*;
-use crate::scene::{
-    PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
-    PLACEMENT_TURNED, Placement,
+use crate::{
+    ablation::ShapeAblation,
+    render::{
+        PassDepth, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant,
+        ViewportSnap, interior_run_draws, run_draws::Instances,
+    },
+    scene::{
+        PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
+        PLACEMENT_TURNED, Placement,
+    },
+    shape_pipelines::DemandedPaint,
 };
 
 /// A shape segment of one record: its kinds' bits, blend and interior flags.
@@ -32,19 +41,19 @@ fn shape_segment(
 }
 
 /// The arena pipeline `segment` draws with in a pass without depth.
-fn arena_key(segment: &RecordSegment) -> crate::render::ShapePipelineKey {
-    crate::render::ShapePipelineKey {
+fn arena_key(segment: &RecordSegment) -> ShapePipelineKey {
+    ShapePipelineKey {
         blend_mode: segment.blend,
-        tier: crate::render::RunTier::Arena,
-        variant: crate::render::ShapeVariant::of_segment(
+        tier: RunTier::Arena,
+        variant: ShapeVariant::of_segment(
             segment,
-            crate::render::SegmentClip::Untested,
+            SegmentClip::Untested,
             Default::default(),
             false,
             (true, true),
         ),
-        turns: crate::render::ShapeTurns::None,
-        depth: crate::render::ShapeDepth::Off,
+        turns: ShapeTurns::None,
+        depth: ShapeDepth::Off,
     }
 }
 
@@ -65,22 +74,25 @@ fn drawn_run(draw: impl FnOnce(&mut DrawScopeDefault)) -> RunDraw {
 
 /// The draws one arena chunk records for `runs`, appended whole and in
 /// order, every segment of a run drawn with the key beside it.
-fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDrawCall> {
+fn arena_draws(runs: &[(RunDraw, ShapePipelineKey)]) -> Vec<RunDrawCall> {
     let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
     let mut store = storage_store(&device, UploadMode::Copied);
-    let chunk = store.open_arena();
-    let mut wanted = crate::shape_pipelines::PipelineDemand::default();
+    let chunk = store.open_arena(0);
+    let mut wanted = PipelineDemand::default();
     for (run, key) in runs {
         let records = run.record_count();
         let taken = store.append_arena(
             chunk,
             run,
             0..records,
-            (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-            |_| *key,
-            &mut wanted,
+            (1.0, SegmentTransform::Identity, [0.0; 2], 0),
+            (|_: &_| *key, |_| PathLayout::Sides),
+            (&mut wanted, &mut || usize::MAX),
         );
-        assert_eq!(taken, records, "the chunk takes every record of the run");
+        assert_eq!(
+            taken.records, records,
+            "the chunk takes every record of the run"
+        );
     }
     let mut draws = Vec::new();
     store.cut_arena(&device, chunk, &mut draws);
@@ -90,8 +102,8 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
 /// The draws of runs of small solid rects, each run `count` rects drawn
 /// with its key.
 fn keyed_draws(
-    runs: impl IntoIterator<Item = (usize, crate::render::ShapePipelineKey)>,
-) -> Vec<(std::ops::Range<u32>, crate::render::ShapePipelineKey)> {
+    runs: impl IntoIterator<Item = (usize, ShapePipelineKey)>,
+) -> Vec<(std::ops::Range<u32>, ShapePipelineKey)> {
     let runs: Vec<_> = runs
         .into_iter()
         .map(|(count, key)| (fill_run(count, 0), key))
@@ -132,7 +144,7 @@ fn shared_pipelines_preserve_each_draws_strip_index_count() {
 
 /// The arena key of a one-record gradient fill segment: only a gradient
 /// batch tests fill interiors.
-fn fill_key(interiors: bool, blend: BlendMode) -> crate::render::ShapePipelineKey {
+fn fill_key(interiors: bool, blend: BlendMode) -> ShapePipelineKey {
     arena_key(&RecordSegment {
         gradient: true,
         ..shape_segment(1, blend, (interiors, false, false))
@@ -172,7 +184,7 @@ fn a_run_of_shapes_without_interiors_keeps_its_own_draw() {
     assert_eq!(draws, [(0..many, particle), (many..many + 1, background)]);
 }
 
-fn solid_fill_key(vertex_gradient: bool) -> crate::render::ShapePipelineKey {
+fn solid_fill_key(vertex_gradient: bool) -> ShapePipelineKey {
     arena_key(&RecordSegment {
         vertex_gradient,
         ..shape_segment(1, BlendMode::SrcOver, (false, false, false))
@@ -205,37 +217,39 @@ fn draws_keyed_apart_by_more_than_the_interior_test_stay_apart() {
 }
 
 fn test_draw(
-    key: crate::render::ShapePipelineKey,
+    key: ShapePipelineKey,
     band_class: u8,
     records: std::ops::Range<u32>,
     occluders: bool,
 ) -> RunDrawCall {
-    RunDrawCall::new(&DrawnSegment {
+    let segment = DrawnSegment {
         key,
         band_class,
         records,
+        sides: 0..0,
         occluders,
         kinds: 0,
         arc_trig: ArcTrig::Written,
-    })
+    };
+    RunDrawCall::new(&segment, None)
 }
 
 #[test]
 fn only_plain_source_over_draws_in_a_depth_pass_lay_interiors_down() {
-    let tested = crate::render::ShapePipelineKey {
-        depth: crate::render::ShapeDepth::Tested,
+    let tested = ShapePipelineKey {
+        depth: ShapeDepth::Tested,
         ..fill_key(false, BlendMode::SrcOver)
     };
     let interior = tested.interior().expect("a source-over fill has interiors");
-    assert_eq!(interior.depth, crate::render::ShapeDepth::Interior);
+    assert_eq!(interior.depth, ShapeDepth::Interior);
     assert!(
         interior.is_general(),
         "one interior pipeline serves every variant"
     );
     assert_eq!(interior.interior(), None);
     assert_eq!(fill_key(false, BlendMode::SrcOver).interior(), None);
-    let multiply = crate::render::ShapePipelineKey {
-        depth: crate::render::ShapeDepth::Tested,
+    let multiply = ShapePipelineKey {
+        depth: ShapeDepth::Tested,
         ..fill_key(false, BlendMode::Multiply)
     };
     assert_eq!(multiply.interior(), None);
@@ -243,7 +257,6 @@ fn only_plain_source_over_draws_in_a_depth_pass_lay_interiors_down() {
 
 #[test]
 fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
-    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws};
     let tested = |key: ShapePipelineKey| ShapePipelineKey {
         depth: ShapeDepth::Tested,
         ..key
@@ -261,11 +274,14 @@ fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()
-        .map(|draw| (draw.key, draw.records, draw.indices))
+        .map(|draw| (draw.key, draw.instances, draw.indices))
         .collect();
     assert_eq!(
         planned,
-        [(interior, 6..9, 0..6), (interior, 0..5, 0..6)],
+        [
+            (interior, Instances::Records(6..9), 0..6),
+            (interior, Instances::Records(0..5), 0..6)
+        ],
         "the multiply draw parts the interiors around it, and a draw of small \
          shapes lays nothing down"
     );
@@ -273,7 +289,6 @@ fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
 
 #[test]
 fn a_card_s_plain_draws_ride_along_with_the_interiors_around_them() {
-    use crate::render::{ShapeDepth, ShapePipelineKey, interior_run_draws};
     let tested = |key: ShapePipelineKey| ShapePipelineKey {
         depth: ShapeDepth::Tested,
         ..key
@@ -290,19 +305,19 @@ fn a_card_s_plain_draws_ride_along_with_the_interiors_around_them() {
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()
-        .map(|draw| (draw.key, draw.records))
+        .map(|draw| (draw.key, draw.instances))
         .collect();
     assert_eq!(
         planned,
-        [(interior, 4..10)],
+        [(interior, Instances::Records(4..10))],
         "one call from the first card to the last, the plain draws past them left out"
     );
 }
 
 #[test]
 fn a_draw_holds_occluders_once_any_record_it_takes_does() {
-    let key = crate::render::ShapePipelineKey {
-        depth: crate::render::ShapeDepth::Tested,
+    let key = ShapePipelineKey {
+        depth: ShapeDepth::Tested,
         ..fill_key(true, BlendMode::SrcOver)
     };
     let card = drawn_run(|scope| {
@@ -340,7 +355,7 @@ fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
     .with_color_filter(Some(Arc::new(ColorFilter::modulate(Color(
         0.5, 0.25, 1.0, 1.0,
     )))));
-    let data = PlacementData::of(&placement, 2.0, SegmentTransform::IDENTITY, [0.0; 2]);
+    let data = PlacementData::of(&placement, 2.0, SegmentTransform::Identity, [0.0; 2]);
     assert_eq!(
         data.flags,
         PLACEMENT_CANONICALIZE | PLACEMENT_CLIPPED | PLACEMENT_FILTERED | PLACEMENT_PAINTED
@@ -355,7 +370,7 @@ fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
     let plain = PlacementData::of(
         &Placement::at(Point::default(), None, None),
         1.0,
-        SegmentTransform::IDENTITY,
+        SegmentTransform::Identity,
         [0.0; 2],
     );
     assert_eq!(plain.flags, 0);
@@ -383,17 +398,17 @@ fn a_placement_folds_its_snap_delta_clip_and_filter_into_the_uniform() {
 
 #[test]
 fn shape_turns_follow_the_placement_unless_the_pass_mixes_flat_and_turned_records() {
-    use crate::{geometry::SegmentTransform, render::ShapeTurns};
+    use crate::geometry::SegmentTransform;
     let Some(turned) = SegmentTransform::affine([0.0, -1.0, 1.0, 0.0], [4.0, 2.0]) else {
         panic!("a quarter turn is invertible");
     };
     assert_eq!(
-        ShapeTurns::of(SegmentTransform::IDENTITY, false),
+        ShapeTurns::of(SegmentTransform::Identity, false),
         ShapeTurns::None
     );
     assert_eq!(ShapeTurns::of(turned, false), ShapeTurns::All);
     assert_eq!(
-        ShapeTurns::of(SegmentTransform::IDENTITY, true),
+        ShapeTurns::of(SegmentTransform::Identity, true),
         ShapeTurns::Mixed
     );
     assert_eq!(ShapeTurns::of(turned, true), ShapeTurns::Mixed);
@@ -401,7 +416,6 @@ fn shape_turns_follow_the_placement_unless_the_pass_mixes_flat_and_turned_record
 
 #[test]
 fn a_solid_segment_never_tests_its_interiors() {
-    use crate::render::{SegmentClip, ShapeVariant};
     for clip in [SegmentClip::Untested, SegmentClip::Tested] {
         let variant = |interiors: bool| {
             let segment = shape_segment(1, BlendMode::SrcOver, (interiors, false, false));
@@ -413,7 +427,6 @@ fn a_solid_segment_never_tests_its_interiors() {
 
 #[test]
 fn a_segment_whose_interiors_a_pre_pass_lays_down_skips_the_interior_fast_path() {
-    use crate::render::ShapeVariant;
     let segment = |occluders: bool, bare_interiors: bool| RecordSegment {
         gradient: true,
         ..shape_segment(1, BlendMode::SrcOver, (true, occluders, bare_interiors))
@@ -421,7 +434,7 @@ fn a_segment_whose_interiors_a_pre_pass_lays_down_skips_the_interior_fast_path()
     // Whether a pre-pass laying interiors down changes the variant: only by
     // dropping the interior's fast path, which the test cannot read apart.
     let drops_fast_path = |segment: &RecordSegment| {
-        let clip = crate::render::SegmentClip::Untested;
+        let clip = SegmentClip::Untested;
         ShapeVariant::of_segment(segment, clip, Default::default(), true, (true, true))
             != ShapeVariant::of_segment(segment, clip, Default::default(), false, (true, true))
     };
@@ -473,18 +486,18 @@ fn arena_wants(
     store: &mut RunStore,
     run: &RunDraw,
     window: std::ops::Range<u32>,
-) -> (u32, Vec<crate::render::ShapePipelineKey>) {
-    let chunk = store.open_arena();
-    let mut wanted = crate::shape_pipelines::PipelineDemand::default();
+) -> (u32, Vec<ShapePipelineKey>) {
+    let chunk = store.open_arena(0);
+    let mut wanted = PipelineDemand::default();
     let taken = store.append_arena(
         chunk,
         run,
         window,
-        (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-        arena_key,
-        &mut wanted,
+        (1.0, SegmentTransform::Identity, [0.0; 2], 0),
+        (arena_key, |_| PathLayout::Sides),
+        (&mut wanted, &mut || usize::MAX),
     );
-    (taken, wanted.keys().collect())
+    (taken.records, wanted.keys().collect())
 }
 
 #[test]
@@ -524,11 +537,12 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
         },
         UploadMode::Copied,
     );
-    let records = RECORD_CHUNK as u32 + 40;
-    let run = fill_run(records as usize, 0);
+    // Each gradient fill takes two of the chunk's stops.
+    let room = STOP_CHUNK as u32 / 2;
+    let run = fill_run(0, room as usize + 40);
     let key = arena_key(run.segment_records().next().expect("one segment"));
     let (first, wanted) = arena_wants(&mut store, &run, 0..u32::MAX);
-    assert_eq!(first, RECORD_CHUNK as u32);
+    assert_eq!(first, room);
     assert_eq!(wanted, [key]);
     let (rest, wanted) = arena_wants(&mut store, &run, first..u32::MAX);
     assert_eq!(rest, 40);
@@ -539,8 +553,8 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
 /// one when the device maps its primary buffers.
 fn upload_modes(device: &wgpu::Device) -> Vec<UploadMode> {
     let mut modes = vec![UploadMode::Copied];
-    if UploadMode::for_device(device) == UploadMode::Mapped {
-        modes.push(UploadMode::Mapped);
+    if UploadMode::for_device(device) == UploadMode::MAPPED {
+        modes.push(UploadMode::MAPPED);
     }
     modes
 }
@@ -628,8 +642,8 @@ fn upload_frame(
     store.begin_frame(false);
     let mut readbacks = Vec::new();
     let mut executor = crate::frame_graph::WgpuFrameGraphExecutor::new();
-    let mut graph = crate::frame_graph::WgpuFrameGraph::new(None);
-    graph.add_fallible_command_pass(Some("stored run uploads"), &[], &[], |context| {
+    let execution = executor.execute_single_recorded_pass(device, queue, None, |context| {
+        context.record_pass();
         for run in runs {
             let (_, _, tables) =
                 store.upload_stored(device, context, run, 1.0, &(0..u32::MAX), &[]);
@@ -637,12 +651,10 @@ fn upload_frame(
         }
         Ok(())
     });
-    let execution = executor
-        .execute_recorded_graph(device, queue, graph)
-        .expect("the frame submits");
+    let submission = execution.expect("the frame submits").submission;
     store.finish_frame();
     store.recall();
-    (readbacks, execution.submission)
+    (readbacks, submission)
 }
 
 #[test]
@@ -728,4 +740,109 @@ fn stored_runs_changed_while_earlier_frames_are_in_flight_keep_each_frames_table
             }
         }
     }
+}
+
+// Something small to paint: plain or rounded, solid or a gradient, filled or
+// stroked, over the page or into it with a blend mode of its own.
+fn painted(kind: u32, spot: u32) -> RunDraw {
+    let side = [3.0, 90.0][spot as usize % 2];
+    let rect = Rect {
+        x: 2.0,
+        y: 2.0,
+        width: side,
+        height: side,
+    };
+    let alpha = if spot.is_multiple_of(3) { 0.5 } else { 1.0 };
+    let colour = Color(0.2, 0.4, 0.6, alpha);
+    let gradient = Brush::linear_gradient(vec![colour, Color(0.0, 0.0, 1.0, 1.0)]);
+    let blend = [BlendMode::DstOut, BlendMode::Src][spot as usize % 2];
+    let centre = Point::new(100.0, 100.0);
+    drawn_run(|scope| match kind {
+        SOLID => scope.draw_rect_at(rect, Brush::solid(colour)),
+        1 => scope.draw_rect_at(rect, gradient),
+        2 => scope.draw_round_rect_at(rect, gradient, CornerRadii::uniform(9.0)),
+        3 => scope.draw_circle_stroked(Brush::solid(colour), centre, side, Stroke::new(2.0)),
+        4 => scope.draw_rect_at_blend(rect, Brush::solid(colour), blend),
+        5 => scope.draw_circle_blend(gradient, centre, side, blend),
+        _ => {
+            scope.draw_rect_at(rect, Brush::solid(colour));
+            scope.draw_rect_at(rect, gradient);
+            scope.draw_rect_at_blend(rect, Brush::solid(colour), blend);
+        }
+    })
+}
+
+// The kind of `painted` that records one solid fill.
+const SOLID: u32 = 0;
+
+#[test]
+fn a_pass_asks_for_the_pipelines_of_all_that_its_draws_take() {
+    let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
+    let mut store = storage_store(&device, UploadMode::Copied);
+    let mut random = 1_u32;
+    let mut next = |below: u32| {
+        random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (random >> 16) % below
+    };
+    let clips = [
+        SegmentClip::Untested,
+        SegmentClip::Tested,
+        SegmentClip::Rounded,
+    ];
+    let mut most = 0;
+    for page in 0..200 {
+        let depth = [PassDepth::Off, PassDepth::On][page % 2];
+        let kinds = 1 + next(7);
+        let chunk = store.open_arena(0);
+        let (mut asked, mut all) = (PipelineDemand::default(), PipelineDemand::default());
+        let mut draws = Vec::new();
+        for _ in 0..40 {
+            let (kind, clip) = (next(kinds), clips[next(3) as usize]);
+            let (run, oldest) = (painted(kind, next(12)), [0, usize::MAX][next(2) as usize]);
+            let (ablation, turns) = (ShapeAblation::default(), ShapeTurns::None);
+            let key_of = |segment: &RecordSegment| {
+                if kind == SOLID {
+                    return ShapePipelineKey::of_solid_fill(ablation, turns, (depth, clip));
+                }
+                ShapePipelineKey::of_run(
+                    segment,
+                    &run.placement,
+                    RunTier::Arena,
+                    ablation,
+                    turns,
+                    (depth, clip),
+                    ViewportSnap::Whole,
+                )
+            };
+            for segment in run.segment_records() {
+                all.add(DemandedPaint::of(key_of(segment), segment));
+            }
+            store.append_arena(
+                chunk,
+                &run,
+                0..run.record_count(),
+                (1.0, SegmentTransform::Identity, [0.0; 2], 0),
+                (key_of, |_| PathLayout::Sides),
+                (&mut asked, &mut || oldest),
+            );
+            if next(9) == 0 {
+                store.cut_arena(&device, chunk, &mut draws);
+            }
+        }
+        store.cut_arena(&device, chunk, &mut draws);
+        store.discard_open_arena(chunk);
+        let pipelines = |demand: &PipelineDemand| demand.keys().collect::<HashSet<_>>();
+        let (asked, all) = (pipelines(&asked), pipelines(&all));
+        assert_eq!(asked, all, "page {page}");
+        let mut painting = PipelineDemand::default();
+        for draw in &draws {
+            painting.add(draw.pipelines());
+        }
+        assert!(
+            pipelines(&painting).is_subset(&asked),
+            "page {page} draws with a pipeline that it did not ask for"
+        );
+        most = most.max(all.len());
+    }
+    assert!(most > 12, "{most} pipelines at most");
 }

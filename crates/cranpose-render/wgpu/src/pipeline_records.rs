@@ -45,6 +45,8 @@ pub(crate) struct RecordedPipelines<F> {
     pub(crate) shapes: Vec<Recorded<u64>>,
     pub(crate) shaders: Vec<Recorded<ShaderPipelineRecord>>,
     pub(crate) fixed: Vec<Recorded<F>>,
+    // What `DrawCosts` learned from the heavy draws of the app's shaders.
+    pub(crate) draw_costs: Vec<u8>,
     // True when loaded from another build's cache file whose compiled driver
     // blob was discarded, so uncompiled shader records are not re-emitted as
     // trusted hits under this build's cache key.
@@ -77,15 +79,18 @@ const SECTION: &[u8; 4] = b"RSP5";
 /// Opens a first screen's pipelines, written by one launch for another to
 /// build before its first frame: the layout of the shape keys they name,
 /// the backend that drew them, which picks the keys, the width and height
-/// of the target the first frame drew to, then a records section of the
-/// first screen's entries.
-const FIRST_SCREEN: &[u8; 4] = b"CPF2";
+/// of the target the first frame drew to in logical pixels, then a records
+/// section of the first screen's entries.
+const FIRST_SCREEN: &[u8; 4] = b"CPF3";
 
 // Opens pipelines drawn after the first screen on one backend.
 const VISITED: &[u8; 4] = b"CPV1";
 
 // Caps distinct viewport sets kept per browser build in IndexedDB.
 pub(crate) const MAX_FIRST_SCREEN_VIEWPORTS: usize = 4;
+
+// Opens the draw costs behind the lists of a section that has some.
+const DRAW_COSTS: &[u8; 4] = b"GDC1";
 
 // Caps distinct visited-screen pipelines kept per kind in IndexedDB.
 const MAX_VISITED_PER_KIND: usize = 128;
@@ -122,15 +127,15 @@ fn parse_first_screen_section(bytes: &[u8]) -> Option<(FirstScreenSection<'_>, &
 }
 
 /// The first screen's entries of `drawn`, drawn on `backend` to a target of
-/// `viewport` pixels, as [`decode_first_screen`] reads them; `None` when one
-/// does not fit the layout.
+/// `viewport` logical pixels, as [`decode_first_screen`] reads them; `None`
+/// when one does not fit the layout.
 pub(crate) fn encode_first_screen(
     drawn: &RecordedPipelines<&'static str>,
     backend: wgpu::Backend,
     viewport: (u32, u32),
 ) -> Option<Vec<u8>> {
     let mut bytes = FIRST_SCREEN.to_vec();
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     bytes.push(backend as u8);
     bytes.extend_from_slice(&viewport.0.to_le_bytes());
     bytes.extend_from_slice(&viewport.1.to_le_bytes());
@@ -152,13 +157,13 @@ pub(crate) fn encode_first_screen(
         .filter(|fixed| fixed.first_screen)
         .map(|fixed| fixed.as_ref().map(|label| *label))
         .collect();
-    encode(&shapes, &shaders, &fixed, &mut bytes)?;
+    encode(&shapes, &shaders, &fixed, &[], &mut bytes)?;
     Some(bytes)
 }
 
 /// The pipelines of the first screen in `bytes` drawn on `backend` to the
-/// target nearest `viewport` pixels in size, of the sets
-/// [`encode_first_screen`] wrote one after another; the first such set of
+/// target nearest `viewport` logical pixels in size, of the sets
+/// [`encode_first_screen`] wrote one after another; the last such set of
 /// two as near. A set another backend drew, or whose shape keys this build
 /// lays out otherwise, is passed over, and reading stops at bytes that open
 /// no set.
@@ -169,11 +174,11 @@ pub(crate) fn decode_first_screen(
 ) -> PipelineRecords {
     let mut nearest: Option<(f64, PipelineRecords)> = None;
     while let Some((section, rest)) = parse_first_screen_section(bytes) {
-        if section.layout == crate::render::ShapePipelineKey::DISK_LAYOUT
+        if section.layout == crate::render::PackedShapeKey::DISK_LAYOUT
             && section.backend == backend as u8
         {
             let distance = size_distance(section.viewport, viewport);
-            if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
+            if nearest.as_ref().is_none_or(|(best, _)| distance <= *best) {
                 nearest = Some((distance, section.records));
             }
         }
@@ -199,12 +204,13 @@ pub(crate) fn first_screen_covered(
     let stands_in = crate::shape_pipelines::backend_uses_stand_ins(backend);
     let reuses_clip_superset = crate::shape_pipelines::backend_reuses_clip_superset(backend);
     let normalize_shape = |bits: u64| {
-        if stands_in {
-            crate::render::ShapePipelineKey::from_bits(bits)
-                .map_or(bits, |key| key.universal().to_bits())
-        } else {
-            bits
-        }
+        crate::render::PackedShapeKey::unpack(bits).map_or(bits, |key| {
+            if stands_in {
+                crate::render::PackedShapeKey::from(key.universal()).bits()
+            } else {
+                crate::render::PackedShapeKey::from(key).bits()
+            }
+        })
     };
     let shapes_ok = target.shapes.iter().all(|need| {
         let need_key = normalize_shape(need.entry);
@@ -216,9 +222,9 @@ pub(crate) fn first_screen_covered(
             return true;
         }
         reuses_clip_superset
-            && crate::render::ShapePipelineKey::from_bits(need_key).is_some_and(|key| {
+            && crate::render::PackedShapeKey::unpack(need_key).is_some_and(|key| {
                 key.clip_supersets().into_iter().flatten().any(|superset| {
-                    let bits = superset.to_bits();
+                    let bits = crate::render::PackedShapeKey::from(superset).bits();
                     have.shapes.iter().any(|got| got.entry == bits)
                 })
             })
@@ -240,7 +246,7 @@ pub(crate) fn upsert_first_screen(existing: &[u8], updated: &[u8], max_sets: usi
     if max_sets == 0 {
         return Vec::new();
     }
-    let layout = crate::render::ShapePipelineKey::DISK_LAYOUT;
+    let layout = crate::render::PackedShapeKey::DISK_LAYOUT;
     let replacement = parse_first_screen_section(updated)
         .filter(|(section, rest)| rest.is_empty() && section.layout == layout)
         .map(|(section, _)| ((section.backend, section.viewport), section.raw));
@@ -285,7 +291,7 @@ pub(crate) fn decode_visited(bytes: &[u8], backend: wgpu::Backend) -> PipelineRe
     let Some((&drawn_on, section)) = section.split_first() else {
         return PipelineRecords::default();
     };
-    if *layout != crate::render::ShapePipelineKey::DISK_LAYOUT || drawn_on != backend as u8 {
+    if *layout != crate::render::PackedShapeKey::DISK_LAYOUT || drawn_on != backend as u8 {
         return PipelineRecords::default();
     }
     decode(section)
@@ -319,7 +325,7 @@ pub(crate) fn merge_visited(
         return None;
     }
     let mut bytes = VISITED.to_vec();
-    bytes.extend_from_slice(&crate::render::ShapePipelineKey::DISK_LAYOUT);
+    bytes.extend_from_slice(&crate::render::PackedShapeKey::DISK_LAYOUT);
     bytes.push(backend as u8);
     let shaders: Vec<_> = merged.shaders.iter().map(Recorded::as_ref).collect();
     let fixed: Vec<_> = merged
@@ -327,8 +333,15 @@ pub(crate) fn merge_visited(
         .iter()
         .map(|fixed| fixed.as_ref().map(String::as_str))
         .collect();
-    encode(&merged.shapes, &shaders, &fixed, &mut bytes)?;
+    let draw_costs = last_learned(&drawn.draw_costs, &merged.draw_costs);
+    encode(&merged.shapes, &shaders, &fixed, draw_costs, &mut bytes)?;
     Some(bytes)
+}
+
+// What a launch leaves to the next one: all that it knows, which holds what it
+// started with, or the `earlier` knowledge where it has none.
+pub(crate) fn last_learned<'a>(own: &'a [u8], earlier: &'a [u8]) -> &'a [u8] {
+    if own.is_empty() { earlier } else { own }
 }
 
 fn extend_unique<'a, T, U: 'a>(
@@ -366,6 +379,7 @@ pub(crate) fn encode(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
+    draw_costs: &[u8],
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
     bytes.extend_from_slice(SECTION);
@@ -383,7 +397,13 @@ pub(crate) fn encode(
         }
         Some(())
     })?;
-    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))
+    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))?;
+    if !draw_costs.is_empty() {
+        bytes.extend_from_slice(DRAW_COSTS);
+        bytes.extend_from_slice(&u32::try_from(draw_costs.len()).ok()?.to_le_bytes());
+        bytes.extend_from_slice(draw_costs);
+    }
+    Some(())
 }
 
 // Appends the count of `records`, then each entry `put` writes followed by
@@ -432,11 +452,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(PipelineRecords, &[u8])> {
         })
     })?;
     let fixed = reader.list(Reader::name)?;
+    let mut draw_costs = Vec::new();
+    if let Some(rest) = reader.0.strip_prefix(DRAW_COSTS.as_slice()) {
+        reader.0 = rest;
+        let len = reader.u32()? as usize;
+        let (known, rest) = reader.0.split_at_checked(len)?;
+        draw_costs.extend_from_slice(known);
+        reader.0 = rest;
+    }
     Some((
         PipelineRecords {
             shapes,
             shaders,
             fixed,
+            draw_costs,
             #[cfg(not(target_arch = "wasm32"))]
             from_other_build: false,
         },

@@ -1,29 +1,33 @@
-//! Consent-gated screen and view capture: one-shot PNG screenshots and MP4
-//! video recordings driven by the platform's screen-sharing service.
+//! Consent-gated screen and view capture: one-shot PNG screenshots, MP4 video
+//! recordings, and live [`ScreenFrame`] streaming driven by the platform's
+//! screen-sharing service.
 //!
 //! Platforms: Android uses `MediaProjection` backed by a foreground service of
 //! type `mediaProjection` in builds whose build script declares
-//! `cranpose_capabilities::Use::screen_capture()`. macOS 14 and later take
-//! screenshots through ScreenCaptureKit in builds with `cranpose`'s
-//! `screen-capture-desktop` feature. With the same feature Linux takes
-//! screenshots from the X server, or under Wayland through the desktop
-//! portal, which may ask the person first, and Windows takes them through
-//! GDI. On each of them the application's own windows stay in the picture.
-//! The desktop records no video yet. Every other
-//! platform reports unsupported (`screen_capture_supported()` is `false`)
-//! until a platform backend is registered with
-//! [`set_platform_screen_capture`].
+//! `cranpose_capabilities::Use::screen_capture()`. macOS 14 and later capture
+//! screenshots and live frames through ScreenCaptureKit in builds with
+//! `cranpose`'s `screen-capture-desktop` feature. With the same feature Linux
+//! captures screenshots and live frames from the X server (or one-shot
+//! screenshots under Wayland through the desktop portal), and Windows captures
+//! screenshots and live frames through GDI. On each of them the application's
+//! own windows stay in the picture. Every other platform reports unsupported
+//! (`screen_capture_supported()` is `false`) until a platform backend is
+//! registered with [`set_platform_screen_capture`].
 
 use std::{
     mem,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-use cranpose_core::{EventSender, EventStream};
+use cranpose_core::{EventSender, EventStream, ProcessIds};
 use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
-use crate::{registry::ServiceRegistry, screens::ScreenId};
+use crate::{
+    camera::{FrameFormat, nv12_to_rgba8, rgb8_to_rgba8},
+    registry::ServiceRegistry,
+    screens::ScreenId,
+};
 
 // Maximum number of unread capture events retained in the inbox.
 const MAX_PENDING_EVENTS: usize = 32;
@@ -35,6 +39,8 @@ pub enum ScreenCaptureKind {
     Screenshot,
     /// An MP4 video recording of the captured view.
     Video,
+    /// A live stream of [`ScreenFrame`] frames.
+    Stream,
 }
 
 /// Live state of the platform screen capture session.
@@ -51,9 +57,11 @@ pub enum ScreenCaptureState {
     Recording,
     /// Stopping the recorder and finalizing the MP4 container.
     Finalizing,
+    /// Streaming live screen frames to [`rememberScreenFrames`] and [`latest_screen_frame`].
+    Streaming,
 }
 
-/// Parameters for a screen capture screenshot or video recording.
+/// Parameters for a screen capture screenshot, video recording, or live stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScreenCaptureConfig {
     /// Target capture width in pixels.
@@ -84,6 +92,57 @@ impl Default for ScreenCaptureConfig {
     }
 }
 
+/// One live frame produced while a screen capture stream is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenFrame {
+    /// Width of the frame in pixels.
+    pub width: u32,
+    /// Height of the frame in pixels.
+    pub height: u32,
+    /// How the pixels in `bytes` are laid out.
+    pub format: FrameFormat,
+    /// Monotonic sequence number within the stream.
+    pub sequence: u64,
+    /// Monotonic capture timestamp in nanoseconds, or `0` when unknown.
+    pub timestamp_ns: u64,
+    /// Pixel payload in [`format`](Self::format).
+    pub bytes: Vec<u8>,
+}
+
+impl ScreenFrame {
+    /// Constructs a validated screen frame, returning `None` if `bytes` does
+    /// not match the exact length required by `(width, height, format)`.
+    pub fn new(
+        width: u32,
+        height: u32,
+        format: FrameFormat,
+        sequence: u64,
+        timestamp_ns: u64,
+        bytes: Vec<u8>,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || format.byte_len(width, height)? != bytes.len() {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            format,
+            sequence,
+            timestamp_ns,
+            bytes,
+        })
+    }
+
+    /// Returns the frame pixels as tightly packed RGBA8.
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        match self.format {
+            FrameFormat::Rgba8 => self.bytes.clone(),
+            FrameFormat::Rgb8 => rgb8_to_rgba8(&self.bytes),
+            FrameFormat::Nv12 => nv12_to_rgba8(self.width, self.height, &self.bytes),
+        }
+    }
+}
+
 /// Error returned when starting or stopping a screen capture fails synchronously.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ScreenCaptureError {
@@ -96,6 +155,9 @@ pub enum ScreenCaptureError {
     /// Stopping was requested while no video recording was running.
     #[error("no screen capture recording is running")]
     NotRecording,
+    /// Stopping a live stream was requested while no stream was running.
+    #[error("no screen capture stream is running")]
+    NotStreaming,
     /// The platform rejected or failed to start the capture.
     #[error("screen capture failed: {0}")]
     Failed(String),
@@ -120,7 +182,7 @@ pub enum ScreenCaptureEvent {
         /// Recorded duration in milliseconds.
         duration_ms: u64,
     },
-    /// The screenshot or video recording failed or was cancelled by the user.
+    /// The screenshot, video recording, or live stream failed or was cancelled.
     Failed {
         /// Which operation failed.
         kind: ScreenCaptureKind,
@@ -130,28 +192,49 @@ pub enum ScreenCaptureEvent {
 }
 
 /// Platform backend behind [`take_screen_capture_screenshot`],
-/// [`start_screen_capture_recording`] and [`stop_screen_capture_recording`].
+/// [`start_screen_capture_recording`], [`stop_screen_capture_recording`],
+/// [`start_screen_capture_stream`], and [`stop_screen_capture_stream`].
 pub trait ScreenCapture: Send + Sync {
     /// Returns the backend's current [`ScreenCaptureState`].
     fn state(&self) -> ScreenCaptureState;
     /// Requests consent if needed and captures one PNG screenshot.
     fn take_screenshot(&self, config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError>;
     /// Requests consent if needed and begins recording an MP4 video.
-    fn start_recording(&self, config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError>;
+    fn start_recording(&self, _config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
+        Err(ScreenCaptureError::Unsupported)
+    }
     /// Stops an active video recording and finalizes its MP4 file.
-    fn stop_recording(&self) -> Result<(), ScreenCaptureError>;
+    fn stop_recording(&self) -> Result<(), ScreenCaptureError> {
+        Err(ScreenCaptureError::NotRecording)
+    }
+    /// Whether this backend supports live [`ScreenFrame`] streaming.
+    fn supports_stream(&self) -> bool {
+        false
+    }
+    /// Requests consent if needed and starts streaming live [`ScreenFrame`]s.
+    fn start_stream(&self, _config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
+        Err(ScreenCaptureError::Unsupported)
+    }
+    /// Stops an active live screen stream.
+    fn stop_stream(&self) -> Result<(), ScreenCaptureError> {
+        Err(ScreenCaptureError::NotStreaming)
+    }
 }
 
 /// Shared handle to a [`ScreenCapture`] backend.
 pub type ScreenCaptureRef = Arc<dyn ScreenCapture>;
 
-static PLATFORM_SCREEN_CAPTURE: ServiceRegistry<dyn ScreenCapture> = ServiceRegistry::new();
+static PLATFORM_SCREEN_CAPTURE: ServiceRegistry<dyn ScreenCapture> =
+    ServiceRegistry::declared("Use::screen_capture()");
 static SCREEN_CAPTURE_STATE: OnceLock<Mutex<ScreenCaptureState>> = OnceLock::new();
 static SCREEN_CAPTURE_EVENTS: OnceLock<Mutex<Vec<ScreenCaptureEvent>>> = OnceLock::new();
 static SCREEN_CAPTURE_CHANGES: AtomicU64 = AtomicU64::new(0);
 static SCREEN_CAPTURE_SUBSCRIBERS: Mutex<Vec<(u64, EventSender<ScreenCaptureEvent>)>> =
     Mutex::new(Vec::new());
-static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(0);
+static SCREEN_FRAME_SUBSCRIBERS: Mutex<Vec<(u64, EventSender<Arc<ScreenFrame>>)>> =
+    Mutex::new(Vec::new());
+static LATEST_SCREEN_FRAME: OnceLock<Mutex<Option<Arc<ScreenFrame>>>> = OnceLock::new();
+static NEXT_SUBSCRIBER: ProcessIds = ProcessIds::starting_at(1);
 
 fn state_slot() -> &'static Mutex<ScreenCaptureState> {
     SCREEN_CAPTURE_STATE.get_or_init(|| Mutex::new(ScreenCaptureState::Idle))
@@ -161,10 +244,15 @@ fn event_queue() -> &'static Mutex<Vec<ScreenCaptureEvent>> {
     SCREEN_CAPTURE_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+fn frame_slot() -> &'static Mutex<Option<Arc<ScreenFrame>>> {
+    LATEST_SCREEN_FRAME.get_or_init(|| Mutex::new(None))
+}
+
 /// Installs the platform [`ScreenCapture`] backend.
 pub fn set_platform_screen_capture(capture: ScreenCaptureRef) {
     PLATFORM_SCREEN_CAPTURE.set(capture);
     *state_slot().lock().unwrap_or_else(PoisonError::into_inner) = ScreenCaptureState::Idle;
+    *frame_slot().lock().unwrap_or_else(PoisonError::into_inner) = None;
     SCREEN_CAPTURE_CHANGES.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -172,6 +260,7 @@ pub fn set_platform_screen_capture(capture: ScreenCaptureRef) {
 pub fn clear_platform_screen_capture() {
     PLATFORM_SCREEN_CAPTURE.clear();
     *state_slot().lock().unwrap_or_else(PoisonError::into_inner) = ScreenCaptureState::Idle;
+    *frame_slot().lock().unwrap_or_else(PoisonError::into_inner) = None;
     event_queue()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -182,6 +271,13 @@ pub fn clear_platform_screen_capture() {
 /// Whether this platform and build carry a screen capture backend.
 pub fn screen_capture_supported() -> bool {
     PLATFORM_SCREEN_CAPTURE.get().is_some()
+}
+
+/// Whether the active screen capture backend supports live [`ScreenFrame`] streaming.
+pub fn screen_capture_stream_supported() -> bool {
+    PLATFORM_SCREEN_CAPTURE
+        .get()
+        .is_some_and(|backend| backend.supports_stream())
 }
 
 /// Current [`ScreenCaptureState`] of the screen capture backend.
@@ -228,6 +324,61 @@ pub fn stop_screen_capture_recording() -> Result<(), ScreenCaptureError> {
     backend.stop_recording()
 }
 
+/// Starts streaming live [`ScreenFrame`]s through the platform screen capture
+/// backend. Frames arrive via [`latest_screen_frame`] and
+/// [`rememberScreenFrames`].
+pub fn start_screen_capture_stream(config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
+    let backend = PLATFORM_SCREEN_CAPTURE
+        .get()
+        .ok_or(ScreenCaptureError::Unsupported)?;
+    if !backend.supports_stream() {
+        return Err(ScreenCaptureError::Unsupported);
+    }
+    backend.start_stream(config)
+}
+
+/// Stops an active live screen capture stream and clears the latest cached frame.
+pub fn stop_screen_capture_stream() -> Result<(), ScreenCaptureError> {
+    let backend = PLATFORM_SCREEN_CAPTURE
+        .get()
+        .ok_or(ScreenCaptureError::Unsupported)?;
+    let result = backend.stop_stream();
+    if result.is_ok() {
+        clear_screen_frame();
+    }
+    result
+}
+
+/// Returns the most recently published live [`ScreenFrame`], if a stream is active.
+pub fn latest_screen_frame() -> Option<Arc<ScreenFrame>> {
+    frame_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Publishes a live [`ScreenFrame`] from the platform screen capture backend
+/// (or a host test harness) to [`latest_screen_frame`] and all active
+/// [`rememberScreenFrames`] subscribers.
+pub fn publish_screen_frame(frame: ScreenFrame) {
+    let shared = Arc::new(frame);
+    *frame_slot().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&shared));
+    let senders: Vec<EventSender<Arc<ScreenFrame>>> = SCREEN_FRAME_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(_, sender)| sender.clone())
+        .collect();
+    for sender in senders {
+        sender.send(Arc::clone(&shared));
+    }
+}
+
+/// Clears the latest cached live [`ScreenFrame`].
+pub fn clear_screen_frame() {
+    *frame_slot().lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// Drains all pending [`ScreenCaptureEvent`] notifications in arrival order.
 pub fn drain_screen_capture_events() -> Vec<ScreenCaptureEvent> {
     let mut queue = event_queue().lock().unwrap_or_else(PoisonError::into_inner);
@@ -238,6 +389,9 @@ pub fn drain_screen_capture_events() -> Vec<ScreenCaptureEvent> {
 pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
     if let ScreenCaptureEvent::StateChanged(next) = &event {
         *state_slot().lock().unwrap_or_else(PoisonError::into_inner) = *next;
+        if *next == ScreenCaptureState::Idle {
+            clear_screen_frame();
+        }
     } else if matches!(
         &event,
         ScreenCaptureEvent::ScreenshotReady { .. }
@@ -245,12 +399,15 @@ pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
             | ScreenCaptureEvent::Failed { .. }
     ) {
         *state_slot().lock().unwrap_or_else(PoisonError::into_inner) = ScreenCaptureState::Idle;
+        clear_screen_frame();
     }
-    for (_, sender) in SCREEN_CAPTURE_SUBSCRIBERS
+    let senders: Vec<EventSender<ScreenCaptureEvent>> = SCREEN_CAPTURE_SUBSCRIBERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-    {
+        .map(|(_, sender)| sender.clone())
+        .collect();
+    for sender in senders {
         sender.send(event.clone());
     }
     let mut queue = event_queue().lock().unwrap_or_else(PoisonError::into_inner);
@@ -271,18 +428,35 @@ pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
 #[track_caller]
 pub fn rememberScreenCaptureEvents() -> EventStream<ScreenCaptureEvent> {
     cranpose_core::rememberEventStream((), |sender| {
-        let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_SUBSCRIBER.next();
         SCREEN_CAPTURE_SUBSCRIBERS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((id, sender));
-        Subscription(id)
+        EventSubscription(id)
     })
 }
 
-struct Subscription(u64);
+/// Remembers a stream of live [`ScreenFrame`]s produced while a screen capture
+/// stream is active. Collect it with [`cranpose_core::CollectEvents`], or read
+/// [`latest_screen_frame`] inside an encoder/preview loop to skip intermediate
+/// frames without waking composition.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn rememberScreenFrames() -> EventStream<Arc<ScreenFrame>> {
+    cranpose_core::rememberEventStream((), |sender| {
+        let id = NEXT_SUBSCRIBER.next();
+        SCREEN_FRAME_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, sender));
+        FrameSubscription(id)
+    })
+}
 
-impl Drop for Subscription {
+struct EventSubscription(u64);
+
+impl Drop for EventSubscription {
     fn drop(&mut self) {
         SCREEN_CAPTURE_SUBSCRIBERS
             .lock()
@@ -290,3 +464,18 @@ impl Drop for Subscription {
             .retain(|(id, _)| *id != self.0);
     }
 }
+
+struct FrameSubscription(u64);
+
+impl Drop for FrameSubscription {
+    fn drop(&mut self) {
+        SCREEN_FRAME_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/screen_capture_tests.rs"]
+mod tests;

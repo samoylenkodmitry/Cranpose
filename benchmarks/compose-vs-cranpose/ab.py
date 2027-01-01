@@ -15,6 +15,11 @@ two ways:
   noise on the Huawei Mate 20 X is about 3% of a heavy scene's frame rate,
   so only a large difference settles early.
 
+The CPU a frame costs is judged in cycles where the phone tells them for both
+builds: at a lower clock the same work takes more milliseconds. A rise of the
+milliseconds is then a loss only where the phone did not raise its clock in
+time, so that every leg of B showed fewer frames than every leg of A.
+
 The scenario stops once every deciding metric is settled. After
 `--max-pairs` pairs, a metric whose medians differ by under half the
 threshold is the same whatever its spread; anything else still open is
@@ -37,16 +42,19 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from browser import FIRST_FRAME_READER_VERSION
+from first_content import REMOTE_WATCH, date_first_frames, stage_watch
 from measure import (APPS, load_extras, PRESENT_CLOCK_VERSION, REMOTE_MALI_CYCLES, REMOTE_WINDOW, STARTS, AppTarget, Device,
                      device_lock, figure, measure_run, memory_mb, stage_sampler)
 
 # Metric: (threshold, whether the threshold is relative, whether more is better).
 DECIDING = {
     'fps': (0.03, True, True),
+    'cpu_mcycles_per_frame': (0.03, True, False),
     'cpu_ms_per_frame': (0.03, True, False),
     'desired_to_present_p50_ms': (2.0, False, False),
 }
-REPORTED = ['first_frame_s', 'janky_pct', 'interval_p99_ms', 'cpu_cores', 'cpu_mhz', 'gpu_mhz', 'ram_mb', 'gpu_ram_mb']
+REPORTED = ['first_frame_s', 'blank_s', 'janky_pct', 'interval_p99_ms', 'cpu_cores', 'cpu_mhz', 'gpu_mhz', 'ram_mb', 'gpu_ram_mb']
 
 
 def metric_values(legs, subject, metric, start):
@@ -99,6 +107,12 @@ def leg_record(run, subject, order, start, attempt=1):
         'janky_pct': run['janky_pct'],
         'interval_p99_ms': run['interval_p99_ms'],
         'cpu_ms_per_frame': run['cpu_ms_per_frame'],
+        # The same time in million cycles, in all and over the run by the cores
+        # that share a clock, and the share of the time whose clock the kernel
+        # told (`measure.cpu_cycles`).
+        'cpu_mcycles_per_frame': run.get('cpu_mcycles_per_frame'),
+        'cpu_mcycles_by_cores': run.get('cpu_mcycles_by_cores'),
+        'cpu_clock_told': run.get('cpu_clock_told'),
         # The cores the app's processes kept busy, on average over the run.
         'cpu_cores': run['cpu_cores'],
         'gpu_mcycles_per_frame': run.get('gpu_mcycles_per_frame'),
@@ -109,6 +123,10 @@ def leg_record(run, subject, order, start, attempt=1):
         'throttled': run['throttled'],
         'temperature_before': run['temperature_before'],
         'temperature_after': run['temperature_after'],
+        # Whether an accessibility service was bound, for which an app builds
+        # its accessibility tree (`measure.accessibility_bound`).
+        'accessibility_before': run['accessibility_before'],
+        'accessibility_after': run['accessibility_after'],
         # The run at each of the sampler's intervals.
         'samples': run['samples'],
         **page_fields(run.get('page'), attempt),
@@ -135,15 +153,22 @@ def summarize(legs, subjects, metrics, start):
 
 
 def verdicts(legs, subjects, start, last):
-    """Per deciding metric, B's verdict against A over the legs of `start`."""
-    return {
-        metric: verdict(metric_values(legs, subjects[0], metric, start),
-                        metric_values(legs, subjects[1], metric, start), *rule, last)
-        for metric, rule in DECIDING.items()
-    }
+    """Per deciding metric, B's verdict against A over the legs of `start`. The
+    CPU has one of its two metrics: cycles where every leg has them, else
+    milliseconds. Beside cycles, milliseconds count only as the loss that took
+    frames."""
+    a_values, b_values = ({metric: metric_values(legs, subject, metric, start) for metric in DECIDING}
+                          for subject in subjects)
+    judged = {metric: verdict(a_values[metric], b_values[metric], *rule, last) for metric, rule in DECIDING.items()}
+    if any(len(values['cpu_mcycles_per_frame']) < max(1, len(values['cpu_ms_per_frame']))
+           for values in (a_values, b_values)):
+        del judged['cpu_mcycles_per_frame']
+    elif judged['cpu_ms_per_frame'] != 'worse' or max(b_values['fps']) >= min(a_values['fps']):
+        del judged['cpu_ms_per_frame']
+    return judged
 
 
-def compare_scenario(device, scenario, subjects, args):
+def compare_scenario(device, scenario, subjects, args, watched):
     legs, judged = [], {}
     for pair in range(args.max_pairs):
         order = subjects if pair % 2 == 0 else subjects[::-1]
@@ -153,15 +178,20 @@ def compare_scenario(device, scenario, subjects, args):
                 run = measure_run(device, subject, scenario, args, args.output)
                 legs.append(leg_record(run, subject, len(legs), start))
                 print(f'{scenario:10} {subject:16} {start:6} fps {run["fps"]:5.1f} '
-                      f'cpu/f {figure(run["cpu_ms_per_frame"], "5.2f")} '
+                      f'cpu/f {figure(run["cpu_ms_per_frame"], "5.2f")} ms '
+                      f'{figure(run.get("cpu_mcycles_per_frame"), "5.2f")} Mcycles '
                       f'present {run.get("desired_to_present_p50_ms") or 0:5.1f}', flush=True)
         judged = {start: verdicts(legs, subjects, start, pair == args.max_pairs - 1) for start in STARTS}
         if all(value is not None for start in STARTS for value in judged[start].values()):
             break
+    contents = {subject: date_first_frames(device, AppTarget(subject), scenario, args,
+                                           [leg for leg in legs if leg['subject'] == subject])
+                for subject in subjects} if watched else {}
     return {
         'scenario': scenario,
         'extras': load_extras(scenario, args),
         'legs': legs,
+        'first_content': contents,
         'starts': {
             start: {
                 'summary': summarize(legs, subjects, [*DECIDING, *REPORTED], start),
@@ -206,6 +236,7 @@ def compare_builds(args):
     for app in subjects:
         device.compile_ahead(app)
     stage_sampler(device)
+    watched = stage_watch(device)
     scenarios = args.scenarios.split(',')
     run = {
         'kind': 'ab',
@@ -215,13 +246,14 @@ def compare_builds(args):
         'subjects': [{'name': name, 'package': APPS[name]['package'], 'label': label}
                      for name, label in ((args.a, args.label_a), (args.b, args.label_b))],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs,
-                     'present_clock': PRESENT_CLOCK_VERSION,
+                     'present_clock': PRESENT_CLOCK_VERSION, 'written_back': True,
+                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if watched else {}),
                      'deciding': {metric: rule[0] for metric, rule in DECIDING.items()}},
         'scenarios': [],
     }
     sizes = {app: size for app in subjects if (size := device.apk_bytes(app)) is not None}
     for scenario in scenarios:
-        measured = compare_scenario(device, scenario, subjects, args)
+        measured = compare_scenario(device, scenario, subjects, args, watched)
         run['scenarios'].append({**measured, 'app_bytes': sizes})
         (args.output / 'ab.json').write_text(json.dumps(run, indent=1))
     run['duration_s'] = round(time.monotonic() - args.started)
@@ -231,7 +263,8 @@ def compare_builds(args):
             print('VERDICT', scenario['scenario'], start, len(scenario['legs']), 'legs',
                   json.dumps(judged['verdicts']))
     print('DURATION', run['duration_s'], 's')
-    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW, REMOTE_MALI_CYCLES], check=False)
+    subprocess.run(['adb', '-s', args.serial, 'shell', 'rm', '-f', REMOTE_WINDOW, REMOTE_MALI_CYCLES,
+                    REMOTE_WATCH], check=False)
 
 
 if __name__ == '__main__':

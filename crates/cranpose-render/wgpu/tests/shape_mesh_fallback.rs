@@ -9,8 +9,8 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
-    Brush, Color, DrawScope, DrawScopeDefault, GraphicsLayer, LayerShape, Point, Rect,
-    RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer, LayerShape, Path, Point,
+    Rect, RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
 };
 use support::SIZE;
 
@@ -91,6 +91,46 @@ fn many_shapes(scope: &mut DrawScopeDefault) {
             );
         }
     }
+}
+
+/// Path fills, each drawn in upright slices: a wave of many narrow ones that
+/// the layer's clip cuts on three sides, a shape with a hole, and a gradient.
+fn path_fills(scope: &mut DrawScopeDefault) {
+    let scope: &mut dyn DrawScope = scope;
+    let mut wave = Path::new();
+    wave.move_to(Point::new(-6.0, 190.0));
+    for step in 0..=60u8 {
+        let along = f32::from(step) / 60.0;
+        let height = 130.0 + 45.0 * (along * 19.0).sin();
+        wave.line_to(Point::new(-6.0 + 200.0 * along, height));
+    }
+    wave.line_to(Point::new(194.0, 190.0));
+    wave.close();
+    scope.draw_path(
+        &wave,
+        Brush::linear_gradient(vec![Color(0.2, 0.9, 0.3, 1.0), Color(0.3, 0.2, 0.9, 1.0)]),
+        DrawStyle::Fill,
+    );
+    let mut holed = Path::new();
+    for contour in [
+        [(20.0, 10.0), (120.0, 25.0), (100.0, 95.0), (12.0, 70.0)],
+        [(45.0, 35.0), (40.0, 62.0), (85.0, 72.0), (80.0, 42.0)],
+    ] {
+        for (index, (x, y)) in contour.into_iter().enumerate() {
+            let at = Point::new(x, y);
+            if index == 0 {
+                holed.move_to(at);
+            } else {
+                holed.line_to(at);
+            }
+        }
+        holed.close();
+    }
+    scope.draw_path(
+        &holed,
+        Brush::solid(Color(0.95, 0.6, 0.2, 1.0)),
+        DrawStyle::Fill,
+    );
 }
 
 /// The first frame of `graph` on a renderer whose mesh stand-in landed on an
@@ -181,6 +221,11 @@ fn assert_fallback_matches(record: impl FnOnce(&mut DrawScopeDefault)) {
 #[test]
 fn a_first_frame_draws_solid_shapes_as_their_pipelines_do() {
     assert_fallback_matches(solid_shapes);
+}
+
+#[test]
+fn a_first_frame_draws_path_fills_as_their_pipelines_do() {
+    assert_fallback_matches(path_fills);
 }
 
 #[test]

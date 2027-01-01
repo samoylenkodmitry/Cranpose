@@ -10,7 +10,6 @@ fn main() {
         if let Err(error) = cranpose_gl_templates::write_wasm_graphics_templates(
             "liquid_gl_templates.rs",
             &[
-                ("LIQUID_VIBRANCY", ui::LIQUID_VIBRANCY_WGSL),
                 ("LIQUID_TAB_LIGHTING", ui::LIQUID_TAB_LIGHTING_WGSL),
                 ("LIQUID_CONTROL_CONTENT", ui::LIQUID_CONTROL_CONTENT_WGSL),
                 (

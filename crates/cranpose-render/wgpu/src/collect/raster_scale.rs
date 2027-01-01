@@ -2,6 +2,7 @@
 // or at least a scale an animated ancestor holds its raster at.
 
 use cranpose_render_common::geometry::{blur_reach, blur_reach_for_minimum_scale};
+use cranpose_ui_graphics::float::is_finite_positive;
 
 const ROUNDED_CLIP_AA_MARGIN: f32 = 1.0;
 // How far past the box around its outline a glyph covers pixels, in device
@@ -20,7 +21,7 @@ impl RasterScale {
         if nominal == 1.0 && retained == 1.0 {
             return self;
         }
-        if !nominal.is_finite() || nominal <= 0.0 || !retained.is_finite() || retained <= 0.0 {
+        if !is_finite_positive(nominal) || !is_finite_positive(retained) {
             return Self::Minimum(0.0);
         }
         let (Self::Exact(parent) | Self::Minimum(parent)) = self;
@@ -41,7 +42,7 @@ impl RasterScale {
 
     pub(super) fn aa_margin(self) -> f32 {
         let scale = self.raster();
-        if scale.is_finite() && scale > 0.0 {
+        if is_finite_positive(scale) {
             ROUNDED_CLIP_AA_MARGIN.max(1.0 / scale)
         } else {
             f32::INFINITY
@@ -57,7 +58,7 @@ impl RasterScale {
     // The scale the margins assume: one for an exact scale that is no scale.
     fn raster(self) -> f32 {
         match self {
-            Self::Exact(scale) if !scale.is_finite() || scale <= 0.0 => 1.0,
+            Self::Exact(scale) if !is_finite_positive(scale) => 1.0,
             Self::Exact(scale) | Self::Minimum(scale) => scale,
         }
     }

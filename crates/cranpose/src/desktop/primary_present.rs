@@ -36,6 +36,9 @@ pub(super) struct PrimaryPresent {
     // Whether the frames leave a present thread on a lost device for an
     // inline renderer on its successor, which takes the surface unwarmed.
     recovering: bool,
+    // The physical extent the surface was last configured for, or `None`
+    // while collapsed to zero or awaiting reconfiguration after recovery.
+    configured_extent: Option<(u32, u32)>,
 }
 
 enum Target {
@@ -100,7 +103,16 @@ impl PrimaryPresent {
             moving: None,
             reconfigure_on_return: false,
             recovering: false,
+            configured_extent: Some((host.config.width, host.config.height)),
         }
+    }
+
+    pub(super) fn configured_extent(&self) -> Option<(u32, u32)> {
+        self.configured_extent
+    }
+
+    pub(super) fn mark_collapsed(&mut self) {
+        self.configured_extent = None;
     }
 
     fn mode(&self) -> PresentMode {
@@ -238,6 +250,7 @@ impl PrimaryPresent {
         };
         if std::mem::take(&mut self.reconfigure_on_return) {
             surface.configure(&host.gpu.device, host.config);
+            self.configured_extent = Some((host.config.width, host.config.height));
         }
         self.target = Target::Inline(surface);
         true
@@ -258,6 +271,7 @@ impl PrimaryPresent {
         renderer.cancel_next_backend();
         self.moving = None;
         self.wanted = None;
+        self.configured_extent = None;
         match &self.target {
             Target::Inline(surface) => Some(surface),
             Target::Thread(_) => {
@@ -333,9 +347,10 @@ impl PrimaryPresent {
         renderer: &mut WgpuRenderer,
         config: &wgpu::SurfaceConfiguration,
     ) -> bool {
-        match &self.target {
+        let configured = match &self.target {
             Target::Inline(surface) => {
                 let Some(device) = renderer.try_device() else {
+                    self.configured_extent = None;
                     return false;
                 };
                 surface.configure(device, config);
@@ -349,7 +364,9 @@ impl PrimaryPresent {
                     .present_thread()
                     .is_some_and(|thread| thread.configure(config.clone()))
             }
-        }
+        };
+        self.configured_extent = configured.then_some((config.width, config.height));
+        configured
     }
 }
 

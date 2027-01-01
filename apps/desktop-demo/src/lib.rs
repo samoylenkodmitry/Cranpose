@@ -117,6 +117,9 @@ use cranpose::{
 use crate::fonts::DEMO_FONTS as IOS_DEMO_FONTS;
 
 #[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
+cranpose::app_capabilities!();
+
+#[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
 #[cranpose::composable]
 fn ios_root() {
     let insets = local_safe_area_insets().current();
@@ -137,6 +140,7 @@ pub fn ios_entry_point() {
     #[cfg(feature = "logging")]
     let _ = env_logger::try_init();
     if let Err(error) = IosAppLauncher::new()
+        .with_capabilities(&CAPABILITIES)
         .with_title("Cranpose Demo")
         .with_fonts(IOS_DEMO_FONTS)
         .try_run(ios_root)

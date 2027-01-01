@@ -5,15 +5,17 @@
 
 use std::rc::Rc;
 
+use cranpose_animation::{Spring, SpringSpec};
 use cranpose_core::{MutableState, mutableStateOf, remember};
-use cranpose_foundation::lazy::{
-    LazyItems, LazyListIntervalContent, LazyListLayoutInfo, LazyListScope, LazyListState,
-    LazySettlePolicy,
+use cranpose_foundation::{
+    SettlePolicy,
+    lazy::{LazyItems, LazyListIntervalContent, LazyListLayoutInfo, LazyListScope, LazyListState},
 };
 use cranpose_ui_layout::{Axis, LinearArrangement};
 
 use crate::{
     AnimateScroll, composable,
+    fling_animation::settle_spring,
     modifier::Modifier,
     widgets::{
         Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, LazyColumn, LazyColumnSpec,
@@ -72,6 +74,9 @@ pub struct PagerFling {
     /// pager to turn to it, as a fraction of a page — Compose's
     /// `snapPositionalThreshold`.
     pub positional_threshold: f32,
+    /// The spring that brings a slow release to rest on a page: Compose's
+    /// `snapAnimationSpec`. The pager takes its stiffness and its damping.
+    pub snap_animation_spec: SpringSpec,
 }
 
 impl Default for PagerFling {
@@ -79,6 +84,10 @@ impl Default for PagerFling {
         Self {
             max_pages: 1,
             positional_threshold: 0.5,
+            snap_animation_spec: SpringSpec::new(
+                Spring::DampingRatioNoBouncy,
+                Spring::StiffnessMediumLow,
+            ),
         }
     }
 }
@@ -278,8 +287,8 @@ impl PageGeometry {
 /// its direction as many pages as it would carry the pager, from one to
 /// `fling.max_pages`; a slow release goes to the page it would stop in, or
 /// the next one past `fling.positional_threshold` of it.
-fn page_settle(state: PagerState, fling: PagerFling) -> LazySettlePolicy {
-    Rc::new(move |proposed, velocity| {
+fn page_settle(state: PagerState, fling: PagerFling) -> SettlePolicy {
+    SettlePolicy::new(move |proposed, velocity| {
         let Some(geometry) = state.geometry() else {
             return proposed;
         };
@@ -311,6 +320,7 @@ fn page_settle(state: PagerState, fling: PagerFling) -> LazySettlePolicy {
         state.target.set(Some(target as usize));
         target * geometry.extent - geometry.scrolled(first, 0.0)
     })
+    .with_spring(settle_spring(fling.snap_animation_spec))
 }
 
 /// Pages side by side, `page_count` of them, each as high as the pager

@@ -23,10 +23,12 @@ use objc2_foundation::{NSDictionary, NSString, NSURL};
 use objc2_ui_kit::{UIApplication, UIApplicationOpenSettingsURLString};
 
 use super::audio_session;
+use crate::capabilities::Backend;
 
-pub(crate) fn register() {
+#[doc(hidden)]
+pub const MICROPHONE: Backend = Backend::new(|_| {
     set_platform_microphone_access(Some(Arc::new(AppleMicrophone)));
-}
+});
 
 struct AppleMicrophone;
 

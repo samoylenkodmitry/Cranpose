@@ -8,11 +8,16 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    collections::map::{HashMap, HashSet},
+    collections::map::HashMap,
     hash::default as default_hash,
     snapshot_v2::{ReadObserver, ReadPasses, register_apply_observer},
     state::{ObjectId, StateObject},
 };
+
+mod observed_ids;
+mod scope_bucket;
+use observed_ids::{MAX_OBSERVED_STATES, ObservedIds, ReadObservationTargets};
+use scope_bucket::ObservedScopeBucket;
 
 type Executor = dyn Fn(Rc<dyn Fn() + 'static>) + 'static;
 
@@ -144,18 +149,14 @@ impl SnapshotStateObserver {
 struct SnapshotStateObserverInner {
     executor: Rc<Executor>,
     owned_scopes: RefCell<HashMap<OwnedScopeIndexKey, OwnedScopeBucket>>,
-    indexed_scopes: RefCell<HashMap<usize, Rc<RefCell<ScopeEntry>>>>,
-    observed_to_scopes: RefCell<HashMap<ObjectId, HashSet<usize>>>,
-    pause_count: Rc<Cell<usize>>,
-    active_read_targets: Rc<RefCell<ReadObservationStack>>,
+    observed_to_scopes: RefCell<HashMap<ObjectId, ObservedScopeBucket>>,
+    read_targets: Rc<ReadObservationTargets>,
     read_dispatcher: ReadObserver,
     passes: ReadPasses,
     apply_handle: RefCell<Option<crate::snapshot_v2::ObserverHandle>>,
     // The scopes whose states changed, which the flush task notifies, and
     // that task, with whether it is queued.
-    pending: RefCell<Vec<Rc<RefCell<ScopeEntry>>>>,
-    // The scopes of one changed state in id order, while the apply takes them.
-    ordered_scope_ids: RefCell<Vec<usize>>,
+    pending: RefCell<Vec<ScopeEntryRef>>,
     flush: Rc<dyn Fn() + 'static>,
     flush_queued: Cell<bool>,
     next_entry_id: Cell<usize>,
@@ -170,7 +171,8 @@ struct OwnedScopeIndexKey {
     value_hash: u64,
 }
 
-type OwnedScopeBucket = SmallVec<[Rc<RefCell<ScopeEntry>>; 1]>;
+type ScopeEntryRef = Rc<ScopeSlot>;
+type OwnedScopeBucket = SmallVec<[ScopeEntryRef; 1]>;
 
 /// The shared `Rc` of each type of callback that captures nothing.
 type CaptureFreeCallbacks = SmallVec<[(TypeId, Rc<dyn ScopeChangedCallback>); 2]>;
@@ -193,32 +195,21 @@ impl SnapshotStateObserverInner {
     // One body for every executor, so one copy of what each read of a state
     // runs.
     fn new(executor: Rc<Executor>, weak_self: Weak<Self>) -> Self {
-        let pause_count = Rc::new(Cell::new(0));
-        let active_read_targets = Rc::new(RefCell::new(ReadObservationStack::default()));
-        let dispatcher_pause_count = Rc::clone(&pause_count);
-        let dispatcher_targets = Rc::clone(&active_read_targets);
+        let read_targets = Rc::new(ReadObservationTargets::default());
+        let dispatcher_targets = Rc::clone(&read_targets);
         let read_dispatcher: ReadObserver = Rc::new(move |state| {
-            if dispatcher_pause_count.get() > 0 {
-                return;
-            }
-            let observed = dispatcher_targets.borrow().last().cloned();
-            if let Some(observed) = observed {
-                observed.borrow_mut().insert(state);
-            }
+            dispatcher_targets.record_read(state);
         });
 
         Self {
             executor,
             owned_scopes: RefCell::new(HashMap::default()),
-            indexed_scopes: RefCell::new(HashMap::default()),
             observed_to_scopes: RefCell::new(HashMap::default()),
-            pause_count,
-            active_read_targets,
+            read_targets,
             read_dispatcher,
             passes: ReadPasses::default(),
             apply_handle: RefCell::new(None),
             pending: RefCell::new(Vec::new()),
-            ordered_scope_ids: RefCell::new(Vec::new()),
             flush: Rc::new(move || {
                 if let Some(inner) = weak_self.upgrade() {
                     inner.notify_pending();
@@ -239,68 +230,164 @@ impl SnapshotStateObserverInner {
     where
         T: Any + Clone + Eq + Hash + 'static,
     {
-        let existing_entry = self.find_scope_entry(&scope);
-        let on_changed = std::cell::LazyCell::new(|| {
-            let callback = move |scope_any: &dyn Any| {
-                if let Some(typed) = scope_any.downcast_ref::<T>() {
-                    on_value_changed_for_scope(typed);
-                }
-            };
-            if size_of_val(&callback) == 0 {
-                return self.capture_free_callback(callback);
+        let scope_key = owned_scope_index_key(&scope);
+        let existing_entry = self.find_scope_entry_by_key(scope_key, &scope);
+        let callback = move |scope_any: &dyn Any| {
+            if let Some(typed) = scope_any.downcast_ref::<T>() {
+                on_value_changed_for_scope(typed);
             }
-            match existing_entry.as_ref() {
-                Some(entry) => entry.borrow_mut().callback_reusing(callback),
-                None => Rc::new(callback),
-            }
-        });
-
-        if let Some(entry) = existing_entry.as_ref() {
-            entry.borrow_mut().update_scope(&scope);
-            let callback = on_changed.clone();
-            entry.borrow_mut().on_changed = callback;
-        }
-
-        let observed = self.active_read_targets.borrow_mut().push();
-        struct ActiveObservationGuard<'a> {
-            stack: &'a RefCell<ReadObservationStack>,
-        }
-        impl Drop for ActiveObservationGuard<'_> {
-            fn drop(&mut self) {
-                let target = self.stack.borrow_mut().pop();
-                target.borrow_mut().clear();
-            }
-        }
-        let _guard = ActiveObservationGuard {
-            stack: &self.active_read_targets,
         };
+        let pending_new = match existing_entry.as_ref() {
+            Some(entry) => {
+                self.prepare_existing_entry(&entry.entry, &scope, callback);
+                None
+            }
+            None => Some((scope, callback)),
+        };
+
+        let mut guard = self.read_targets.enter();
+        let prev_depth = guard.prev_depth;
 
         let result = self.passes.run(&self.read_dispatcher, block);
 
-        if observed.borrow().is_empty() {
-            if existing_entry.is_some() {
-                self.clear(&scope);
-            }
-            self.passes.tell_writes();
-            return result;
+        if let Some(entry) = existing_entry.as_ref() {
+            self.finish_existing_observation(prev_depth, scope_key, entry);
+        } else if let Some((scope, cb)) = pending_new {
+            self.finish_new_observation(prev_depth, scope_key, scope, cb);
         }
 
-        let callback = Rc::clone(&on_changed);
-        drop(on_changed);
-        let entry = existing_entry
-            .unwrap_or_else(|| self.insert_scope_entry(scope.clone(), Rc::clone(&callback)));
-        entry.borrow_mut().update(&scope, callback);
-        self.replace_observed_ids(&entry, &mut observed.borrow_mut());
-
+        guard.disarm();
+        drop(guard);
         self.passes.tell_writes();
         result
     }
 
+    #[inline(never)]
+    fn prepare_existing_entry<T, C>(&self, entry: &RefCell<ScopeEntry>, scope: &T, callback: C)
+    where
+        T: Any + Clone + 'static,
+        C: Fn(&dyn Any) + 'static,
+    {
+        let prev = {
+            let mut entry_mut = entry.borrow_mut();
+            if let Some(stored) = entry_mut.scope.downcast_mut::<T>() {
+                stored.clone_from(scope);
+            }
+            if size_of_val(&callback) == 0 {
+                if (&*entry_mut.on_changed as &dyn Any).is::<C>() {
+                    return;
+                }
+                drop(entry_mut);
+                self.replace_entry_callback(entry, self.capture_free_callback(callback));
+                return;
+            }
+            if let Some(stored) = Rc::get_mut(&mut entry_mut.on_changed)
+                .and_then(|stored| (stored as &mut dyn Any).downcast_mut::<C>())
+            {
+                std::mem::replace(stored, callback)
+            } else {
+                drop(entry_mut);
+                self.replace_entry_callback(entry, Rc::new(callback));
+                return;
+            }
+        };
+        drop(prev);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn replace_entry_callback(
+        &self,
+        entry: &RefCell<ScopeEntry>,
+        fresh: Rc<dyn ScopeChangedCallback>,
+    ) {
+        let old = std::mem::replace(&mut entry.borrow_mut().on_changed, fresh);
+        drop(old);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_new_observation<T, C>(
+        &self,
+        prev_depth: usize,
+        scope_key: OwnedScopeIndexKey,
+        scope: T,
+        callback: C,
+    ) where
+        T: Any + 'static,
+        C: Fn(&dyn Any) + 'static,
+    {
+        if self.read_targets.is_slot_empty(prev_depth) {
+            return;
+        }
+        let on_changed = if size_of_val(&callback) == 0 {
+            self.capture_free_callback(callback)
+        } else {
+            Rc::new(callback)
+        };
+        self.insert_observed_entry(prev_depth, scope_key, Box::new(scope), on_changed);
+    }
+
+    #[inline(never)]
+    fn finish_existing_observation(
+        &self,
+        prev_depth: usize,
+        scope_key: OwnedScopeIndexKey,
+        entry: &ScopeEntryRef,
+    ) {
+        if entry.removed.get() {
+            self.read_targets.clear_slot(prev_depth);
+            return;
+        }
+        if self.read_targets.is_slot_empty(prev_depth) {
+            let removed = self.remove_scope_entry_by_ptr(scope_key, entry);
+            if let Some(removed) = removed {
+                self.unregister_entry(&removed);
+                drop(removed);
+            } else {
+                self.unregister_entry(entry);
+            }
+            return;
+        }
+        if prev_depth == 0 {
+            self.replace_observed_ids(entry, &mut self.read_targets.root.borrow_mut());
+        } else {
+            let slot = self.read_targets.nested_slot(prev_depth);
+            self.replace_observed_ids(entry, &mut slot.borrow_mut());
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_observed_entry(
+        &self,
+        prev_depth: usize,
+        scope_key: OwnedScopeIndexKey,
+        scope: Box<dyn Any>,
+        on_changed: Rc<dyn ScopeChangedCallback>,
+    ) {
+        let observed = self.read_targets.take_slot(prev_depth);
+        let entry_id = self.next_entry_id.get();
+        self.next_entry_id.set(entry_id.wrapping_add(1));
+        let entry = Rc::new(ScopeSlot::with_observed(
+            entry_id, scope, on_changed, observed,
+        ));
+        self.owned_scopes
+            .borrow_mut()
+            .entry(scope_key)
+            .or_default()
+            .push(Rc::clone(&entry));
+        self.register_observed_ids(entry_id, &entry, &entry.entry.borrow().observed);
+    }
+
     fn with_no_observations<R>(&self, block: impl FnOnce() -> R) -> R {
-        self.pause_count.set(self.pause_count.get() + 1);
+        self.read_targets
+            .pause_count
+            .set(self.read_targets.pause_count.get() + 1);
         let result = block();
-        self.pause_count
-            .set(self.pause_count.get().saturating_sub(1));
+        self.read_targets
+            .pause_count
+            .set(self.read_targets.pause_count.get().saturating_sub(1));
         result
     }
 
@@ -330,10 +417,24 @@ impl SnapshotStateObserverInner {
     }
 
     fn clear_all(&self) {
-        let entries = std::mem::take(&mut *self.indexed_scopes.borrow_mut());
         let owned = std::mem::take(&mut *self.owned_scopes.borrow_mut());
-        self.observed_to_scopes.borrow_mut().clear();
-        drop((entries, owned));
+        let observed = std::mem::take(&mut *self.observed_to_scopes.borrow_mut());
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "clearing every entry sets independent removed and queued flags"
+        )]
+        for bucket in owned.values() {
+            for slot in bucket {
+                slot.removed.set(true);
+                slot.queued.set(false);
+            }
+        }
+        for slot in &pending {
+            slot.removed.set(true);
+            slot.queued.set(false);
+        }
+        drop((owned, observed, pending));
     }
 
     fn start(&self, weak_self: Weak<Self>) {
@@ -355,61 +456,75 @@ impl SnapshotStateObserverInner {
         }
     }
 
-    /// The `Rc` of a callback that captures nothing. Every closure of such a
-    /// type does the same thing, so one `Rc` serves all its scopes instead
-    /// of one each.
     fn capture_free_callback<F: Fn(&dyn Any) + 'static>(
         &self,
         callback: F,
     ) -> Rc<dyn ScopeChangedCallback> {
         let type_id = TypeId::of::<F>();
-        let mut shared = self.capture_free_callbacks.borrow_mut();
-        if let Some((_, callback)) = shared.iter().find(|(id, _)| *id == type_id) {
-            return Rc::clone(callback);
+        if let Some(cached) = self.find_capture_free_callback(type_id) {
+            return cached;
         }
         let callback: Rc<dyn ScopeChangedCallback> = Rc::new(callback);
-        shared.push((type_id, Rc::clone(&callback)));
+        self.store_capture_free_callback(type_id, Rc::clone(&callback));
         callback
     }
 
-    fn insert_scope_entry(
-        &self,
-        scope: impl Any + Clone + Eq + Hash + 'static,
-        on_changed: Rc<dyn ScopeChangedCallback>,
-    ) -> Rc<RefCell<ScopeEntry>> {
-        let entry_id = self.next_entry_id.get();
-        self.next_entry_id.set(entry_id.wrapping_add(1));
-        let scope_key = owned_scope_index_key(&scope);
-        let entry = Rc::new(RefCell::new(ScopeEntry::new(entry_id, scope, on_changed)));
-        self.indexed_scopes
-            .borrow_mut()
-            .insert(entry_id, Rc::clone(&entry));
-        self.owned_scopes
-            .borrow_mut()
-            .entry(scope_key)
-            .or_default()
-            .push(Rc::clone(&entry));
-        entry
+    #[inline(never)]
+    fn find_capture_free_callback(&self, type_id: TypeId) -> Option<Rc<dyn ScopeChangedCallback>> {
+        for (id, callback) in self.capture_free_callbacks.borrow().iter() {
+            if *id == type_id {
+                return Some(Rc::clone(callback));
+            }
+        }
+        None
     }
 
-    fn find_scope_entry<T>(&self, scope: &T) -> Option<Rc<RefCell<ScopeEntry>>>
+    #[cold]
+    #[inline(never)]
+    fn store_capture_free_callback(&self, type_id: TypeId, callback: Rc<dyn ScopeChangedCallback>) {
+        self.capture_free_callbacks
+            .borrow_mut()
+            .push((type_id, callback));
+    }
+
+    #[inline(never)]
+    fn find_scope_entry_by_key<T>(
+        &self,
+        key: OwnedScopeIndexKey,
+        scope: &T,
+    ) -> Option<ScopeEntryRef>
     where
         T: Any + Eq + Hash + 'static,
     {
-        let key = owned_scope_index_key(scope);
         self.owned_scopes.borrow().get(&key).and_then(|bucket| {
             bucket
                 .iter()
-                .find(|entry| entry.borrow().matches_scope(scope))
+                .find(|slot| slot.entry.borrow().matches_scope(scope))
                 .cloned()
         })
+    }
+
+    fn remove_scope_entry_by_ptr(
+        &self,
+        key: OwnedScopeIndexKey,
+        target: &ScopeEntryRef,
+    ) -> Option<ScopeEntryRef> {
+        let mut owned_scopes = self.owned_scopes.borrow_mut();
+        let bucket = owned_scopes.get_mut(&key)?;
+        let pos = bucket.iter().position(|entry| Rc::ptr_eq(entry, target))?;
+        let removed = bucket.swap_remove(pos);
+        if bucket.is_empty() {
+            owned_scopes.remove(&key);
+        }
+        shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
+        Some(removed)
     }
 
     fn remove_scopes_like<T>(
         &self,
         like: &T,
         predicate: impl Fn(&T) -> bool,
-    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; 4]>
+    ) -> SmallVec<[ScopeEntryRef; 4]>
     where
         T: Any + Hash + 'static,
     {
@@ -432,10 +547,7 @@ impl SnapshotStateObserverInner {
         removed
     }
 
-    fn partition_scopes(
-        &self,
-        should_remove: impl Fn(&ScopeEntry) -> bool,
-    ) -> Vec<Rc<RefCell<ScopeEntry>>> {
+    fn partition_scopes(&self, should_remove: impl Fn(&ScopeEntry) -> bool) -> Vec<ScopeEntryRef> {
         let mut owned_scopes = self.owned_scopes.borrow_mut();
         let mut removed = Vec::new();
         owned_scopes.retain(|_, bucket| {
@@ -448,24 +560,26 @@ impl SnapshotStateObserverInner {
 
     fn debug_stats(&self) -> SnapshotStateObserverDebugStats {
         let owned_scopes = self.owned_scopes.borrow();
-        let indexed_scopes = self.indexed_scopes.borrow();
-        let owned_scope_cap =
-            owned_scopes.capacity() + owned_scopes.values().map(SmallVec::capacity).sum::<usize>();
-        let scopes_cap = owned_scope_cap + indexed_scopes.capacity();
+        let mut scopes_len = 0;
+        let mut owned_bucket_cap = 0;
         let mut observed_state_count = 0;
         let mut observed_state_capacity = 0;
         let mut stateless_scope_count = 0;
 
-        for entry in indexed_scopes.values() {
-            let entry = entry.borrow();
-            observed_state_count += entry.observed.len();
-            observed_state_capacity += entry.observed.capacity();
-            stateless_scope_count += usize::from(entry.observed.is_empty());
+        for bucket in owned_scopes.values() {
+            owned_bucket_cap += bucket.capacity();
+            scopes_len += bucket.len();
+            for slot in bucket {
+                let entry = slot.entry.borrow();
+                observed_state_count += entry.observed.len();
+                observed_state_capacity += entry.observed.capacity();
+                stateless_scope_count += usize::from(entry.observed.is_empty());
+            }
         }
 
         SnapshotStateObserverDebugStats {
-            scopes_len: indexed_scopes.len(),
-            scopes_cap,
+            scopes_len,
+            scopes_cap: owned_scopes.capacity() + owned_bucket_cap,
             stateless_scope_count,
             observed_state_count,
             observed_state_capacity,
@@ -476,29 +590,12 @@ impl SnapshotStateObserverInner {
         if modified.is_empty() {
             return;
         }
-
-        // One state names each of its scopes once; only several can name
-        // a scope twice.
-        let several = modified.len() > 1;
-        let mut seen_scope_ids: HashSet<usize> = HashSet::default();
         {
             let observed_to_scopes = self.observed_to_scopes.borrow();
-            let indexed_scopes = self.indexed_scopes.borrow();
             let mut pending = self.pending.borrow_mut();
-            let mut ordered_scope_ids = self.ordered_scope_ids.borrow_mut();
             for state in modified {
-                if let Some(scope_ids) = observed_to_scopes.get(&state.object_id()) {
-                    ordered_scope_ids.clear();
-                    ordered_scope_ids.extend(scope_ids.iter().copied());
-                    ordered_scope_ids.sort_unstable();
-                    pending.reserve(ordered_scope_ids.len());
-                    for &scope_id in ordered_scope_ids.iter() {
-                        if (!several || seen_scope_ids.insert(scope_id))
-                            && let Some(entry) = indexed_scopes.get(&scope_id)
-                        {
-                            pending.push(Rc::clone(entry));
-                        }
-                    }
+                if let Some(scopes) = observed_to_scopes.get(&state.object_id()) {
+                    scopes.enqueue_into(&mut pending);
                 }
             }
             if pending.is_empty() || self.flush_queued.get() {
@@ -513,23 +610,46 @@ impl SnapshotStateObserverInner {
     // Notifies the scopes whose states changed since the flush task was
     // queued. The list keeps its storage for the next change.
     fn notify_pending(&self) {
+        struct PendingBatch {
+            slots: Vec<ScopeEntryRef>,
+            next: usize,
+        }
+        impl Drop for PendingBatch {
+            fn drop(&mut self) {
+                for slot in self.slots.get(self.next..).unwrap_or(&[]) {
+                    slot.queued.set(false);
+                }
+            }
+        }
+
         self.flush_queued.set(false);
-        let mut batch = std::mem::take(&mut *self.pending.borrow_mut());
-        for entry in batch.drain(..) {
-            if let Ok(entry) = entry.try_borrow() {
+        let mut batch = PendingBatch {
+            slots: std::mem::take(&mut *self.pending.borrow_mut()),
+            next: 0,
+        };
+        while batch.next < batch.slots.len() {
+            let index = batch.next;
+            batch.next += 1;
+            let slot = &batch.slots[index];
+            slot.queued.set(false);
+            if !slot.removed.get()
+                && let Ok(entry) = slot.entry.try_borrow()
+            {
                 entry.notify();
             }
         }
+        batch.slots.clear();
+        let slots = std::mem::take(&mut batch.slots);
         let mut pending = self.pending.borrow_mut();
         if pending.is_empty() {
-            *pending = batch;
+            *pending = slots;
         }
     }
 
-    fn replace_observed_ids(&self, entry: &Rc<RefCell<ScopeEntry>>, collected: &mut ObservedIds) {
+    fn replace_observed_ids(&self, entry: &ScopeEntryRef, collected: &mut ObservedIds) {
         let (entry_id, previous) = {
-            let mut entry_mut = entry.borrow_mut();
-            if entry_mut.observed.iter().eq(collected.iter()) {
+            let mut entry_mut = entry.entry.borrow_mut();
+            if entry_mut.observed.same_ids(collected) {
                 entry_mut.observed.take_leases(collected);
                 collected.clear();
                 return;
@@ -538,56 +658,71 @@ impl SnapshotStateObserverInner {
             let previous = std::mem::replace(&mut entry_mut.observed, collected.take_sized());
             (entry_id, previous)
         };
-        let entry_ref = entry.borrow();
         self.unregister_observed_ids(entry_id, &previous);
-        self.register_observed_ids(entry_id, &entry_ref.observed);
+        self.register_observed_ids(entry_id, entry, &entry.entry.borrow().observed);
+        drop(previous);
     }
 
-    fn register_observed_ids(&self, entry_id: usize, observed: &ObservedIds) {
+    fn register_observed_ids(
+        &self,
+        entry_id: usize,
+        entry: &ScopeEntryRef,
+        observed: &ObservedIds,
+    ) {
         let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-        for state_id in observed.iter() {
-            let scope_ids = observed_to_scopes.entry(state_id).or_default();
-            scope_ids.insert(entry_id);
+        for state_id in observed.ids() {
+            observed_to_scopes
+                .entry(state_id)
+                .or_default()
+                .insert(entry_id, entry);
         }
     }
 
+    #[inline(never)]
     fn unregister_observed_ids(&self, entry_id: usize, observed: &ObservedIds) {
-        let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
-        let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
-        for state_id in observed.iter() {
-            if let Some(scope_ids) = observed_to_scopes.get_mut(&state_id) {
-                scope_ids.remove(&entry_id);
-                if scope_ids.is_empty() {
-                    emptied.push(state_id);
+        let mut detached = SmallVec::<[ScopeEntryRef; 4]>::new();
+        {
+            let mut observed_to_scopes = self.observed_to_scopes.borrow_mut();
+            let mut emptied = SmallVec::<[ObjectId; MAX_OBSERVED_STATES]>::new();
+            for state_id in observed.ids() {
+                if let Some(scopes) = observed_to_scopes.get_mut(&state_id) {
+                    if let Some(removed) = scopes.remove(entry_id) {
+                        detached.push(removed);
+                    }
+                    if scopes.is_empty() {
+                        emptied.push(state_id);
+                    }
                 }
             }
+            for state_id in emptied {
+                observed_to_scopes.remove(&state_id);
+            }
+            shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
         }
-        for state_id in emptied {
-            observed_to_scopes.remove(&state_id);
-        }
-        shrink_map_if_sparse(&mut observed_to_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
+        drop(detached);
     }
 
-    fn unregister_entry(&self, entry: &Rc<RefCell<ScopeEntry>>) {
+    fn unregister_entry(&self, entry: &ScopeEntryRef) {
+        entry.removed.set(true);
         let (entry_id, observed) = {
-            let mut entry_mut = entry.borrow_mut();
+            let mut entry_mut = entry.entry.borrow_mut();
             let observed = std::mem::replace(&mut entry_mut.observed, ObservedIds::new());
             (entry_mut.id, observed)
         };
         self.unregister_observed_ids(entry_id, &observed);
-        self.indexed_scopes.borrow_mut().remove(&entry_id);
+        drop(observed);
     }
 }
 
 // Moves the scopes of `bucket` that `should_remove` picks to `removed`.
 fn take_matching(
     bucket: &mut OwnedScopeBucket,
-    removed: &mut impl Extend<Rc<RefCell<ScopeEntry>>>,
+    removed: &mut impl Extend<ScopeEntryRef>,
     should_remove: impl Fn(&ScopeEntry) -> bool,
 ) {
     let mut index = 0;
     while index < bucket.len() {
-        let remove = should_remove(&bucket[index].borrow());
+        let remove = should_remove(&bucket[index].entry.borrow());
         if remove {
             removed.extend([bucket.swap_remove(index)]);
         } else {
@@ -611,154 +746,26 @@ where
     *map = rebuilt;
 }
 
-#[derive(Default)]
-struct ReadObservationStack {
-    targets: Vec<Rc<RefCell<ObservedIds>>>,
-    depth: usize,
+struct ScopeSlot {
+    queued: Cell<bool>,
+    removed: Cell<bool>,
+    entry: RefCell<ScopeEntry>,
 }
 
-impl ReadObservationStack {
-    fn push(&mut self) -> Rc<RefCell<ObservedIds>> {
-        if self.depth == self.targets.len() {
-            self.targets.push(Rc::new(RefCell::new(ObservedIds::new())));
+impl ScopeSlot {
+    fn with_observed(
+        id: usize,
+        scope: Box<dyn Any>,
+        on_changed: Rc<dyn ScopeChangedCallback>,
+        observed: ObservedIds,
+    ) -> Self {
+        Self {
+            queued: Cell::new(false),
+            removed: Cell::new(false),
+            entry: RefCell::new(ScopeEntry::with_observed(id, scope, on_changed, observed)),
         }
-        let target = Rc::clone(&self.targets[self.depth]);
-        self.depth += 1;
-        target
-    }
-
-    fn last(&self) -> Option<&Rc<RefCell<ObservedIds>>> {
-        self.depth.checked_sub(1).map(|index| &self.targets[index])
-    }
-
-    fn pop(&mut self) -> Rc<RefCell<ObservedIds>> {
-        self.depth -= 1;
-        Rc::clone(&self.targets[self.depth])
     }
 }
-
-#[cfg_attr(
-    feature = "std-hash",
-    expect(
-        clippy::box_collection,
-        reason = "a boxed map keeps the enum the size of its small variant"
-    )
-)]
-enum ObservedIds {
-    Small(SmallVec<[ObservedState; 1]>),
-    Large(Box<HashMap<ObjectId, Option<Rc<dyn Any>>>>),
-}
-
-struct ObservedState {
-    id: ObjectId,
-    _lease: Option<Rc<dyn Any>>,
-}
-
-impl ObservedIds {
-    fn new() -> Self {
-        Self::Small(SmallVec::new())
-    }
-
-    // Every read of a state comes here: a scope reads a few.
-    #[inline]
-    fn insert(&mut self, state: &dyn StateObject) {
-        let id = state.object_id();
-        if let Self::Small(small) = self {
-            if small.iter().any(|observed| observed.id == id) {
-                return;
-            }
-            if small.len() < MAX_OBSERVED_STATES {
-                small.push(ObservedState {
-                    id,
-                    _lease: state.observation_lease(),
-                });
-                return;
-            }
-        }
-        self.insert_large(id, state);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn insert_large(&mut self, id: ObjectId, state: &dyn StateObject) {
-        if let Self::Small(small) = self {
-            let mut large = HashMap::with_capacity_and_hasher(small.len() + 1, Default::default());
-            large.extend(
-                small
-                    .drain(..)
-                    .map(|observed| (observed.id, observed._lease)),
-            );
-            *self = Self::Large(Box::new(large));
-        }
-        if let Self::Large(large) = self {
-            large.entry(id).or_insert_with(|| state.observation_lease());
-        }
-    }
-
-    fn clear(&mut self) {
-        match self {
-            Self::Small(small) => small.clear(),
-            Self::Large(_) => *self = Self::new(),
-        }
-    }
-
-    /// Keeps `fresh`'s observation leases for the states both name, leaving
-    /// the old ones in `fresh` to drop. An id is a state's address, which a
-    /// new state can take after the old one is dropped, and only its own
-    /// lease keeps the new one observed.
-    fn take_leases(&mut self, fresh: &mut Self) {
-        match (self, fresh) {
-            (Self::Small(kept), Self::Small(fresh)) => {
-                for (kept, fresh) in kept.iter_mut().zip(fresh.iter_mut()) {
-                    std::mem::swap(&mut kept._lease, &mut fresh._lease);
-                }
-            }
-            (kept, fresh) => std::mem::swap(kept, fresh),
-        }
-    }
-
-    fn take_sized(&mut self) -> Self {
-        match self {
-            Self::Small(small) => Self::Small(small.drain(..).collect()),
-            Self::Large(_) => std::mem::replace(self, Self::new()),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        match self {
-            Self::Small(small) => small.is_empty(),
-            Self::Large(large) => large.is_empty(),
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Small(small) => small.len(),
-            Self::Large(large) => large.len(),
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        match self {
-            Self::Small(small) => small.capacity(),
-            Self::Large(large) => large.capacity(),
-        }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        let (small, large) = match self {
-            Self::Small(small) => (Some(small.as_slice()), None),
-            Self::Large(large) => (None, Some(large)),
-        };
-        small
-            .into_iter()
-            .flatten()
-            .map(|observed| observed.id)
-            .chain(large.into_iter().flat_map(|states| states.keys().copied()))
-    }
-}
-
-const MAX_OBSERVED_STATES: usize = 8;
 
 struct ScopeEntry {
     id: usize,
@@ -768,47 +775,17 @@ struct ScopeEntry {
 }
 
 impl ScopeEntry {
-    fn new<T>(id: usize, scope: T, on_changed: Rc<dyn ScopeChangedCallback>) -> Self
-    where
-        T: Any + 'static,
-    {
+    fn with_observed(
+        id: usize,
+        scope: Box<dyn Any>,
+        on_changed: Rc<dyn ScopeChangedCallback>,
+        observed: ObservedIds,
+    ) -> Self {
         Self {
             id,
-            scope: Box::new(scope),
+            scope,
             on_changed,
-            observed: ObservedIds::new(),
-        }
-    }
-
-    fn callback_reusing<F: Fn(&dyn Any) + 'static>(
-        &mut self,
-        callback: F,
-    ) -> Rc<dyn ScopeChangedCallback> {
-        if let Some(stored) = Rc::get_mut(&mut self.on_changed)
-            .and_then(|stored| (stored as &mut dyn Any).downcast_mut::<F>())
-        {
-            *stored = callback;
-            Rc::clone(&self.on_changed)
-        } else {
-            Rc::new(callback)
-        }
-    }
-
-    fn update<T>(&mut self, new_scope: &T, on_changed: Rc<dyn ScopeChangedCallback>)
-    where
-        T: Any + Clone + 'static,
-    {
-        self.update_scope(new_scope);
-        self.on_changed = on_changed;
-    }
-
-    fn update_scope<T>(&mut self, new_scope: &T)
-    where
-        T: Any + Clone + 'static,
-    {
-        match self.scope.downcast_mut::<T>() {
-            Some(stored) => stored.clone_from(new_scope),
-            None => self.scope = Box::new(new_scope.clone()),
+            observed,
         }
     }
 

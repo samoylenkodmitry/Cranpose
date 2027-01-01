@@ -54,6 +54,14 @@ impl DrawableIds {
         self.next = 0;
     }
 
+    /// The texture of identity `id`, while the layer keeps it with its
+    /// pixels.
+    fn find(&self, id: u64) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        let tracked = self.slots.iter().flatten().find(|tracked| tracked.id == id)?;
+        let texture = tracked.texture.load()?;
+        keeps_pixels(&texture).then_some(texture)
+    }
+
     fn identify(&mut self, texture: &Retained<ProtocolObject<dyn MTLTexture>>, non_volatile: bool) -> u64 {
         let mut free_slot = None;
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -100,6 +108,11 @@ impl DrawableIds {
     }
 }
 
+/// Whether the system has not taken the memory of a layer's `texture`.
+fn keeps_pixels(texture: &ProtocolObject<dyn MTLTexture>) -> bool {
+    texture.setPurgeableState(MTLPurgeableState::KeepCurrent) == MTLPurgeableState::NonVolatile
+}
+
 /// Walks up from `start` to the `NSWindow` hosting this layer: the first ancestor
 /// layer with a delegate is the backing `NSView`, and we return its `window`.
 /// `None` if no ancestor has a delegate.
@@ -132,6 +145,15 @@ impl super::Surface {
     pub fn from_layer(layer: &CAMetalLayer) -> Self {
         assert!(layer.isKindOfClass(CAMetalLayer::class()));
         Self::new(layer.retain())
+    }
+
+    /// The presented texture of identity `id`, while the layer keeps it with
+    /// its pixels.
+    pub(super) fn presented_texture(
+        &self,
+        id: u64,
+    ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        self.drawable_ids.lock().find(id)
     }
 
     pub fn render_layer(&self) -> &Mutex<Retained<CAMetalLayer>> {
@@ -493,9 +515,11 @@ impl crate::Surface for super::Surface {
 
         let swapchain_format = self.swapchain_format.read().unwrap();
         let extent = self.extent.read();
-        let non_volatile = texture.setPurgeableState(MTLPurgeableState::KeepCurrent)
-            == MTLPurgeableState::NonVolatile;
-        let image_id = Some(self.drawable_ids.lock().identify(&texture, non_volatile));
+        let image_id = Some(
+            self.drawable_ids
+                .lock()
+                .identify(&texture, keeps_pixels(&texture)),
+        );
         let suf_texture = super::SurfaceTexture {
             texture: super::Texture {
                 raw: texture,
@@ -521,6 +545,10 @@ impl crate::Surface for super::Surface {
             suboptimal: false,
             images: u32::try_from(render_layer.maximumDrawableCount()).unwrap_or(u32::MAX),
         })
+    }
+
+    fn copies_presented(&self) -> bool {
+        !self.render_layer.lock().framebufferOnly()
     }
 
     unsafe fn discard_texture(&self, _texture: super::SurfaceTexture) {}

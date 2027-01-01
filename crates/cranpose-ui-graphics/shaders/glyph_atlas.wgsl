@@ -1,8 +1,10 @@
+// A glyph whose quad is one pixel for each of its texels. `head` holds the bits
+// of its left and top, then the left and top of its texels in the atlas and
+// their width and height, each pair in the halves of one number: the position
+// stage loads one attribute.
 struct GlyphInstance {
-    @location(0) rect: vec4<f32>,
-    @location(1) uv: vec4<f32>,
-    @location(2) uv_bounds: vec4<f32>,
-    @location(3) color: vec4<f32>,
+    @location(0) head: vec4<u32>,
+    @location(1) color: vec4<f32>,
 }
 
 // A glyph of a layer drawn in place under a turn: the quad in the layer's
@@ -56,41 +58,39 @@ var glyph_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var glyph_sampler: sampler;
 
-// Each instance is one glyph quad drawn as a four-corner triangle strip:
-// corner 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right. `select`
-// picks each corner's coordinates exactly, as the quad's vertices held them.
-fn glyph_vertex(
-    corner: u32,
-    glyph: GlyphInstance,
-    turn: vec4<f32>,
-    translation: vec2<f32>,
-) -> VertexOutput {
-    var output: VertexOutput;
-    let right = (corner & 1u) != 0u;
-    let bottom = corner >= 2u;
-    let corner_position = vec2<f32>(
-        select(glyph.rect.x, glyph.rect.z, right),
-        select(glyph.rect.y, glyph.rect.w, bottom),
-    );
-    let position = corner_position + uniforms.origin;
-    let segment = vec2<f32>(
+fn segment_position(corner: vec2<f32>) -> vec2<f32> {
+    let position = corner + uniforms.origin;
+    return vec2<f32>(
         uniforms.transform.x * position.x + uniforms.transform.y * position.y,
         uniforms.transform.z * position.x + uniforms.transform.w * position.y,
     ) + uniforms.translation;
-    let placed = vec2<f32>(
-        turn.x * segment.x + turn.y * segment.y,
-        turn.z * segment.x + turn.w * segment.y,
-    ) + translation;
+}
+
+fn clip_position(placed: vec2<f32>) -> vec4<f32> {
     let x = ((placed.x - uniforms.viewport_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
     let y = 1.0 - ((placed.y - uniforms.viewport_offset.y) / uniforms.viewport.y) * 2.0;
-    output.clip_position = vec4<f32>(x, y, batch_depth(), 1.0);
-    output.color = glyph.color;
-    output.uv = vec2<f32>(
-        select(glyph.uv.x, glyph.uv.z, right),
-        select(glyph.uv.y, glyph.uv.w, bottom),
-    );
-    output.uv_bounds = glyph.uv_bounds;
-    return output;
+    return vec4<f32>(x, y, batch_depth(), 1.0);
+}
+
+// Where the atlas holds what lies `offset` texels from the glyph's first one. A
+// texel's share of the side is 2 to the power that the glyph names.
+fn atlas_place(glyph: GlyphInstance, offset: vec2<f32>) -> vec2<f32> {
+    let first = vec2<u32>(glyph.head.z, glyph.head.z >> 14u) & vec2<u32>(0x3fffu);
+    let texel = bitcast<f32>((127u - (glyph.head.z >> 28u)) << 23u);
+    return (vec2<f32>(first) + offset) * texel;
+}
+
+// Each instance is one glyph quad drawn as a four-corner triangle strip:
+// corner 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right. This is
+// whether a corner lies at the right and at the bottom.
+fn far_sides(corner: u32) -> vec2<bool> {
+    return vec2<bool>((corner & 1u) != 0u, corner >= 2u);
+}
+
+// The corner's way from the glyph's left top one.
+fn corner_offset(corner: u32, glyph: GlyphInstance) -> vec2<f32> {
+    let size = vec2<f32>(vec2<u32>(glyph.head.w & 0xffffu, glyph.head.w >> 16u));
+    return select(vec2<f32>(0.0), size, far_sides(corner));
 }
 
 @vertex
@@ -98,16 +98,35 @@ fn glyph_atlas_vs_main(
     @builtin(vertex_index) corner: u32,
     glyph: GlyphInstance,
 ) -> VertexOutput {
-    return glyph_vertex(corner, glyph, vec4<f32>(1.0, 0.0, 0.0, 1.0), vec2<f32>(0.0));
+    let offset = corner_offset(corner, glyph);
+    return VertexOutput(
+        clip_position(segment_position(bitcast<vec2<f32>>(glyph.head.xy) + offset)),
+        glyph.color,
+        atlas_place(glyph, offset),
+        vec4<f32>(
+            atlas_place(glyph, vec2<f32>(0.5)),
+            atlas_place(glyph, corner_offset(3u, glyph) - 0.5),
+        ),
+    );
 }
 
 @vertex
 fn glyph_atlas_turned_vs_main(
     @builtin(vertex_index) corner: u32,
-    turned: TurnedGlyphInstance,
+    glyph: TurnedGlyphInstance,
 ) -> VertexOutput {
-    let glyph = GlyphInstance(turned.rect, turned.uv, turned.uv_bounds, turned.color);
-    return glyph_vertex(corner, glyph, turned.turn, turned.translation.xy);
+    let far = far_sides(corner);
+    let segment = segment_position(select(glyph.rect.xy, glyph.rect.zw, far));
+    let placed = vec2<f32>(
+        glyph.turn.x * segment.x + glyph.turn.y * segment.y,
+        glyph.turn.z * segment.x + glyph.turn.w * segment.y,
+    ) + glyph.translation.xy;
+    return VertexOutput(
+        clip_position(placed),
+        glyph.color,
+        select(glyph.uv.xy, glyph.uv.zw, far),
+        glyph.uv_bounds,
+    );
 }
 
 @fragment
@@ -131,12 +150,13 @@ fn glyph_atlas_aligned_vs_main(
     @builtin(vertex_index) corner: u32,
     glyph: GlyphInstance,
 ) -> AlignedVertexOutput {
-    let placed = glyph_vertex(corner, glyph, vec4<f32>(1.0, 0.0, 0.0, 1.0), vec2<f32>(0.0));
-    var output: AlignedVertexOutput;
-    output.clip_position = placed.clip_position;
-    output.color = placed.color;
-    output.uv = placed.uv;
-    return output;
+    let offset = corner_offset(corner, glyph);
+    let corner_place = bitcast<vec2<f32>>(glyph.head.xy) + offset;
+    return AlignedVertexOutput(
+        clip_position(corner_place + uniforms.origin + uniforms.translation),
+        glyph.color,
+        atlas_place(glyph, offset),
+    );
 }
 
 @fragment

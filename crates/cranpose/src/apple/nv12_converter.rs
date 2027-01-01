@@ -18,6 +18,8 @@ use objc2_core_video::{
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount, CVPixelBufferGetWidthOfPlane,
     kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
 };
 use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
@@ -26,7 +28,7 @@ use objc2_metal::{
 
 use crate::{
     GpuContext, VideoFrame,
-    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, YuvBitDepth},
+    video_convert::{BiPlanarConverter, BiPlanarFrameMeta, ChromaSampling, YuvBitDepth},
 };
 
 // A plane of the picture: its index in the IOSurface and how Metal and wgpu name its format.
@@ -106,20 +108,33 @@ impl Nv12Converter {
         let format = CVPixelBufferGetPixelFormatType(buffer);
         let (planes_desc, bit_depth) = if format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
         {
             if !self.supports_16bit_norm {
-                log::warn!("player surface: 10-bit P010 picture needs TEXTURE_FORMAT_16BIT_NORM");
+                log::warn!(
+                    "player surface: 10-bit bi-planar picture needs TEXTURE_FORMAT_16BIT_NORM"
+                );
                 return None;
             }
             (&PLANES_10BIT, YuvBitDepth::Bit10)
         } else {
             (&PLANES_8BIT, YuvBitDepth::Bit8)
         };
+        let [luma_width, chroma_width] = planes_desc
+            .each_ref()
+            .map(|plane| CVPixelBufferGetWidthOfPlane(buffer, plane.index));
+        let chroma = if chroma_width == luma_width {
+            ChromaSampling::Full
+        } else {
+            ChromaSampling::Quarter(frame.chroma_location())
+        };
         let surface = CVPixelBufferGetIOSurface(Some(buffer))?;
         let meta = BiPlanarFrameMeta {
             buffer_size: frame.size(),
             crop: frame.crop(),
             color: frame.color(),
+            chroma,
             rotation: frame.rotation(),
             bit_depth,
         };

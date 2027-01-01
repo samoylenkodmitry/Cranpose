@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
-use common::{marks, moved};
-use cranpose_first_screen_code::{Error, mark_blocks, move_branches};
+use common::{marks, moved, ordered};
+use cranpose_first_screen_code::{Error, mark_blocks, move_branches, order_functions};
 
 // A module with a branch that is worth a move, `constant` in it and `more`
 // beside its function.
@@ -36,9 +36,14 @@ fn marks_of_another_module_move_nothing() {
 
 #[test]
 fn a_module_with_offsets_into_its_code_stays() {
-    for name in [".debug_info", "metadata.code.branch_hint"] {
+    for name in [
+        ".debug_info",
+        "metadata.code.branch_hint",
+        "sourceMappingURL",
+    ] {
         let own = module(1, &format!("(@custom \"{name}\" \"offsets\")"));
         assert!(matches!(mark_blocks(&own), Err(Error::CodeOffsets(of)) if of == name));
+        assert!(matches!(order_functions(&own), Err(Error::CodeOffsets(of)) if of == name));
     }
 }
 
@@ -55,6 +60,35 @@ fn a_module_with_data_and_memories_of_its_own_is_marked_beside_them() {
     assert_eq!(moved(&module(1, own), &[(0, 0)]).branches, 1);
 }
 
+fn program(arguments: &[&Path]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_cranpose-first-screen-code"))
+        .args(arguments)
+        .output()
+        .expect("the program runs");
+    assert!(output.status.success(), "{arguments:?}: {output:?}");
+    String::from_utf8(output.stdout).expect("text")
+}
+
+#[test]
+fn the_program_orders_functions_without_marks() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let page = dir.path().join("page.wasm");
+    let [wasm, with_offsets] =
+        ["(func)", "(@custom \".debug_line\" \"offsets\")"].map(|own| module(1, own));
+    for (module, kept, told) in [
+        (
+            &wasm,
+            ordered(&wasm),
+            "put functions that are alike together",
+        ),
+        (&with_offsets, with_offsets.clone(), "stays as it is"),
+    ] {
+        fs::write(&page, module).expect("the module");
+        assert!(program(&["order".as_ref(), &page]).contains(told));
+        assert_eq!(fs::read(&page).expect("the module"), kept);
+    }
+}
+
 #[test]
 fn the_program_moves_with_marks_and_leaves_the_module_without_them() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -62,17 +96,7 @@ fn the_program_moves_with_marks_and_leaves_the_module_without_them() {
         ["page.wasm", "marked.wasm", "marks.bin"].map(|name| dir.path().join(name));
     let wasm = module(1, "");
     fs::write(&page, &wasm).expect("the module");
-    let program = |step: &str, other: &std::path::Path| {
-        let program = env!("CARGO_BIN_EXE_cranpose-first-screen-code");
-        let output = Command::new(program)
-            .arg(step)
-            .arg(&page)
-            .arg(other)
-            .output()
-            .expect("the program runs");
-        assert!(output.status.success(), "{step}: {output:?}");
-        String::from_utf8(output.stdout).expect("text")
-    };
+    let program = |step: &str, other: &Path| program(&[step.as_ref(), &page, other]);
     program("mark", &marked);
     assert_eq!(
         fs::read(&marked).expect("the copy"),
@@ -92,4 +116,32 @@ fn the_program_moves_with_marks_and_leaves_the_module_without_them() {
         fs::read(&page).expect("the module"),
         moved(&wasm, &[(0, 0)]).wasm
     );
+}
+
+#[test]
+fn the_release_order_omits_debug_names_but_keeps_exports_and_other_sections() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let page = dir.path().join("download.wasm");
+    let page_wasm = wat::parse_str(
+        r#"(module
+        (func $private_symbol (export "run") (param i32 i32) (result i64) (i64.const 1))
+        (@custom "note" "metadata"))"#,
+    )
+    .expect("valid page");
+    let named = ordered(&page_wasm);
+    let stripped = wat::parse_str(
+        r#"(module
+        (func (export "run") (param i32 i32) (result i64) (i64.const 1))
+        (@custom "note" "metadata"))"#,
+    )
+    .expect("page without debug names");
+    assert_ne!(named, stripped);
+    fs::write(&page, &page_wasm).expect("named page");
+    program(&["order".as_ref(), "--strip-names".as_ref(), &page]);
+    assert_eq!(fs::read(&page).expect("release page"), stripped);
+
+    let mapped = module(1, r#"(@custom ".debug_line" "offsets")"#);
+    fs::write(&page, &mapped).expect("mapped page");
+    program(&["order".as_ref(), "--strip-names".as_ref(), &page]);
+    assert_eq!(fs::read(&page).expect("untouched page"), mapped);
 }

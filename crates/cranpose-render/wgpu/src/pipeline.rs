@@ -19,7 +19,7 @@ use cranpose_ui::text::{
 use cranpose_ui::{TextOverflow, measure_text, prepare_text_layout};
 use cranpose_ui_graphics::{
     BlendMode, Color, DrawPrimitive, GraphicsLayer, Point, Rect, RenderEffect, RuntimeShader,
-    TileMode,
+    TileMode, float::is_finite_positive,
 };
 
 use crate::{
@@ -31,10 +31,9 @@ use crate::{
 };
 
 mod shadows;
-mod style;
 mod text_effect;
 use cranpose_render_common::{
-    style_shared::resolve_layer_brush,
+    style_shared::{apply_layer_to_brush, apply_layer_to_color, resolve_layer_brush},
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::{
         resolve_text_color_without_gradient_fallback, spans_override_foreground,
@@ -43,7 +42,6 @@ use cranpose_render_common::{
 };
 use shadows::push_shadow_primitive;
 pub(crate) use shadows::{layer_casts_shadow, push_isolated_layer_shadow, push_layer_shadow};
-use style::{apply_layer_to_brush, apply_layer_to_color};
 use text_effect::{mask_style, push_text_effect};
 
 const GPU_TEXT_BRUSH_EFFECT_MAX_STOPS: usize = 16;
@@ -113,7 +111,7 @@ struct GpuTextMaterialBatch {
 }
 
 fn stroke_effect_padding_local(stroke_width_local: f32) -> f32 {
-    if !stroke_width_local.is_finite() || stroke_width_local <= 0.0 {
+    if !is_finite_positive(stroke_width_local) {
         return 0.0;
     }
     stroke_width_local * 0.5 + GPU_TEXT_STROKE_EFFECT_EDGE_PAD
@@ -145,7 +143,7 @@ fn gpu_text_material_for_style(
     (fallback_color, layer_paint): (Color, &LayerPaint),
 ) -> GpuTextMaterial {
     let draw_mode = match text_style.span_style.draw_style {
-        Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
+        Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width) => {
             GpuTextDrawMode::Stroke { width }
         }
         _ => GpuTextDrawMode::Fill,
@@ -170,11 +168,7 @@ fn build_gpu_text_effect(
     material: &GpuTextMaterial,
     text_rect: Rect,
 ) -> Option<(RenderEffect, Rect)> {
-    if !text_rect.width.is_finite()
-        || !text_rect.height.is_finite()
-        || text_rect.width <= 0.0
-        || text_rect.height <= 0.0
-    {
+    if !is_finite_positive(text_rect.width) || !is_finite_positive(text_rect.height) {
         return None;
     }
 
@@ -348,7 +342,7 @@ fn gpu_text_effect_for_style(
     );
     let uses_stroke = matches!(
         text_style.span_style.draw_style,
-        Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0
+        Some(TextDrawStyle::Stroke { width }) if is_finite_positive(width)
     );
     if !uses_non_solid_brush && !uses_stroke {
         return None;
@@ -537,17 +531,20 @@ fn emit_text_style_draws(
     } = placement;
     let TextPrimitiveNode {
         render_text,
-        layout,
         text_style,
         ..
     } = node;
+    let layout = node.layout();
     let (node_id, font_size) = (node.node_id(), node.font_size());
     // A box or a line of the text, in layout pixels, filled with `brush`
     // where the node draws it.
-    let filled = |part: Rect, brush: &Brush| DrawPrimitive::Rect {
-        rect: corner_bounds(part.translate(text_rect.x, text_rect.y)),
-        brush: apply_layer_to_brush(brush.clone(), layer),
-        stroke: None,
+    let filled = |part: Rect, brush: &Brush| {
+        let rect = corner_bounds(part.translate(text_rect.x, text_rect.y));
+        DrawPrimitive::Rect {
+            rect,
+            brush: apply_layer_to_brush(brush.clone(), layer).over(rect),
+            stroke: None,
+        }
     };
     let styled: cranpose_render_common::text_glyphs::StyledTextRef<'_> =
         render_text.as_ref().into();
@@ -671,7 +668,7 @@ fn emit_text_glyph_draws(
         rect: text_rect,
         snap_anchor: None,
         text: DrawnText::of(Arc::clone(&node.render_text), style, node.paint().spread),
-        layout: node.layout.clone(),
+        layout: node.layout().clone(),
         color: fallback.0,
         layer_paint: fallback.1.clone(),
         text_style: style.clone(),
@@ -716,7 +713,7 @@ pub(crate) fn push_text_style_draws(
 const DRAW_PRIMITIVE_TEXT_NODE_ID: NodeId = NodeId(0);
 
 fn loose_shape(primitive: &DrawPrimitive, layer: &GraphicsLayer) -> Option<DrawPrimitive> {
-    let painted = |brush: &Brush| resolve_layer_brush(brush, layer).into_brush();
+    let painted = |brush: &Brush| resolve_layer_brush(brush, layer);
     Some(match primitive {
         DrawPrimitive::Rect {
             rect,
@@ -770,12 +767,7 @@ fn loose_shape(primitive: &DrawPrimitive, layer: &GraphicsLayer) -> Option<DrawP
             end: *end,
             stroke: *stroke,
         },
-        DrawPrimitive::Trapezoid {
-            rect,
-            brush,
-            trapezoid,
-        } => DrawPrimitive::Trapezoid {
-            rect: *rect,
+        DrawPrimitive::Trapezoid { brush, trapezoid } => DrawPrimitive::Trapezoid {
             brush: painted(brush),
             trapezoid: *trapezoid,
         },

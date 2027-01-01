@@ -63,6 +63,23 @@ impl CommandEncoder {
         CommandBuffer { buffer, actions }
     }
 
+    /// Records the commands of `first` ahead of the commands that this encoder
+    /// holds, so both reach the GPU in one command buffer.
+    ///
+    /// Returns `first` where the backend cannot do this: WebGPU in a browser
+    /// and custom backends. The caller then submits it before this encoder.
+    #[must_use = "an encoder that comes back still has to be submitted"]
+    pub fn record_first(&mut self, first: Self) -> Option<Self> {
+        let Self { inner, actions } = first;
+        match self.inner.record_first(inner) {
+            Some(inner) => Some(Self { inner, actions }),
+            None => {
+                self.actions.lock().append(&mut actions.lock());
+                None
+            }
+        }
+    }
+
     /// Begins recording of a render pass.
     ///
     /// This function returns a [`RenderPass`] object which records a single render pass.

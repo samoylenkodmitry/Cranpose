@@ -1,8 +1,8 @@
-use super::*;
+use super::{wgsl::SHAPE_WGSL as SHADER, *};
 
 #[test]
 fn every_built_in_module_validates_for_webgpu() {
-    for (name, source) in wgsl::MODULES {
+    for (name, source) in wgsl::MODULES.into_iter().chain(wgsl::MODULES_WITHOUT_WEBGL) {
         validate_wgsl_module(source).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
@@ -89,28 +89,24 @@ fn shape_shader_validates_for_webgpu_in_every_table_form() {
     if let Err(err) = validate_wgsl_module(SHADER) {
         panic!("shape.wgsl must validate for WebGPU: {err}");
     }
-    if let Err(err) = validate_wgsl_module(&storage_shape_shader()) {
+    if let Err(err) = validate_wgsl_module(&wgsl::storage_shape_wgsl()) {
         panic!("shape.wgsl with storage tables must validate for WebGPU: {err}");
     }
-    if let Err(err) = validate_wgsl_module(&filling_shape_shader()) {
+    if let Err(err) = validate_wgsl_module(&wgsl::filling_shape_wgsl()) {
         panic!("shape.wgsl with storage tables and the arc trig fill must validate: {err}");
     }
 }
 
 #[test]
 fn shape_vertices_receive_every_record_field_from_its_column() {
-    let module = naga::front::wgsl::parse_str(&storage_shape_shader()).unwrap();
+    let module = naga::front::wgsl::parse_str(&wgsl::storage_shape_wgsl()).unwrap();
     for entry_name in [
         "vs_record",
         "vs_record_solid",
         "vs_record_plain_fill",
-        "vs_record_clipped_fill",
         "vs_record_rounded_fill",
         "vs_record_rounded_stroke",
         "vs_record_dithered_fill",
-        "vs_record_slice",
-        "vs_record_gradient_slice",
-        "vs_record_rounded_slice",
         "vs_record_gradient_fill",
         "vs_record_interior",
     ] {
@@ -173,6 +169,11 @@ fn shape_shader_validates_for_webgl() {
         "vs_record_solid",
         "vs_record_dithered_fill",
         "vs_record_gradient_fill",
+        "vs_side",
+        "vs_side_solid",
+        "vs_side_slice",
+        "vs_side_gradient_slice",
+        "vs_side_rounded_slice",
     ] {
         if let Err(err) = validate_glsl_portability(SHADER, entry, ShaderStage::Vertex) {
             panic!("shape.wgsl `{entry}` must lower to GLSL ES 300: {err}");
@@ -249,7 +250,6 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
     for entry_point in [
         "fs_main",
         "fs_solid",
-        "fs_clipped_fill",
         "fs_rounded_fill",
         "fs_rounded_stroke",
         "fs_plain_fill",
@@ -277,15 +277,10 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
          and nothing of the brush"
     );
     assert_eq!(
-        fragment_input_locations(SHADER, "fs_clipped_fill").len(),
-        4,
-        "a clipped fill drawn flat carries its colour, rect, radii and clip"
-    );
-    assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_fill").len(),
         6,
-        "a fill drawn flat under a rounded clip adds the clip's radius and the interior both \
-         distance fields leave whole"
+        "a fill drawn flat under a clip carries its colour, rect, radii, clip, the clip's radius \
+         and the interior both distance fields leave whole"
     );
     assert_eq!(
         fragment_input_locations(SHADER, "fs_rounded_stroke").len(),
@@ -338,9 +333,6 @@ fn shape_shader_declares_the_record_layout_the_recorder_writes() {
 #[test]
 fn the_uniform_chunk_sizes_in_the_shader_match_the_run_store() {
     use crate::run_store::{BRUSH_CHUNK, PLACEMENT_CHUNK, STOP_CHUNK};
-    for (uniform, _) in RUN_TABLE_DECLARATIONS {
-        assert!(SHADER.contains(uniform), "missing `{uniform}`");
-    }
     let words = |record: usize| record / size_of::<[f32; 4]>();
     let brush_words = BRUSH_CHUNK * words(size_of::<cranpose_ui_graphics::BrushRecord>());
     let stop_words = STOP_CHUNK * words(size_of::<cranpose_ui_graphics::GradientStopRecord>());
@@ -352,7 +344,7 @@ fn the_uniform_chunk_sizes_in_the_shader_match_the_run_store() {
 
 #[test]
 fn storage_shaders_index_whole_placements() {
-    let source = storage_shape_shader();
+    let source = wgsl::storage_shape_wgsl();
     assert!(source.contains("var<storage, read> placements: array<Placement>;"));
     assert!(source.contains("return placements[record.placement];"));
     assert!(!source.contains("placement_words"));
@@ -506,7 +498,9 @@ fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() 
     );
     for entry in [
         "mesh_shaded_fs",
+        "mesh_shaded_opaque_fs",
         "mesh_shaded_shadowed_fs",
+        "mesh_shaded_shadowed_opaque_fs",
         "mesh_shaded_shadowed_soft_fs",
         "mesh_shaded_shadowed_soft_masked_fs",
         "mesh_shaded_portal_fs",

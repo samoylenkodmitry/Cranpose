@@ -174,8 +174,8 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             .metrics()
             .expect("focused field publishes handle metrics");
         assert!(
-            metrics.direct_manipulation,
-            "a mouse tap must expose the same direct-manipulation handles"
+            !metrics.direct_manipulation,
+            "a mouse click must keep direct_manipulation off so no touch handles show"
         );
 
         tap_at(&handler, PointerSource::Stylus, at, 2_000);
@@ -185,7 +185,17 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             .expect("focused field publishes handle metrics");
         assert!(
             metrics.direct_manipulation,
-            "a stylus contact must expose the same direct-manipulation handles"
+            "a stylus contact must expose direct-manipulation handles"
+        );
+
+        tap_at(&handler, PointerSource::Unknown, at, 3_000);
+        run_draw();
+        let metrics = controller
+            .metrics()
+            .expect("focused field publishes handle metrics");
+        assert!(
+            !metrics.direct_manipulation,
+            "an unknown pointer source must not trigger touch-only handles"
         );
 
         crate::text_field_focus::clear_focus();
@@ -678,7 +688,7 @@ fn a_mouse_double_click_keeps_the_word_through_its_release_and_a_jitter() {
 
 /// The rects a focused field after `padding(12.0)` draws for its selection
 /// `0..5` or its caret at 5, drawn as the node's draw commands draw them.
-fn padded_field_rects(selection: TextRange) -> Vec<cranpose_ui_graphics::Rect> {
+fn padded_field_rects(selection: TextRange) -> Vec<Rect> {
     use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
 
     let state = TextFieldState::new("hello world");

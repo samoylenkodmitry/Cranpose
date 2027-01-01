@@ -43,6 +43,29 @@ macro_rules! static_framework_wgsl {
     }};
 }
 
+// The text of a whole module that the renderer builds, which no code of an app
+// joins. In a release build of a page its files have short names: the build
+// script reads the names of these files here, and checks each module.
+macro_rules! fixed_module_wgsl {
+    ($($name:literal),+ $(,)?) => {
+        static_framework_wgsl!($($name),+)
+    };
+}
+
+// A text that joins a fixed module at run time.
+macro_rules! fixed_part_wgsl {
+    ($name:literal) => {
+        static_framework_wgsl!($name)
+    };
+}
+
+// The hash of a fixed module whose texts join at run time.
+macro_rules! fixed_module_hash {
+    ($($name:literal),+ $(,)?) => {
+        crate::runtime_shader_source_hash(concat!($(framework_wgsl!($name)),+))
+    };
+}
+
 /// A runtime shader's source: the prelude every runtime shader starts from,
 /// followed by the named framework WGSL files.
 macro_rules! runtime_shader_wgsl {
@@ -65,16 +88,18 @@ macro_rules! runtime_shader_identity {
 
 pub mod alpha_mask;
 mod app_wgsl;
+pub mod backdrop_ink;
 mod blurred_edge_treatment;
 mod brush;
 mod brush_sampler;
 mod color;
 pub mod compositor_backdrop;
 mod content_pool;
+mod dash_walk;
 mod draw_group;
 mod draw_placement;
 mod effect_capture_rect;
-mod float;
+pub mod float;
 mod framework_shader;
 pub mod framework_shaders;
 mod fx_hash;
@@ -89,14 +114,19 @@ pub mod liquid_glass;
 mod liquid_glass_uniforms;
 pub mod liquid_loupe;
 mod liquid_widget_shaders;
+#[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
+pub mod look_program;
+mod mask_tiles;
 mod memory_headroom;
 mod opaque_resting_glass;
 mod path;
+mod path_chains;
 mod path_drawing;
 mod path_fill;
 mod path_recording;
 mod point;
 mod pointer_icon;
+mod polyline_slices;
 mod precompiled_shader;
 mod rare_list;
 mod record;
@@ -109,7 +139,9 @@ mod runtime_shader_uniforms;
 mod shader_warm_up;
 mod shadow;
 mod shape_records;
+mod shape_tables;
 pub mod shared_sort;
+mod slice_side;
 pub mod space;
 mod stroke;
 mod stroke_outline;
@@ -175,6 +207,7 @@ pub use runtime_shader_source::{
 pub use shader_warm_up::*;
 pub use shadow::*;
 pub use shape_records::*;
+pub use slice_side::{SliceSide, slices_of};
 pub use stroke::*;
 pub use substrate_spec::*;
 pub use text_primitive::{TextPrimitive, align_text_block};
