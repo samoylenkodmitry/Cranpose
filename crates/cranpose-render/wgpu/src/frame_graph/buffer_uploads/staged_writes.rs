@@ -133,29 +133,33 @@ impl StagedWrites {
     pub(super) fn end_frame(&mut self) {
         self.finish();
         self.recall();
-        self.window_peak = self.window_peak.max(self.frame_bytes);
-        self.window_frames = self.window_frames.saturating_add(1);
-        if self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
+        self.bulk_phase.end_frame();
+        let written = std::mem::take(&mut self.frame_bytes);
+        let peak = written.max(self.retained_workload);
+        // Even the smallest write needs a whole chunk until its frame completes.
+        if peak <= STAGING_CHUNK_BYTES {
+            if written == 0 {
+                self.belt = None;
+            }
+            return;
+        }
+        if written.saturating_mul(SHRINK_FACTOR) < peak {
             self.belt = None;
-            self.retained_workload = self.frame_bytes;
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else if self.window_frames >= BURST_WINDOW_FRAMES {
-            if self.retained_workload > STAGING_CHUNK_BYTES * 2
-                && self.window_peak.saturating_mul(2) < self.retained_workload
-            {
+            self.retained_workload = written;
+        } else {
+            self.retained_workload = peak;
+            self.window_peak = self.window_peak.max(written);
+            self.window_frames += 1;
+            if self.window_frames < BURST_WINDOW_FRAMES {
+                return;
+            }
+            if peak > STAGING_CHUNK_BYTES * 2 && self.window_peak.saturating_mul(2) < peak {
                 self.belt = None;
                 self.retained_workload = self.window_peak;
-            } else {
-                self.retained_workload = self.retained_workload.max(self.window_peak);
             }
-            self.window_peak = 0;
-            self.window_frames = 0;
-        } else {
-            self.retained_workload = self.retained_workload.max(self.frame_bytes);
         }
-        self.frame_bytes = 0;
-        self.bulk_phase.end_frame();
+        self.window_peak = 0;
+        self.window_frames = 0;
     }
 
     pub(super) fn trim_idle(&mut self) {
