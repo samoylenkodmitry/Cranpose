@@ -202,8 +202,8 @@ impl RuntimeInner {
     }
 
     fn cancel_task(&self, id: u64) {
+        // Its id stays in the order, where the next poll drops it.
         let task = self.tasks.borrow_mut().remove(id);
-        self.task_order.borrow_mut().retain(|queued| *queued != id);
         drop(task);
     }
 

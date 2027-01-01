@@ -18,6 +18,9 @@ use cranpose_ui::{
     Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Spacer, Text, TextStyle,
 };
 
+#[path = "support/bench_case.rs"]
+mod bench_case;
+use bench_case::BenchCase;
 #[path = "support/front_parts.rs"]
 mod front_parts;
 use front_parts::FrontPartsRoot;
@@ -38,12 +41,14 @@ mod recomposed_closures;
 mod replaced_page;
 #[path = "support/reversed_children.rs"]
 mod reversed_children;
+#[path = "support/selected_texts.rs"]
+mod selected_texts;
 #[path = "support/wrapped_texts_resize.rs"]
 mod wrapped_texts_resize;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 use observer_many_states::ObserverManyStates;
 use recomposed_closures::{Captures, ClosuresRoot};
-use replaced_page::{Page, ReplacedPageRoot};
+use replaced_page::ReplacedPageRoot;
 use reversed_children::ReversedChildrenRoot;
 use wrapped_texts_resize::WrappedTextsResize;
 
@@ -61,8 +66,7 @@ const UNORDERED_SLOTS: usize = 3;
 const UNORDERED_GROUPS_PER_SLOT: usize = 32;
 const UNORDERED_HALF: usize = 9;
 const UNORDERED_COUNT: usize = UNORDERED_HALF * 2;
-// The remembered values after the group that enters once, which the insert
-// run of that group parks aside and puts back.
+// The remembered values that the insert run of the entering group parks.
 const PARKED_TAIL: usize = 20_000;
 // Enough remembered values for the entering group to park the tail.
 const ENTERING_VALUES: usize = 24;
@@ -86,8 +90,7 @@ const SOURCE_ROWS: usize = 64;
 // frames so the dense low index passes its spill threshold while the root lives.
 const SPILL_PAGES: usize = 6;
 const SPILL_PAGE_NODES: usize = 600;
-// Old keyed leaves under one parent before each of which a new keyed leaf is
-// prepended in the interleaved-keys case.
+// Old keyed leaves. The interleaved-keys case puts a new one before each.
 const INTERLEAVED_LEAVES: usize = 1024;
 // Individually visited unchanged leaves following one inserted/removed empty
 // group in the single-insert-kept-tail case.
@@ -96,96 +99,6 @@ const KEPT_TAIL_LEAVES: usize = 1024;
 const BLOCK_CHURN_HEAD: usize = 300;
 const BLOCK_CHURN_MID: usize = 200;
 const BLOCK_CHURN_TAIL: usize = 1_500;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BenchCase {
-    LazyMovableScroll,
-    LazyMovableHeavy,
-    LazyContextMenuScroll,
-    MovableParentFlip,
-    MovableChildren,
-    MovableUnorderedDispose,
-    ParkedRunOnce,
-    IdleRecycleFrames,
-    NodeSources,
-    NodeSourcesWide,
-    NodeSourcesAfterSpill,
-    BlockChurn2k,
-    InterleavedKeys,
-    SingleInsertKeptTail,
-    FrontParts { parents: usize, parts: usize },
-    ReversedChildren { parents: usize },
-    ReplacedPage(Page),
-    MovingRows,
-    EqualClosures,
-    ChangedClosures,
-    ObserverManyStates,
-    WrappedTextsResize,
-}
-
-impl BenchCase {
-    const NAMED: [(Self, &'static str); 28] = [
-        (Self::LazyMovableScroll, "lazy_movable_scroll"),
-        (Self::LazyMovableHeavy, "lazy_movable_heavy"),
-        (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
-        (Self::MovableParentFlip, "movable_parent_flip"),
-        (Self::MovableChildren, "movable_children"),
-        (Self::MovableUnorderedDispose, "movable_unordered_dispose"),
-        (Self::ParkedRunOnce, "parked_run_once"),
-        (Self::IdleRecycleFrames, "idle_recycle_frames"),
-        (Self::NodeSources, "node_sources"),
-        (Self::NodeSourcesWide, "node_sources_wide"),
-        (Self::NodeSourcesAfterSpill, "node_sources_after_spill"),
-        (Self::BlockChurn2k, "block_churn_2k"),
-        (Self::InterleavedKeys, "interleaved_keys"),
-        (Self::SingleInsertKeptTail, "single_insert_kept_tail"),
-        (
-            Self::FrontParts {
-                parents: 1,
-                parts: 1,
-            },
-            "front_part",
-        ),
-        (
-            Self::FrontParts {
-                parents: 1,
-                parts: 8,
-            },
-            "front_eight_parts",
-        ),
-        (
-            Self::FrontParts {
-                parents: 64,
-                parts: 8,
-            },
-            "front_panels",
-        ),
-        (Self::ReversedChildren { parents: 1 }, "reversed_children"),
-        (Self::ReversedChildren { parents: 128 }, "reversed_rows"),
-        (Self::ReplacedPage(Page::Parents(256)), "recycled_parents"),
-        (
-            Self::ReplacedPage(Page::Parents(2048)),
-            "recycled_parents_2k",
-        ),
-        (Self::ReplacedPage(Page::Children), "fresh_nodes"),
-        (Self::ReplacedPage(Page::Styles), "type_samples"),
-        (Self::MovingRows, "moving_rows"),
-        (Self::EqualClosures, "equal_closures"),
-        (Self::ChangedClosures, "changed_closures"),
-        (Self::ObserverManyStates, "observer_many_states"),
-        (Self::WrappedTextsResize, "wrapped_texts_resize"),
-    ];
-
-    fn parse(raw: &str) -> Option<Self> {
-        let found = Self::NAMED.into_iter().find(|(_, name)| *name == raw);
-        found.map(|(case, _)| case)
-    }
-
-    fn name(self) -> &'static str {
-        let named = Self::NAMED.into_iter().find(|(case, _)| *case == self);
-        named.expect("each case has a name").1
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
@@ -801,6 +714,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontParts { .. }
         | BenchCase::ReversedChildren { .. }
         | BenchCase::ReplacedPage(_)
+        | BenchCase::SelectedTexts
         | BenchCase::MovingRows
         | BenchCase::MovableChildren
         | BenchCase::EqualClosures
@@ -852,6 +766,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::FrontParts { parents, parts } => FrontPartsRoot(Rc::clone(step), parents, parts),
         BenchCase::ReversedChildren { parents } => ReversedChildrenRoot(Rc::clone(step), parents),
         BenchCase::ReplacedPage(contents) => ReplacedPageRoot(Rc::clone(step), contents),
+        BenchCase::SelectedTexts => selected_texts::SelectedTextsRoot(Rc::clone(step)),
         BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),

@@ -87,7 +87,7 @@ pub(super) fn try_measure_leaf<'a>(
                     let Ok(borrowed) = handle.try_borrow_node() else {
                         return Err(runtime_state);
                     };
-                    pass.context.measure_reads.note_non_reading(node_id);
+                    pass.context.measure_reads.forget(node_id);
                     Some(borrowed.measure_text_node_in(
                         Some(&pass.context),
                         constraints,

@@ -158,6 +158,27 @@ fn a_selection_across_texts_reads_them_in_order_whichever_way_it_was_dragged() {
 }
 
 #[test]
+fn texts_at_one_place_read_in_the_order_they_joined() {
+    in_app(|| {
+        let place = rect(0.0, 0.0, 200.0, LINE);
+        let page = page(&[("first", place), ("second", place), ("third", place)]);
+        let [first, second, third] = [page.keys[0], page.keys[1], page.keys[2]];
+
+        for (anchor, focus) in [
+            (edge(first, 3), edge(third, 2)),
+            (edge(third, 2), edge(first, 3)),
+        ] {
+            select(&page, anchor, focus);
+            assert_eq!(page.registrar.selected_text(), "st\nsecond\nth");
+            assert_near(
+                &page.registrar.highlight(second),
+                &[rect(0.0, 0.0, CHAR * 6.0, LINE)],
+            );
+        }
+    });
+}
+
+#[test]
 fn each_text_highlights_the_part_of_the_selection_it_holds() {
     in_app(|| {
         let page = page(&[

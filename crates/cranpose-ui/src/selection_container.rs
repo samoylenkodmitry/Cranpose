@@ -9,11 +9,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    cmp::Ordering,
     ops::Range,
     rc::{Rc, Weak},
 };
 
-use cranpose_core::MutableState;
+use cranpose_core::{MutableState, collections::map::HashMap};
 use cranpose_foundation::text::{TextRange, next_grapheme_boundary, previous_grapheme_boundary};
 use cranpose_ui_graphics::{
     Point, ProjectiveTransform, Rect, Size, WindowCoordinates, shared_sort,
@@ -117,7 +118,34 @@ struct Selectable {
     geometry: Rc<SelectableGeometry>,
 }
 
+// Where a text stands in the reading order: top to bottom, then left to
+// right, in the order the texts joined where their places tie.
+#[derive(Clone, Copy)]
+struct ReadingPlace {
+    x: f32,
+    y: f32,
+    key: u64,
+}
+
+impl ReadingPlace {
+    fn order(&self, other: &Self) -> Ordering {
+        self.y
+            .total_cmp(&other.y)
+            .then(self.x.total_cmp(&other.x))
+            .then(self.key.cmp(&other.key))
+    }
+}
+
 impl Selectable {
+    fn place(&self) -> ReadingPlace {
+        let Rect { x, y, .. } = self.geometry.rect();
+        ReadingPlace {
+            x,
+            y,
+            key: self.key,
+        }
+    }
+
     fn len(&self) -> usize {
         self.text.text().len()
     }
@@ -176,7 +204,7 @@ type SelectableTextBuilder = fn(
 
 pub(crate) struct RegistrarInner {
     next_key: Cell<u64>,
-    selectables: RefCell<Vec<Selectable>>,
+    selectables: RefCell<HashMap<u64, Selectable>>,
     selection: MutableState<Option<TextSelection>>,
     gesture: RefCell<Weak<SelectionGesture>>,
     attach_text: SelectableTextBuilder,
@@ -226,7 +254,7 @@ impl SelectionRegistrar {
         Self {
             inner: Rc::new(RegistrarInner {
                 next_key: Cell::new(1),
-                selectables: RefCell::new(Vec::new()),
+                selectables: RefCell::default(),
                 selection,
                 gesture: RefCell::default(),
                 attach_text: crate::widgets::selection_container::selectable_text,
@@ -267,20 +295,15 @@ impl SelectionRegistrar {
             options,
             geometry,
         };
-        let mut selectables = self.inner.selectables.borrow_mut();
-        match selectables.iter_mut().find(|held| held.key == key) {
-            Some(held) => *held = entry,
-            None => selectables.push(entry),
-        }
+        let replaced = self.inner.selectables.borrow_mut().insert(key, entry);
+        drop(replaced);
     }
 
     /// The text under `key` left the container; a selection with an end in it
     /// goes with it.
     pub(crate) fn unsubscribe(&self, key: u64) {
-        self.inner
-            .selectables
-            .borrow_mut()
-            .retain(|held| held.key != key);
+        let left = self.inner.selectables.borrow_mut().remove(&key);
+        drop(left);
         let touched = self
             .inner
             .selection
@@ -317,11 +340,7 @@ impl SelectionRegistrar {
     }
 
     pub(crate) fn has_selectable(&self, key: u64) -> bool {
-        self.inner
-            .selectables
-            .borrow()
-            .iter()
-            .any(|held| held.key == key)
+        self.inner.selectables.borrow().contains_key(&key)
     }
 
     pub(crate) fn handle_edges(&self) -> Option<(SelectableHandleEdge, SelectableHandleEdge)> {
@@ -364,24 +383,12 @@ impl SelectionRegistrar {
         let Some(dragged) = self.edge_at(window_pos) else {
             return;
         };
-        let order = self.reading_order();
-        let rank = |edge: SelectionEdge| {
-            order
-                .iter()
-                .position(|key| *key == edge.selectable)
-                .map(|index| (index, edge.offset))
-        };
-        let (Some(drag_rank), Some(first_rank), Some(last_rank)) =
-            (rank(dragged), rank(first), rank(last))
-        else {
-            return;
-        };
         let next = match kind {
             HandleKind::SelectionStart => {
-                let start = if drag_rank < last_rank {
+                let start = if self.edge_order(dragged, last).is_some_and(Ordering::is_lt) {
                     dragged
                 } else {
-                    self.step_edge_backward(&order, last).unwrap_or(first)
+                    self.step_edge_backward(last).unwrap_or(first)
                 };
                 TextSelection {
                     anchor: start,
@@ -389,10 +396,10 @@ impl SelectionRegistrar {
                 }
             }
             HandleKind::SelectionEnd | HandleKind::Cursor => {
-                let end = if drag_rank > first_rank {
+                let end = if self.edge_order(dragged, first).is_some_and(Ordering::is_gt) {
                     dragged
                 } else {
-                    self.step_edge_forward(&order, first).unwrap_or(last)
+                    self.step_edge_forward(first).unwrap_or(last)
                 };
                 TextSelection {
                     anchor: first,
@@ -404,7 +411,7 @@ impl SelectionRegistrar {
         crate::request_render_invalidation();
     }
 
-    fn step_edge_backward(&self, order: &[u64], edge: SelectionEdge) -> Option<SelectionEdge> {
+    fn step_edge_backward(&self, edge: SelectionEdge) -> Option<SelectionEdge> {
         if edge.offset > 0 {
             let offset = self.with_selectable(edge.selectable, |held| {
                 previous_grapheme_boundary(held.text.text(), edge.offset)
@@ -414,6 +421,7 @@ impl SelectionRegistrar {
                 offset,
             });
         }
+        let order = self.reading_order();
         let pos = order.iter().position(|&key| key == edge.selectable)?;
         for &prev_key in order.get(..pos)?.iter().rev() {
             let len = self.with_selectable(prev_key, Selectable::len).unwrap_or(0);
@@ -430,7 +438,7 @@ impl SelectionRegistrar {
         None
     }
 
-    fn step_edge_forward(&self, order: &[u64], edge: SelectionEdge) -> Option<SelectionEdge> {
+    fn step_edge_forward(&self, edge: SelectionEdge) -> Option<SelectionEdge> {
         let len = self.with_selectable(edge.selectable, Selectable::len)?;
         if edge.offset < len {
             let offset = self.with_selectable(edge.selectable, |held| {
@@ -441,6 +449,7 @@ impl SelectionRegistrar {
                 offset,
             });
         }
+        let order = self.reading_order();
         let pos = order.iter().position(|&key| key == edge.selectable)?;
         for &next_key in order.get(pos + 1..)? {
             let next_len = self.with_selectable(next_key, Selectable::len).unwrap_or(0);
@@ -457,27 +466,16 @@ impl SelectionRegistrar {
         None
     }
 
-    /// Keys in reading order: top to bottom, then left to right, in the order
-    /// the texts joined where their places tie.
+    /// Keys in reading order.
     fn reading_order(&self) -> Vec<u64> {
         let selectables = self.inner.selectables.borrow();
-        let mut order: Vec<(u64, Rect)> = selectables
-            .iter()
-            .map(|held| (held.key, held.geometry.rect()))
-            .collect();
-        shared_sort::sort_by(&mut order, |(_, a), (_, b)| {
-            a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
-        });
-        order.into_iter().map(|(key, _)| key).collect()
+        let mut order: Vec<ReadingPlace> = selectables.values().map(Selectable::place).collect();
+        shared_sort::sort_by(&mut order, ReadingPlace::order);
+        order.into_iter().map(|place| place.key).collect()
     }
 
     fn with_selectable<R>(&self, key: u64, read: impl FnOnce(&Selectable) -> R) -> Option<R> {
-        self.inner
-            .selectables
-            .borrow()
-            .iter()
-            .find(|held| held.key == key)
-            .map(read)
+        self.inner.selectables.borrow().get(&key).map(read)
     }
 
     /// The edge a pointer at window point `point` selects to: inside a text,
@@ -487,10 +485,9 @@ impl SelectionRegistrar {
     pub(crate) fn edge_at(&self, point: Point) -> Option<SelectionEdge> {
         let order = self.reading_order();
         let selectables = self.inner.selectables.borrow();
-        let find = |key: u64| selectables.iter().find(|held| held.key == key);
         let row: Vec<&Selectable> = order
             .iter()
-            .filter_map(|key| find(*key))
+            .filter_map(|key| selectables.get(key))
             .filter(|held| {
                 let rect = held.geometry.rect();
                 point.y >= rect.y && point.y <= rect.y + rect.height
@@ -518,7 +515,7 @@ impl SelectionRegistrar {
         }
         let next = order
             .iter()
-            .filter_map(|key| find(*key))
+            .filter_map(|key| selectables.get(key))
             .find(|held| point.y < held.geometry.rect().y);
         if let Some(held) = next {
             return Some(SelectionEdge {
@@ -528,41 +525,48 @@ impl SelectionRegistrar {
         }
         order
             .last()
-            .and_then(|key| find(*key))
+            .and_then(|key| selectables.get(key))
             .map(|held| SelectionEdge {
                 selectable: held.key,
                 offset: held.len(),
             })
     }
 
+    // The place of the text under `key`, without the order of the others:
+    // every text asks for its part of the selection in each frame of a drag.
+    fn place(&self, key: u64) -> Option<ReadingPlace> {
+        self.with_selectable(key, Selectable::place)
+    }
+
+    // How two edges stand in reading order.
+    fn edge_order(&self, edge: SelectionEdge, other: SelectionEdge) -> Option<Ordering> {
+        let (place, other_place) = (self.place(edge.selectable)?, self.place(other.selectable)?);
+        Some(
+            place
+                .order(&other_place)
+                .then(edge.offset.cmp(&other.offset)),
+        )
+    }
+
     /// The selection's two edges in reading order.
     fn ordered(&self, selection: TextSelection) -> Option<(SelectionEdge, SelectionEdge)> {
-        let order = self.reading_order();
-        let rank = |edge: SelectionEdge| {
-            order
-                .iter()
-                .position(|key| *key == edge.selectable)
-                .map(|index| (index, edge.offset))
-        };
-        let (anchor, focus) = (rank(selection.anchor)?, rank(selection.focus)?);
-        Some(if anchor <= focus {
-            (selection.anchor, selection.focus)
+        let TextSelection { anchor, focus } = selection;
+        Some(if self.edge_order(anchor, focus)?.is_le() {
+            (anchor, focus)
         } else {
-            (selection.focus, selection.anchor)
+            (focus, anchor)
         })
     }
 
     /// The bytes of the text under `key` that `selection` covers.
     fn covered(&self, selection: TextSelection, key: u64) -> Option<Range<usize>> {
         let (first, last) = self.ordered(selection)?;
-        let order = self.reading_order();
-        let index = |key: u64| order.iter().position(|held| *held == key);
         let (at, from, to) = (
-            index(key)?,
-            index(first.selectable)?,
-            index(last.selectable)?,
+            self.place(key)?,
+            self.place(first.selectable)?,
+            self.place(last.selectable)?,
         );
-        if at < from || at > to {
+        if at.order(&from).is_lt() || at.order(&to).is_gt() {
             return None;
         }
         let len = self.with_selectable(key, Selectable::len)?;
@@ -617,7 +621,7 @@ impl SelectionRegistrar {
             if index > 0 {
                 text.push('\n');
             }
-            if let Some(held) = selectables.iter().find(|held| held.key == *key) {
+            if let Some(held) = selectables.get(key) {
                 text.push_str(held.text.text());
             }
         }
@@ -647,7 +651,7 @@ impl SelectionRegistrar {
         let mut rest = offset;
         let mut last = None;
         for key in order {
-            let Some(held) = selectables.iter().find(|held| held.key == *key) else {
+            let Some(held) = selectables.get(key) else {
                 continue;
             };
             let text = held.text.text();
