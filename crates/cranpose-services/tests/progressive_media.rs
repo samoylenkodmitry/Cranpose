@@ -508,3 +508,35 @@ fn an_outstanding_save_cannot_keep_a_closed_player_requesting_parts() {
     assert!(is_missing(&reopened, 90 * PART));
     assert_eq!(fresh.next_part(|_| false), Some(90));
 }
+
+// The cache tells the producer of each part that it wrote, on a thread of its own.
+#[test]
+fn a_producer_that_still_hears_of_a_save_cannot_keep_a_closed_player() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let cache = cache(directory.path());
+    let player = cache.open_media(FILM, 128 * PART, PART);
+    let mut network = Network::of(&player);
+    let (entered, in_callback) = std::sync::mpsc::channel();
+    let (leave, left) = std::sync::mpsc::channel::<()>();
+    let first_call = std::sync::Mutex::new(Some(left));
+    network.demand.on_change(move || {
+        let first_call = first_call.lock().expect("the first call").take();
+        if let Some(left) = first_call {
+            entered.send(()).expect("the test waits");
+            left.recv().expect("the test ends the call");
+        }
+    });
+    network.bring(0);
+    in_callback
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the cache wrote the part");
+
+    drop(player);
+    assert!(!network.demand.is_open());
+    let reopened = cache.open_media(FILM, 128 * PART, PART);
+    assert!(
+        reopened.take_demand().is_some(),
+        "the next player has a producer of its own"
+    );
+    leave.send(()).expect("the cache waits");
+}

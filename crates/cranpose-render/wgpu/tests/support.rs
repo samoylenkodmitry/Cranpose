@@ -1296,6 +1296,12 @@ pub(crate) fn pause(wait: Duration) {
     std::thread::sleep(wait);
 }
 
+// Whether the picture is not final yet. A pipeline that a thread builds may land
+// at any time: it ends the wait and asks for a frame. So the wait is read first.
+pub(crate) fn unfinished(renderer: &WgpuRenderer) -> bool {
+    renderer.awaits_pipelines() || renderer.needs_frame_warmup()
+}
+
 // Shows the drawn scene again until the renderer asks for no more frames, as
 // an idle window does while the GPU answers its kept-pixel read-backs. The
 // answer takes as long as the machine is busy, so only the deadline bounds it.

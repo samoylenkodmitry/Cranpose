@@ -309,9 +309,7 @@ fn needs_frame_warmup_reads_present_thread_atomic() {
     // Frames ask for the next one until the pipelines they drew stand-ins
     // for have landed and the shadow cache stops missing.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while (renderer.needs_frame_warmup()
-        || renderer.awaits_pipelines()
-        || renderer.frame_warmup_due_in().is_some())
+    while (support::unfinished(&renderer) || renderer.frame_warmup_due_in().is_some())
         && Instant::now() < deadline
     {
         if renderer.needs_frame_warmup() {
