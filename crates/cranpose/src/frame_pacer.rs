@@ -820,8 +820,10 @@ impl FramePacer {
 }
 
 // How long after the compositor took a frame its GPU work may end for the
-// display to show it all the same. The Mi TV Stick and a Mate 20 X show one that
-// ends 10 ms after it. On the Stick the gauntlet's frames end up to 3 ms after it.
+// display to show it all the same. Of the frames that ended 4 to 10 ms after it
+// with one queued, the Mi TV Stick showed 1349 of 1352 in time and a Mate 20 X
+// 301 of 305. The gauntlet's hold on the Stick lasts 3.5 s with a quarter of a
+// period, 7.6 s with none and 3.1 s with a half.
 fn late_but_shown_ns(vsync_period_ns: i64) -> i64 {
     vsync_period_ns / 4
 }
