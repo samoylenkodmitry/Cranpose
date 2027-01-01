@@ -123,6 +123,7 @@ impl ProgressiveMedia {
         state.cursors = Cursors::default();
         state.demanded = false;
         state.failure = None;
+        drop(state);
         Self(readers)
     }
 
