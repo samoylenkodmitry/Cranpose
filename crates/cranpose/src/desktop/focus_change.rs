@@ -21,6 +21,8 @@ impl From<bool> for FocusChange {
 pub(super) fn on_primary_focus(app: &mut AppShell<WgpuRenderer>, change: impl Into<FocusChange>) {
     match change.into() {
         FocusChange::Gained => {
+            #[cfg(target_os = "macos")]
+            crate::apple::notifier::activated();
             app.set_active_root(RootId::Primary);
             app.refresh_pointer_icon();
         }

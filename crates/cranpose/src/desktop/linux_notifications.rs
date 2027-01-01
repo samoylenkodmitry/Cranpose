@@ -71,7 +71,7 @@ impl Notifier for LinuxNotifications {
     }
     fn cancel(&self, id: &str) {
         if let Some(Some(send)) = self.events.get() {
-            let _ = send.send(Event::Cancel(id.to_owned()));
+            drop(send.send(Event::Cancel(id.to_owned())));
         }
     }
 }
@@ -79,7 +79,7 @@ impl Notifier for LinuxNotifications {
 impl Drop for LinuxNotifications {
     fn drop(&mut self) {
         if let Some(Some(send)) = self.events.get() {
-            let _ = send.send(Event::Stop);
+            drop(send.send(Event::Stop));
         }
     }
 }
