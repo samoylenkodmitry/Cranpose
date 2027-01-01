@@ -19,6 +19,7 @@ impl MediaDownload {
         for part in refused {
             shared.cache.save(shared, part);
         }
+        media.0.notify();
         Self(media)
     }
 
@@ -32,5 +33,6 @@ impl MediaDownload {
 impl Drop for MediaDownload {
     fn drop(&mut self) {
         self.0.shared().lock().downloads -= 1;
+        self.0.0.notify();
     }
 }

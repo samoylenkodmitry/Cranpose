@@ -231,8 +231,10 @@ static SCREEN_CAPTURE_EVENTS: OnceLock<Mutex<Vec<ScreenCaptureEvent>>> = OnceLoc
 static SCREEN_CAPTURE_CHANGES: AtomicU64 = AtomicU64::new(0);
 static SCREEN_CAPTURE_SUBSCRIBERS: Mutex<Vec<(u64, EventSender<ScreenCaptureEvent>)>> =
     Mutex::new(Vec::new());
-static SCREEN_FRAME_SUBSCRIBERS: Mutex<Vec<(u64, EventSender<Arc<ScreenFrame>>)>> =
-    Mutex::new(Vec::new());
+type FrameCallback = Arc<dyn Fn(Arc<ScreenFrame>) + Send + Sync>;
+type FrameListeners = Vec<(u64, FrameCallback)>;
+static SCREEN_FRAME_SUBSCRIBERS: std::sync::LazyLock<Mutex<Arc<FrameListeners>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Arc::default()));
 static LATEST_SCREEN_FRAME: OnceLock<Mutex<Option<Arc<ScreenFrame>>>> = OnceLock::new();
 static NEXT_SUBSCRIBER: ProcessIds = ProcessIds::starting_at(1);
 
@@ -363,14 +365,13 @@ pub fn latest_screen_frame() -> Option<Arc<ScreenFrame>> {
 pub fn publish_screen_frame(frame: ScreenFrame) {
     let shared = Arc::new(frame);
     *frame_slot().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&shared));
-    let senders: Vec<EventSender<Arc<ScreenFrame>>> = SCREEN_FRAME_SUBSCRIBERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .map(|(_, sender)| sender.clone())
-        .collect();
-    for sender in senders {
-        sender.send(Arc::clone(&shared));
+    let listeners = Arc::clone(
+        &SCREEN_FRAME_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    for (_, notify) in listeners.iter() {
+        notify(Arc::clone(&shared));
     }
 }
 
@@ -437,6 +438,22 @@ pub fn rememberScreenCaptureEvents() -> EventStream<ScreenCaptureEvent> {
     })
 }
 
+/// Registers a callback for future frames without a composition. The capture
+/// thread invokes the callback after updating [`latest_screen_frame`]. Forward
+/// heavy work to the consumer. Dropping the observer removes the registration.
+/// A callback already in flight may still finish.
+#[must_use]
+pub fn observe_screen_frames(
+    observer: impl Fn(Arc<ScreenFrame>) + Send + Sync + 'static,
+) -> ScreenFrameObserver {
+    let id = NEXT_SUBSCRIBER.next();
+    let mut listeners = SCREEN_FRAME_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::make_mut(&mut listeners).push((id, Arc::new(observer)));
+    ScreenFrameObserver(id)
+}
+
 /// Remembers a stream of live [`ScreenFrame`]s produced while a screen capture
 /// stream is active. Collect it with [`cranpose_core::CollectEvents`], or read
 /// [`latest_screen_frame`] inside an encoder/preview loop to skip intermediate
@@ -445,12 +462,9 @@ pub fn rememberScreenCaptureEvents() -> EventStream<ScreenCaptureEvent> {
 #[track_caller]
 pub fn rememberScreenFrames() -> EventStream<Arc<ScreenFrame>> {
     cranpose_core::rememberEventStream((), |sender| {
-        let id = NEXT_SUBSCRIBER.next();
-        SCREEN_FRAME_SUBSCRIBERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((id, sender));
-        FrameSubscription(id)
+        observe_screen_frames(move |frame| {
+            sender.send(frame);
+        })
     })
 }
 
@@ -465,14 +479,19 @@ impl Drop for EventSubscription {
     }
 }
 
-struct FrameSubscription(u64);
+/// Keeps a screen frame callback registered until drop.
+pub struct ScreenFrameObserver(u64);
 
-impl Drop for FrameSubscription {
+impl Drop for ScreenFrameObserver {
     fn drop(&mut self) {
-        SCREEN_FRAME_SUBSCRIBERS
+        let mut listeners = SCREEN_FRAME_SUBSCRIBERS
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(id, _)| *id != self.0);
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = listeners.iter().position(|(id, _)| *id == self.0) {
+            let removed = Arc::make_mut(&mut listeners).remove(index);
+            drop(listeners);
+            drop(removed);
+        }
     }
 }
 

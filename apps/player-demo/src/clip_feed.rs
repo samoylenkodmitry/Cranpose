@@ -30,10 +30,13 @@ const DEPTH: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
 const REPORT_EVERY: Duration = Duration::from_secs(1);
 
-fn clip_bytes(codec: VideoCodec) -> &'static [u8] {
+fn clip_bytes(codec: VideoCodec) -> Result<&'static [u8], DecoderError> {
     match codec {
-        VideoCodec::Hevc => HEVC_CLIP,
-        VideoCodec::H264 | VideoCodec::Av1 | VideoCodec::Vp9 => H264_CLIP,
+        VideoCodec::Hevc => Ok(HEVC_CLIP),
+        VideoCodec::H264 => Ok(H264_CLIP),
+        VideoCodec::Vp8 | VideoCodec::Av1 | VideoCodec::Vp9 => Err(DecoderError::Configure(
+            format!("No bundled clip for {codec:?}"),
+        )),
     }
 }
 
@@ -53,9 +56,12 @@ pub(crate) fn start(
     codec: VideoCodec,
     rate: u32,
 ) -> Result<(FeedThread, DecodedFrames), DecoderError> {
+    let clip = clip_bytes(codec)?;
     let decoder = open_decoder(codec)?;
     let frames = decoder.frames();
-    let feed = FeedThread::spawn("clip-feed", move |stop| play(codec, rate, decoder, stop));
+    let feed = FeedThread::spawn("clip-feed", move |stop| {
+        play(codec, clip, rate, decoder, stop);
+    });
     Ok((feed, frames))
 }
 
@@ -66,9 +72,10 @@ pub(crate) async fn run_async(
     rate: u32,
     on_frames: impl FnOnce(DecodedFrames),
 ) -> Result<(), DecoderError> {
+    let clip = clip_bytes(codec)?;
     let mut decoder = open_decoder(codec)?;
     on_frames(decoder.frames());
-    let units = split_access_units(codec, clip_bytes(codec));
+    let units = split_access_units(codec, clip);
     let step = Duration::from_secs(1) / rate;
     let mut index = 0_u64;
     loop {
@@ -91,8 +98,8 @@ pub(crate) async fn run_async(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn play(codec: VideoCodec, rate: u32, mut decoder: VideoDecoder, stop: &AtomicBool) {
-    let units = split_access_units(codec, clip_bytes(codec));
+fn play(codec: VideoCodec, clip: &[u8], rate: u32, mut decoder: VideoDecoder, stop: &AtomicBool) {
+    let units = split_access_units(codec, clip);
     let step = Duration::from_secs(1) / rate;
     let started = Instant::now();
     let mut reported = Instant::now();

@@ -253,7 +253,8 @@ fn classify(codec: VideoCodec, nal: &[u8]) -> Kind {
             10..=12 => Kind::Skipped,
             _ => Kind::Other,
         },
-        VideoCodec::Hevc | VideoCodec::Av1 | VideoCodec::Vp9 => match (header >> 1) & 0x3f {
+        VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1 => Kind::Other,
+        VideoCodec::Hevc => match (header >> 1) & 0x3f {
             kind @ 0..=31 => Kind::Slice {
                 // Slices of random access pictures
                 key: (16..=23).contains(&kind),

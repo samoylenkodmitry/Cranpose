@@ -1,6 +1,8 @@
 //! Native toast delivery for the desktop shell. The operating system owns the
 //! reply editor and passes its value to the activation callback.
+pub(crate) mod activation;
 mod content;
+mod routes;
 
 use std::{
     collections::BTreeMap,
@@ -24,13 +26,19 @@ use windows::{
 
 use self::content::Actions;
 
-type Visible = Mutex<BTreeMap<String, ToastNotification>>;
+struct VisibleToast {
+    toast: ToastNotification,
+    route: Option<String>,
+}
+
+type Visible = Mutex<BTreeMap<String, VisibleToast>>;
 
 struct WindowsNotifications {
     notifier: ToastNotifier,
     explicit_id: Option<HSTRING>,
     sounds: Option<PathBuf>,
     visible: Arc<Visible>,
+    activation: OnceLock<bool>,
 }
 
 // Desktop applications that never use notifications need no registry entry.
@@ -89,84 +97,126 @@ fn desktop_id() -> Result<HSTRING> {
 
 impl WindowsNotifications {
     fn open() -> Result<Self> {
-        let (notifier, explicit_id) = match ToastNotificationManager::CreateToastNotifier() {
-            Ok(notifier) => (notifier, None),
-            Err(_) => {
-                let id = desktop_id()?;
-                (
-                    ToastNotificationManager::CreateToastNotifierWithId(&id)?,
-                    Some(id),
-                )
-            }
+        let (notifier, explicit_id) = if windows::ApplicationModel::Package::Current().is_ok()
+            || application_id().is_none()
+        {
+            (ToastNotificationManager::CreateToastNotifier()?, None)
+        } else {
+            let id = desktop_id()?;
+            (
+                ToastNotificationManager::CreateToastNotifierWithId(&id)?,
+                Some(id),
+            )
         };
         Ok(Self {
             notifier,
             explicit_id,
             sounds: local_folder().ok(),
             visible: Arc::default(),
+            activation: OnceLock::new(),
         })
     }
 
     fn post(&self, request: &NotifyRequest) -> Result<()> {
         let actions = Actions::new(request);
-        let document = actions.document(request, self.sounds.as_deref())?;
-        let toast = ToastNotification::CreateToastNotification(&document)?;
         let key = sha256_hex(request.id.as_bytes());
-        let (tag, group) = identifiers(&key);
+        let route = if self.activation.get() == Some(&true) {
+            let route = routes::save(&key, &actions);
+            if route.is_none() {
+                // A live-only replacement must also retire a previous launch route.
+                routes::cancel(&key);
+            }
+            route
+        } else {
+            None
+        };
+        let result = self.show(request, actions, &key, route.as_deref());
+        if result.is_err()
+            && let Some(route) = route
+        {
+            routes::dismiss(&route);
+        }
+        result
+    }
+
+    fn show(
+        &self,
+        request: &NotifyRequest,
+        actions: Actions,
+        key: &str,
+        route: Option<&str>,
+    ) -> Result<()> {
+        let document = actions.document(request, self.sounds.as_deref(), route)?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        let (tag, group) = identifiers(key);
         toast.SetTag(&tag)?;
         toast.SetGroup(&group)?;
-        let pending = Pending::new(&self.visible, &key);
+        self.subscribe(&toast, actions, key)?;
+        let previous = self
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key.to_owned(),
+                VisibleToast {
+                    toast: toast.clone(),
+                    route: route.map(str::to_owned),
+                },
+            );
+        if let Some(old) = previous.and_then(|entry| entry.route) {
+            routes::dismiss(&old);
+        }
+        if let Err(error) = self.notifier.Show(&toast) {
+            Pending::new(&self.visible, key).dismiss(Some(&toast));
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn subscribe(&self, toast: &ToastNotification, actions: Actions, key: &str) -> Result<()> {
+        let pending = Pending::new(&self.visible, key);
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
             move |sender, args| {
-                if pending.finish(sender.as_ref()) {
+                if let Some(entry) = pending.finish(sender.as_ref()) {
                     let args = args.ok()?.cast::<ToastActivatedEventArgs>()?;
-                    actions.activate(&args)?;
+                    actions.activate(&args, entry.route.as_deref())?;
                 }
                 Ok(())
             },
         ))?;
-        let pending = Pending::new(&self.visible, &key);
+        let pending = Pending::new(&self.visible, key);
         toast.Dismissed(&TypedEventHandler::<
             ToastNotification,
             ToastDismissedEventArgs,
         >::new(move |sender, args| {
             // A banner timeout can leave the same actions in Notification Center.
             if args.ok()?.Reason()? != ToastDismissalReason::TimedOut {
-                pending.finish(sender.as_ref());
+                pending.dismiss(sender.as_ref());
             }
             Ok(())
         }))?;
-        let pending = Pending::new(&self.visible, &key);
+        let pending = Pending::new(&self.visible, key);
         toast.Failed(
             &TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(move |sender, _| {
-                if pending.finish(sender.as_ref()) {
+                if pending.dismiss(sender.as_ref()) {
                     log::warn!("Windows could not deliver a notification");
                 }
                 Ok(())
             }),
         )?;
-        let previous = self
-            .visible
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), toast.clone());
-        drop(previous);
-        if let Err(error) = self.notifier.Show(&toast) {
-            Pending::new(&self.visible, &key).finish(Some(&toast));
-            return Err(error);
-        }
         Ok(())
     }
 
     fn remove(&self, id: &str) -> Result<()> {
         let key = sha256_hex(id.as_bytes());
+        routes::cancel(&key);
         let current = self
             .visible
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
         if let Some(toast) = current
-            && let Err(error) = self.notifier.Hide(&toast)
+            && let Err(error) = self.notifier.Hide(&toast.toast)
         {
             log::debug!("Windows notification already hidden: {error}");
         }
@@ -199,21 +249,49 @@ impl Pending {
         }
     }
 
-    fn finish(&self, sender: Option<&ToastNotification>) -> bool {
-        let (Some(visible), Some(sender)) = (self.visible.upgrade(), sender) else {
+    fn finish(&self, sender: Option<&ToastNotification>) -> Option<VisibleToast> {
+        let visible = self.visible.upgrade()?;
+        let mut entries = visible.lock().unwrap_or_else(PoisonError::into_inner);
+        if &entries.get(&self.key)?.toast != sender? {
+            return None;
+        }
+        entries.remove(&self.key)
+    }
+
+    fn dismiss(&self, sender: Option<&ToastNotification>) -> bool {
+        let Some(entry) = self.finish(sender) else {
             return false;
         };
-        let mut visible = visible.lock().unwrap_or_else(PoisonError::into_inner);
-        if visible.get(&self.key) != Some(sender) {
-            return false;
+        if let Some(route) = entry.route {
+            routes::dismiss(&route);
         }
-        let removed = visible.remove(&self.key);
-        drop(visible);
-        removed.is_some()
+        true
     }
 }
 
 impl Notifier for WindowsHost {
+    fn set_categories(&self, _groups: &[cranpose_services::NotificationCategory]) {
+        let Some(host) = self.service() else {
+            return;
+        };
+        if let Some(id) = &host.explicit_id {
+            host.activation.get_or_init(|| {
+                match activation::register(&id.to_string(), Arc::downgrade(&host.visible)) {
+                    Ok(()) => {
+                        if let Err(error) = routes::prune(id) {
+                            log::debug!("Windows notification history unavailable: {error}");
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        log::warn!("Windows notification relaunch unavailable: {error}");
+                        false
+                    }
+                }
+            });
+        }
+    }
+
     fn supported(&self) -> bool {
         self.service().is_some()
     }

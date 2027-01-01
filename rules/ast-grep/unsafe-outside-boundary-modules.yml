@@ -187,6 +187,7 @@ ignores:
   - crates/cranpose/src/web/heap.rs
   - crates/cranpose/src/desktop/windows_cursor.rs
   - crates/cranpose/src/desktop/windows_menu.rs
+  - crates/cranpose/src/desktop/windows_notifications/activation.rs
   - crates/cranpose/src/desktop/windows_screen_capture.rs
   - crates/cranpose/src/desktop/windows_text_menu.rs
   - crates/cranpose/src/desktop/x11_compose_table.rs

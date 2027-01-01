@@ -81,7 +81,7 @@ pub(crate) mod windows_menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_network;
 #[cfg(target_os = "windows")]
-mod windows_notifications;
+pub(crate) mod windows_notifications;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
 mod windows_screen_capture;
 #[cfg(all(feature = "speech", target_os = "windows"))]

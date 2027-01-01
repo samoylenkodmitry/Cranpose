@@ -92,6 +92,12 @@ impl DnsLookupHandle {
 
 /// A non-blocking TCP stream connection.
 pub trait TcpConnection: Send {
+    /// Registers a wakeup for connection completion, reads, writes and closure.
+    /// Implementations without readiness support return [`SocketError::Unsupported`].
+    fn on_ready(&mut self, _listener: SocketReadyListener) -> Result<(), SocketError> {
+        Err(SocketError::Unsupported)
+    }
+
     /// Advances the connection handshake. Returns `Ok(false)` while still
     /// connecting and `Ok(true)` once connected.
     fn poll_connect(&mut self) -> Result<bool, SocketError>;
@@ -133,6 +139,21 @@ impl TcpStreamHandle {
         self.inner.poll_connect()
     }
 
+    /// Registers one edge-triggered listener for the lifetime of this stream.
+    /// The native backend requires the `tcp-events` feature. A signal means
+    /// connection, read or write progress may be possible. It can also mean EOF.
+    ///
+    /// Register before the first I/O attempt. The callback should wake the owner
+    /// without blocking. The owner rechecks the connection and drains pending
+    /// work until [`SocketError::WouldBlock`]. Signals may coalesce. Dropping the
+    /// stream cancels registration. A callback already in progress may finish.
+    pub fn on_ready(
+        &mut self,
+        callback: impl Fn(Result<(), SocketError>) + Send + 'static,
+    ) -> Result<(), SocketError> {
+        self.inner.on_ready(SocketReadyListener::new(callback))
+    }
+
     /// Reads available bytes into `buf`. Returns `Err(SocketError::WouldBlock)`
     /// when no data is ready and `Ok(0)` on clean EOF.
     pub fn try_read(&mut self, buf: &mut [u8]) -> Result<usize, SocketError> {
@@ -161,16 +182,19 @@ impl TcpStreamHandle {
     }
 }
 
-/// A nonblocking signal for the owner of a UDP socket.
-pub struct UdpReadListener(Box<dyn Fn(Result<(), SocketError>) + Send>);
+/// Wakeup callback for a socket that may be ready for I/O.
+pub struct SocketReadyListener(Box<dyn Fn(Result<(), SocketError>) + Send>);
 
-impl UdpReadListener {
+/// A readiness listener for incoming datagrams.
+pub type UdpReadListener = SocketReadyListener;
+
+impl SocketReadyListener {
     /// Wraps a callback that wakes the socket owner.
     pub fn new(callback: impl Fn(Result<(), SocketError>) + Send + 'static) -> Self {
         Self(Box::new(callback))
     }
 
-    /// Signals possible data or a terminal failure of the event source.
+    /// Signals possible I/O progress or a terminal failure of the event source.
     pub fn notify(&self, event: Result<(), SocketError>) {
         (self.0)(event);
     }

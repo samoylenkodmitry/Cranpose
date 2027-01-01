@@ -34,6 +34,26 @@ pub struct ProgressiveMedia(Arc<Readers>);
 // own this group, so a queued write cannot extend a network request.
 struct Readers {
     media: Arc<Shared>,
+    changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Readers {
+    fn notify(&self) {
+        let callback = self
+            .changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        self.notify();
+    }
 }
 
 pub(super) struct Shared {
@@ -118,6 +138,7 @@ impl ProgressiveMedia {
         }
         let readers = Arc::new(Readers {
             media: Arc::clone(&shared),
+            changed: Mutex::default(),
         });
         state.readers = Arc::downgrade(&readers);
         state.cursors = Cursors::default();
@@ -233,6 +254,7 @@ impl Shared {
         let deadline = Instant::now() + patience;
         let mut state = self.lock();
         state.cursors.follow(offset, self.grid);
+        let mut requested = false;
         loop {
             if let Some(bytes) = state.fresh.get(&part) {
                 out.copy_from_slice(&bytes[within..within + len]);
@@ -257,6 +279,14 @@ impl Shared {
             if let Some(reason) = &state.failure {
                 return Err(io::Error::other(reason.clone()));
             }
+            if !requested {
+                requested = true;
+                drop(state);
+                self.notify_demand();
+                state = self.lock();
+                // The producer may have supplied the bytes during the callback.
+                continue;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -268,7 +298,11 @@ impl Shared {
                 .0;
         }
         state.cursors.advance(offset, len as u64);
+        let next = len as u64 == rest && !state.whole;
         drop(state);
+        if next {
+            self.notify_demand();
+        }
         Ok(len)
     }
 
@@ -334,6 +368,7 @@ impl Shared {
             }
         }
         self.arrived.notify_all();
+        self.notify_demand();
         true
     }
 
@@ -373,9 +408,17 @@ impl Shared {
         state.whole
     }
 
+    fn notify_demand(&self) {
+        let readers = self.lock().readers.upgrade();
+        if let Some(readers) = readers {
+            readers.notify();
+        }
+    }
+
     fn fail(&self, reason: String) {
         self.lock().failure = Some(reason);
         self.arrived.notify_all();
+        self.notify_demand();
     }
 }
 

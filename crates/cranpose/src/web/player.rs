@@ -867,6 +867,7 @@ fn probe_web_capabilities() -> PlayerCapabilities {
     let codec_probes = [
         (VideoCodec::H264, "video/mp4; codecs=\"avc1.640028\""),
         (VideoCodec::Hevc, "video/mp4; codecs=\"hvc1.1.6.L93.B0\""),
+        (VideoCodec::Vp8, "video/webm; codecs=\"vp8\""),
         (VideoCodec::Vp9, "video/webm; codecs=\"vp09.00.10.08\""),
         (VideoCodec::Av1, "video/mp4; codecs=\"av01.0.04M.08\""),
     ];

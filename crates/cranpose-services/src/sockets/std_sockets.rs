@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-#[cfg(feature = "udp-events")]
+#[cfg(any(feature = "udp-events", feature = "tcp-events"))]
 mod readiness;
 
 use parking_lot::Mutex;
@@ -67,8 +67,12 @@ impl SocketProvider for StdSocketProvider {
             Err(err) => return Err(SocketError::ConnectFailed(err.to_string())),
         };
         let stream: TcpStream = socket.into();
+        #[cfg(feature = "tcp-events")]
+        let stream = mio::net::TcpStream::from_std(stream);
         let peer = connected.then_some(addr);
         Ok(TcpStreamHandle::new(StdTcpConnection {
+            #[cfg(feature = "tcp-events")]
+            readiness: None,
             stream,
             connected,
             peer,
@@ -120,6 +124,11 @@ impl DnsLookup for StdDnsLookup {
 }
 
 struct StdTcpConnection {
+    #[cfg(feature = "tcp-events")]
+    readiness: Option<readiness::Subscription>,
+    #[cfg(feature = "tcp-events")]
+    stream: mio::net::TcpStream,
+    #[cfg(not(feature = "tcp-events"))]
     stream: TcpStream,
     connected: bool,
     peer: Option<SocketAddr>,
@@ -135,6 +144,16 @@ impl StdTcpConnection {
 }
 
 impl TcpConnection for StdTcpConnection {
+    #[cfg(feature = "tcp-events")]
+    fn on_ready(&mut self, listener: super::SocketReadyListener) -> Result<(), SocketError> {
+        readiness::subscribe(
+            &mut self.readiness,
+            &mut self.stream,
+            mio::Interest::READABLE | mio::Interest::WRITABLE,
+            listener,
+        )
+    }
+
     fn poll_connect(&mut self) -> Result<bool, SocketError> {
         if self.connected {
             return Ok(true);
@@ -216,14 +235,12 @@ struct StdUdpSocket {
 impl UdpSocket for StdUdpSocket {
     #[cfg(feature = "udp-events")]
     fn on_readable(&mut self, listener: super::UdpReadListener) -> Result<(), SocketError> {
-        if self.readiness.is_some() {
-            return Err(SocketError::Io("UDP listener already registered".into()));
-        }
-        self.readiness = Some(readiness::Subscription::install(
+        readiness::subscribe(
+            &mut self.readiness,
             &mut self.socket,
+            mio::Interest::READABLE,
             listener,
-        )?);
-        Ok(())
+        )
     }
 
     fn try_send_to(&mut self, data: &[u8], addr: SocketAddr) -> Result<usize, SocketError> {

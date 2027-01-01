@@ -224,7 +224,7 @@ impl Backend {
 
     pub(super) fn submit(&mut self, unit: AccessUnit<'_>) -> Result<(), DecoderError> {
         let pts_us = self.admission.check(&unit)?;
-        if !matches!(self.codec_kind, VideoCodec::Av1 | VideoCodec::Vp9) {
+        if self.codec_kind.uses_annex_b() {
             self.nals.parse(self.codec_kind, unit.data);
             if let Some(sps) = self.nals.sequence_parameter_set(unit.data)
                 && let Some(meta) = StreamMetadata::parse_sps(self.codec_kind, sps)
