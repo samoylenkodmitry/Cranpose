@@ -160,6 +160,38 @@ fn render_keyed_batch(
 }
 
 #[test]
+fn replacing_a_page_keeps_a_child_in_the_middle_of_the_new_order() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let key = location_key(file!(), line!(), column!());
+    let counters = ReuseCounters::new();
+    let mut page = |order: &[u64]| {
+        let mut batch = None;
+        composition
+            .render(key, || {
+                batch = Some(render_keyed_batch(order, "", None, &counters));
+            })
+            .expect("render the next page");
+        let (parent, children) = batch.expect("rendered page");
+        assert_eq!(applier_children(&mut composition, parent), children);
+        for &child in &children {
+            assert_eq!(
+                composition
+                    .applier_mut()
+                    .get_ref(child)
+                    .expect("live child")
+                    .parent(),
+                Some(parent)
+            );
+        }
+        children
+    };
+    page(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let next = page(&[19, 18, 17, 16, 15, 14, 13, 12, 11, 10]);
+    let mixed = page(&[20, 21, 22, 23, 24, 19, 25, 26, 27, 28]);
+    assert_eq!(mixed[5], next[0]);
+}
+
+#[test]
 fn emit_in_place_reuse_handles_unmoved_moved_and_recycled_nodes() {
     let mut composition = Composition::new(MemoryApplier::new());
     let runtime = composition.runtime_handle();

@@ -283,16 +283,33 @@ fn release_missing_children(
     if current.is_empty() {
         return Ok(());
     }
-    let mut expected = ChildList::from_slice(expected);
-    expected.sort_unstable();
+    // A page of fresh nodes can lie wholly above or below the old page.
+    // Only overlapping ranges need a list for the membership checks.
+    let mut candidates = ChildList::new();
+    if !separate_ranges(current, expected) {
+        candidates.extend_from_slice(expected);
+        candidates.sort_unstable();
+    }
     for &child_id in current.iter().rev() {
-        if expected.binary_search(&child_id).is_err() {
+        if candidates.binary_search(&child_id).is_err() {
             note_structural("detach", parent_id, child_id);
             release_child(applier, parent_id, child_id)?;
             defer_child_cleanup(applier, child_id, deferred_cleanup);
         }
     }
     Ok(())
+}
+
+fn separate_ranges(a: &[NodeId], b: &[NodeId]) -> bool {
+    let (lower, higher) = if a.first() < b.first() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    lower
+        .iter()
+        .max()
+        .is_none_or(|last| higher.iter().all(|id| id > last))
 }
 
 // Both lists without the children that they start and end with alike.
