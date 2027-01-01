@@ -62,6 +62,7 @@ mod ray_pointer_test;
 mod relayout_hit_test;
 mod remember_keyed_test;
 mod render_invalidation_test;
+mod reveal_through_layers_test;
 mod robot_input;
 mod scene_facing;
 mod scope_reads_test;

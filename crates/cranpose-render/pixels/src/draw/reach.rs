@@ -1,13 +1,15 @@
 //! Where the items of a raster scene reach: the pixels each can draw in a
 //! window, and whether one paints the whole window over.
 
-use cranpose_ui_graphics::{CornerRadii, Rect, whole};
+use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
     ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, image_rect,
-    paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
+    paints_opaque, place_shape, placed_shadow, rounded_holds, snap_delta_for_anchor,
+    text_raster_rect,
 };
 use crate::{
+    backdrop::BackdropWork,
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
 };
@@ -28,14 +30,13 @@ impl RasterScene {
                 Some(draw.shape.bounds().translate(snap.x, snap.y))
             }
             RenderItem::Text(_) => None,
-            RenderItem::BackdropBlur(index) => Some(self.backdrop_blurs[index].rect),
+            RenderItem::Backdrop(index) => Some(self.backdrops[index].rect),
         }
     }
 
     /// Whether `item` paints every pixel of `window` with opaque bytes: an
     /// opaque solid fill whose clipped bounds hold the window and, when
-    /// rounded, whose shape holds the window's corner pixels, and so every
-    /// pixel between them, the shape being convex.
+    /// rounded, whose corners leave the window's pixels whole.
     pub(super) fn covers_window(&self, item: RenderItem, window: ClipBounds) -> bool {
         let RenderItem::Shape(index) = item else {
             return false;
@@ -51,23 +52,34 @@ impl RasterScene {
         else {
             return false;
         };
-        if clip_rect_to_window(rect, draw.clip, window) != Some(window) {
-            return false;
-        }
-        radii.is_none_or(|radii| {
-            let (left, right) = (window.min_x as f32 + 0.5, window.max_x as f32 - 0.5);
-            let (top, bottom) = (window.min_y as f32 + 0.5, window.max_y as f32 - 0.5);
-            // Between the corners on either axis, every pixel the rect covers
-            // lies inside it: no corner needs a test.
-            let between_columns = left >= rect.x + radii.top_left.max(radii.bottom_left)
-                && right <= rect.x + rect.width - radii.top_right.max(radii.bottom_right);
-            let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
-                && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
-            between_columns
-                || between_rows
-                || [(left, top), (right, top), (left, bottom), (right, bottom)]
-                    .into_iter()
-                    .all(|(x, y)| point_in_resolved_rounded_rect(x, y, rect, &radii))
+        clip_rect_to_window(rect, draw.clip, window) == Some(window)
+            && radii.is_none_or(|radii| rounded_holds(rect, &radii, window))
+    }
+
+    // The place in the order of the last item that covers `window` and that no
+    // round corners cut there. Out of line: most scenes have no round clip.
+    #[inline(never)]
+    pub(super) fn last_cover_past_corners(
+        &self,
+        reach: &[Option<ClipBounds>],
+        window: ClipBounds,
+    ) -> Option<usize> {
+        // How many corners that cut the window lie around the item.
+        let mut around = 0_usize;
+        self.order.iter().zip(reach).rposition(|(&item, bounds)| {
+            if let RenderItem::Backdrop(index) = item {
+                let draw = &self.backdrops[index];
+                match draw.work {
+                    BackdropWork::Blur { .. } => {}
+                    _ if bounds.is_none() || draw.bounds(window).is_none() => {}
+                    BackdropWork::KeepOutside => around -= 1,
+                    BackdropWork::PutBackOutside => around += 1,
+                }
+                return false;
+            }
+            around == 0
+                && bounds.is_some_and(|bounds| bounds.holds(window))
+                && self.covers_window(item, window)
         })
     }
 
@@ -107,7 +119,7 @@ impl ItemRef<'_> {
                 clip_rect_to_window(shape.bounds(), clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
-            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),
+            ItemRef::Backdrop(draw) => draw.bounds(window),
         }
     }
 }
@@ -121,51 +133,4 @@ pub(super) fn text_bounds(draw: &TextDraw, window: ClipBounds) -> Option<ClipBou
         ..lines
     };
     clip_rect_to_window(reach, draw.clip, window)
-}
-
-pub(super) fn point_in_resolved_rounded_rect(
-    x: f32,
-    y: f32,
-    rect: Rect,
-    radii: &CornerRadii,
-) -> bool {
-    let left = rect.x;
-    let right = rect.x + rect.width;
-    let top = rect.y;
-    let bottom = rect.y + rect.height;
-    // A fill takes the pixels whose centers lie on any of its edges.
-    if !((left..=right).contains(&x) && (top..=bottom).contains(&y)) {
-        return false;
-    }
-
-    if radii.top_left > 0.0 && x < left + radii.top_left && y < top + radii.top_left {
-        let cx = left + radii.top_left;
-        let cy = top + radii.top_left;
-        if (x - cx).powi(2) + (y - cy).powi(2) > radii.top_left.powi(2) {
-            return false;
-        }
-    }
-    if radii.top_right > 0.0 && x > right - radii.top_right && y < top + radii.top_right {
-        let cx = right - radii.top_right;
-        let cy = top + radii.top_right;
-        if (x - cx).powi(2) + (y - cy).powi(2) > radii.top_right.powi(2) {
-            return false;
-        }
-    }
-    if radii.bottom_right > 0.0 && x > right - radii.bottom_right && y > bottom - radii.bottom_right
-    {
-        let cx = right - radii.bottom_right;
-        let cy = bottom - radii.bottom_right;
-        if (x - cx).powi(2) + (y - cy).powi(2) > radii.bottom_right.powi(2) {
-            return false;
-        }
-    }
-    if radii.bottom_left > 0.0 && x < left + radii.bottom_left && y > bottom - radii.bottom_left {
-        let cx = left + radii.bottom_left;
-        let cy = bottom - radii.bottom_left;
-        if (x - cx).powi(2) + (y - cy).powi(2) > radii.bottom_left.powi(2) {
-            return false;
-        }
-    }
-    true
 }

@@ -10,8 +10,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::BlendMode;
 
 use crate::{
+    backdrop::BackdropDraw,
     draw::{Target, UNIT, opaque_bytes, unit_byte},
-    scene::BackdropBlurDraw,
 };
 
 // How a format takes a gradient's colors.
@@ -54,7 +54,7 @@ macro_rules! blend_runs_of_one_pixel {
     };
 }
 
-pub(crate) trait Pixel: GlyphPixel {
+pub(crate) trait Pixel: GlyphPixel + bytemuck::Pod {
     const GRADIENT: GradientColors;
 
     // A color worked out once to blend over many pixels of the format.
@@ -76,6 +76,9 @@ pub(crate) trait Pixel: GlyphPixel {
     // `paint` over the pixel, of which it covers `coverage`.
     fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32);
 
+    // `share` parts of 255 of the pixel and the rest of `other`.
+    fn mix(self, other: Self, share: u8) -> Self;
+
     // `paint` over every pixel of `pixels`, which it covers whole. `table`
     // keeps what the paint left over the bytes it met before, for a format
     // that blends in floats; every call with the same table takes the same
@@ -96,7 +99,7 @@ pub(crate) trait Pixel: GlyphPixel {
     fn text_rows(pixels: &mut [Self]) -> TextPixelRows<'_>;
 
     // Blurs the already-rendered pixels behind `draw` within its clipped shape.
-    fn blur_backdrop(_target: &mut Target<'_, Self>, _draw: &BackdropBlurDraw) {}
+    fn blur_backdrop(_target: &mut Target<'_, Self>, _draw: &BackdropDraw) {}
 }
 
 impl Pixel for [u8; 4] {
@@ -122,6 +125,14 @@ impl Pixel for [u8; 4] {
 
     fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32) {
         paint.blend(self, coverage);
+    }
+
+    fn mix(self, other: Self, share: u8) -> Self {
+        let share = u32::from(share);
+        std::array::from_fn(|channel| {
+            let sum = u32::from(self[channel]) * share + u32::from(other[channel]) * (255 - share);
+            ((sum + 127) / 255).to_le_bytes()[0]
+        })
     }
 
     // Out of line: inline, the table grew the loop of a fill's rows past
@@ -156,7 +167,7 @@ impl Pixel for [u8; 4] {
         TextPixelRows::Rgba(pixels)
     }
 
-    fn blur_backdrop(target: &mut Target<'_, Self>, draw: &BackdropBlurDraw) {
+    fn blur_backdrop(target: &mut Target<'_, Self>, draw: &BackdropDraw) {
         crate::draw::blur::blur_backdrop(target, draw);
     }
 }
@@ -281,6 +292,19 @@ fn blend_paint_565<P: Rgb565 + GlyphPixel>(pixel: &mut P, paint: &Paint565, cove
 // Two 16-bit pixels a 32-bit store: the first pixel alone when it starts
 // between words, and the last when one is left over.
 fn fill_565(pixels: &mut [u16], value: u16) {
+    // Finding the words costs more than they save in so few pixels.
+    if pixels.len() < 16 {
+        let (quads, rest) = pixels.as_chunks_mut::<4>();
+        for quad in quads {
+            *quad = [value; 4];
+        }
+        return rest.fill(value);
+    }
+    fill_long_565(pixels, value);
+}
+
+#[inline(never)]
+fn fill_long_565(pixels: &mut [u16], value: u16) {
     let (head, words, tail) = bytemuck::pod_align_to_mut::<u16, u32>(pixels);
     head.fill(value);
     fill_words(words, u32::from(value) * 0x0001_0001);
@@ -355,6 +379,10 @@ impl<P: Pixel565> Pixel for P {
 
     fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32) {
         blend_paint_565(self, paint, coverage);
+    }
+
+    fn mix(self, other: Self, share: u8) -> Self {
+        Self::from_rgb(self.to_rgba().mix(other.to_rgba(), share))
     }
 
     // Out of line, as the bytes' run is.

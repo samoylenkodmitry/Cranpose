@@ -278,6 +278,7 @@ where
                 if !changed {
                     return false;
                 }
+                self.app.semantics_changed = true;
                 self.app.fps_monitor.record_recomposition();
                 self.sync_window_roots_in_context();
                 if self.app.composition_tree_needs_layout() {

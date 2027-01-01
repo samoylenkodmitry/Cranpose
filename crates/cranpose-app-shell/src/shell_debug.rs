@@ -95,16 +95,49 @@ where
                     cranpose_ui::tree_needs_semantics(&mut *applier, root).unwrap_or(true)
                 })
             };
-            let mut layers_moved = false;
-            for surface in &mut self.surfaces {
-                layers_moved |= surface.layers_moved_since_look();
-            }
-            if semantics_dirty || layers_moved {
-                self.app.semantics_snapshot_revision =
-                    self.app.semantics_snapshot_revision.wrapping_add(1);
-            }
+            self.move_semantics_revision(semantics_dirty);
         }
         self.app.semantics_snapshot_revision
+    }
+
+    /// The revision of [`AppShell::semantics_snapshot_revision`] for a bridge
+    /// that takes no semantics tree while nobody reads: a node stays dirty
+    /// until a tree takes it in, so that revision would move at every look.
+    /// This one moves once for each frame that changed what a reader could
+    /// find: a composition that changed the tree, a layout pass, a node that
+    /// marked its semantics dirty or a layer that moved.
+    #[inline(never)]
+    pub fn unread_semantics_revision(&mut self) -> u64 {
+        {
+            let _app_context = self.app.app_context.enter_scope();
+            self.app.flush_semantics_invalidations();
+        }
+        let changed = std::mem::take(&mut self.app.semantics_changed);
+        self.move_semantics_revision(changed);
+        self.app.semantics_snapshot_revision
+    }
+
+    fn move_semantics_revision(&mut self, changed: bool) {
+        let mut layers_moved = false;
+        for surface in &mut self.surfaces {
+            layers_moved |= surface.layers_moved_since_look();
+        }
+        if changed || layers_moved {
+            self.app.semantics_snapshot_revision =
+                self.app.semantics_snapshot_revision.wrapping_add(1);
+        }
+    }
+
+    /// The semantics of the focused control alone, for a bridge that owes a
+    /// service the events of that control before anything read the tree.
+    pub fn focused_semantics(&self) -> Option<SemanticsTree> {
+        let _app_context = self.app.app_context.enter_scope();
+        let focused = cranpose_ui::active_focus_target()?;
+        let applier = self.app.composition.applier_handle();
+        cranpose_ui::build_semantics_tree_from_applier(&applier, focused).unwrap_or_else(|error| {
+            log::debug!("no semantics of the focused node #{focused}: {error}");
+            None
+        })
     }
 
     /// Get the current semantics tree (for robot/testing)
