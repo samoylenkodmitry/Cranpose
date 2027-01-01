@@ -34,7 +34,9 @@ fn clip_bytes(codec: VideoCodec) -> Result<&'static [u8], DecoderError> {
     match codec {
         VideoCodec::Hevc => Ok(HEVC_CLIP),
         VideoCodec::H264 => Ok(H264_CLIP),
-        VideoCodec::Vp8 | VideoCodec::Av1 | VideoCodec::Vp9 => Err(DecoderError::Configure(format!("No bundled clip for {codec:?}"))),
+        VideoCodec::Vp8 | VideoCodec::Av1 | VideoCodec::Vp9 => Err(DecoderError::Configure(
+            format!("No bundled clip for {codec:?}"),
+        )),
     }
 }
 
@@ -57,7 +59,9 @@ pub(crate) fn start(
     let clip = clip_bytes(codec)?;
     let decoder = open_decoder(codec)?;
     let frames = decoder.frames();
-    let feed = FeedThread::spawn("clip-feed", move |stop| play(codec, clip, rate, decoder, stop));
+    let feed = FeedThread::spawn("clip-feed", move |stop| {
+        play(codec, clip, rate, decoder, stop)
+    });
     Ok((feed, frames))
 }
 
