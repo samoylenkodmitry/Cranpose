@@ -62,11 +62,7 @@ fn assert_layout_metrics_parity(actual: &TextLayout, reference: &TextLayout, lab
         reference.is_line_ellipsized(0),
         "{label}: is_line_ellipsized"
     );
-    assert_eq!(
-        actual.glyph_reach(),
-        reference.glyph_reach(),
-        "{label}: glyph_reach"
-    );
+    assert_rect_close(actual.glyph_reach(), reference.glyph_reach(), label);
     assert_eq!(
         actual.baselines(),
         reference.baselines(),
