@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::{
     bidi_level::BidiLevel,
-    index_range::IndexRange,
+    index_range::{IndexRange, widen},
     paragraph::TextAlign,
     single_line_run::{SingleLineContext, SingleLineRun},
     text_layout::{LayoutLine, LineRun, WidthRange},
