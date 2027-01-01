@@ -220,10 +220,10 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=20
+readonly FORMAT=21
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
-readonly BUILD=3
+readonly BUILD=4
 # Where the builds' debug info and `file!()` place the tree on every side.
 readonly SOURCE_ROOT=/src
 # The one path where every side builds, under the fat LTO lock.
@@ -365,9 +365,12 @@ jobs_of() {
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
         fi
-        # An older app runs the feed for an unknown scenario.
+        # The compiler can turn a short case name into separate comparisons.
+        # An older tree can also support a case before it has a row for it.
         if [[ $layout =~ [[:space:]]--(scenario|case)=([^[:space:]]+) ]]; then
-            LC_ALL=C grep -Fq -- "${BASH_REMATCH[2]}" "$dir/bin/$side-$bin" 2>/dev/null || continue
+            grep -Fxq -- "$bin --${BASH_REMATCH[1]}=${BASH_REMATCH[2]}" "$dir/bin/$side.options" 2>/dev/null ||
+                LC_ALL=C grep -Fq -- "${BASH_REMATCH[2]}" "$dir/bin/$side-$bin" 2>/dev/null ||
+                continue
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.
@@ -493,6 +496,18 @@ build() {
     wait "$app" || status=$?
     wait "$benches" || status=$?
     [ "$status" -eq 0 ] || exit "$status"
+    # The measuring host has only bin/. Keep each revision's options beside
+    # its binaries so the head cannot give an older base a new case.
+    if [ -f "$BUILD_TREE/scripts/perf/steady_ledger.sh" ]; then
+        awk '/^[[:space:]]*"/ {
+            for (i = 4; i <= NF; i++) {
+                if ($i ~ /^--(case|scenario)=/) {
+                    sub(/"$/, "", $i)
+                    print $2, $i
+                }
+            }
+        }' "$BUILD_TREE/scripts/perf/steady_ledger.sh"
+    fi > "$dir/bin/$side.options"
 }
 
 # Builds the benches of the workspace as bin/SIDE-*.

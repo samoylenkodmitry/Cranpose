@@ -49,17 +49,6 @@ const STEPS: u16 = 160;
 /// The pages the frames draw in turn, each with its waves further on.
 const PHASES: usize = 4;
 
-fn arg(name: &str, default: usize) -> usize {
-    let prefix = format!("--{name}=");
-    std::env::args()
-        .find_map(|arg| arg.strip_prefix(&prefix).map(str::to_owned))
-        .map_or(default, |value| {
-            value
-                .parse()
-                .unwrap_or_else(|_| panic!("--{name} takes a number"))
-        })
-}
-
 /// The area below a wave over `card`, whose crests lie `depth` of the card's
 /// height below its top.
 fn wave(card: Rect, depth: f32, phase: f32) -> Path {
@@ -279,14 +268,33 @@ fn steady_frames(page: &mut Page, frames: usize) -> (usize, Duration) {
     (peak, spent)
 }
 
+fn count(name: &str, value: &str) -> usize {
+    value
+        .parse()
+        .unwrap_or_else(|_| panic!("--{name} takes a number"))
+}
+
 fn main() {
-    let (warmup, frames) = (arg("warmup", 10), arg("frames", 60));
-    let ledger = std::env::args().any(|arg| arg == "--steady-ledger");
-    let grid = std::env::args().find_map(|arg| match arg.as_str() {
-        "--case=meshes" => Some(20),
-        "--case=mesh-grid" => Some(48),
-        _ => None,
-    });
+    let mut warmup = None;
+    let mut frames = None;
+    let mut ledger = false;
+    let mut grid = None;
+    for arg in std::env::args().skip(1) {
+        match arg.split_once('=') {
+            Some(("--warmup", value)) if warmup.is_none() => {
+                warmup = Some(count("warmup", value));
+            }
+            Some(("--frames", value)) if frames.is_none() => {
+                frames = Some(count("frames", value));
+            }
+            Some(("--case", "meshes")) if grid.is_none() => grid = Some(20),
+            Some(("--case", "mesh-grid")) if grid.is_none() => grid = Some(48),
+            None if arg == "--steady-ledger" => ledger = true,
+            _ => {}
+        }
+    }
+    let warmup = warmup.unwrap_or(10);
+    let frames = frames.unwrap_or(60);
     let started = LedgerRegion::new();
     let mut page = Page::new(match grid {
         Some(columns) => scenes(columns),
@@ -298,7 +306,7 @@ fn main() {
             .wait_for_background_pipelines(Duration::from_secs(60)),
         "the renderer's first pipelines are built"
     );
-    let _held = grid.is_none().then(CompileHoldGuard::install);
+    let builds = grid.is_none().then(CompileHoldGuard::install);
     let start = started.change();
     for _ in 0..warmup {
         page.frame();
@@ -328,7 +336,9 @@ fn main() {
         );
         return;
     }
-    // The page's teardown is no part of the counts.
+    // Callgrind counts through process exit. Dropping the guard here would
+    // wake the compiler while it still counts the page's frames.
+    std::mem::forget(builds);
     std::mem::forget(page);
     let held = LEDGER.stats();
     println!(
