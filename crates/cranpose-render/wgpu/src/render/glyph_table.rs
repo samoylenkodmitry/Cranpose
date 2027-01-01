@@ -2,7 +2,7 @@ use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskKey},
     text_mask_gamma::TextLuminance,
 };
-use cranpose_text::{GlyphId, PlainRunGlyphs};
+use cranpose_text::GlyphId;
 use cranpose_ui_graphics::whole;
 
 use super::{
@@ -139,37 +139,55 @@ impl GlyphPlace {
             color,
         }
     }
+}
 
-    // Each writer discards the entire text if it cannot supply a glyph.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn write_run(
+pub(super) struct PlainRun<'a> {
+    color: GlyphColor,
+    origin: [f32; 2],
+    scale: f32,
+    y: i32,
+    quads: &'a mut Vec<GlyphInstance>,
+    ink: GlyphRunBounds,
+}
+
+impl<'a> PlainRun<'a> {
+    pub(super) fn new(
         color: GlyphColor,
-        (glyphs, scale, fixed_y): (PlainRunGlyphs<'_>, f32, i32),
         origin: [f32; 2],
-        (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
-        mut lookup: impl FnMut(GlyphId) -> Option<Self>,
-    ) -> bool {
-        let mut min_x = i32::MAX;
-        let mut max_x = i32::MIN;
-        let mut min_ink_y = i32::MAX;
-        let mut max_ink_y = i32::MIN;
-        for (glyph, x_px) in glyphs {
-            let Some(place) = lookup(glyph) else {
-                return false;
-            };
-            if !place.is_empty() {
-                let x = whole::round_to_i32(x_px * scale);
-                min_x = min_x.min(x + i32::from(place.ink_left));
-                max_x = max_x.max(x + i32::from(place.ink_right));
-                min_ink_y = min_ink_y.min(i32::from(place.ink_top));
-                max_ink_y = max_ink_y.max(i32::from(place.ink_bottom));
-                quads.push(place.instance([x, fixed_y], origin, color));
-            }
+        scale: f32,
+        y: i32,
+        quads: &'a mut Vec<GlyphInstance>,
+    ) -> Self {
+        Self {
+            color,
+            origin,
+            scale,
+            y,
+            quads,
+            ink: GlyphRunBounds::EMPTY,
         }
-        if min_x <= max_x {
-            bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    pub(super) fn push(&mut self, place: &GlyphPlace, x_px: f32) {
+        if place.is_empty() {
+            return;
         }
-        true
+        let x = whole::round_to_i32(x_px * self.scale);
+        self.ink.add_box(
+            [x + i32::from(place.ink_left), i32::from(place.ink_top)],
+            [x + i32::from(place.ink_right), i32::from(place.ink_bottom)],
+        );
+        self.quads
+            .push(place.instance([x, self.y], self.origin, self.color));
+    }
+
+    // The baseline is the same for the entire run.
+    pub(super) fn finish(self, bounds: &mut GlyphRunBounds) {
+        let GlyphRunBounds { min, max } = self.ink;
+        if min[0] <= max[0] {
+            bounds.add_box([min[0], self.y + min[1]], [max[0], self.y + max[1]]);
+        }
     }
 }
 
@@ -249,10 +267,8 @@ impl GlyphTable {
     }
 
     #[inline]
-    pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
-        let slots = self.slots.as_deref()?;
-        let slot = &slots[Self::slot_of(style, glyph)];
-        (slot.style == style && slot.glyph == glyph).then_some(slot.place)
+    pub(super) fn place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<&GlyphPlace> {
+        self.lookup_place(style, glyph).map(|(_, place)| place)
     }
 
     pub(super) fn put(&mut self, style: GlyphStyle, glyph: GlyphId, place: GlyphPlace) {
@@ -279,17 +295,16 @@ impl GlyphTable {
             .map(|(_, style)| *style)
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
     #[inline]
     pub(super) fn lookup_place(
         &self,
         style: GlyphStyle,
         glyph: GlyphId,
-    ) -> Option<(usize, GlyphPlace)> {
+    ) -> Option<(usize, &GlyphPlace)> {
         let slots = self.slots.as_deref()?;
         let index = Self::slot_of(style, glyph);
         let slot = &slots[index];
-        (slot.style == style && slot.glyph == glyph).then_some((index, slot.place))
+        (slot.style == style && slot.glyph == glyph).then_some((index, &slot.place))
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]

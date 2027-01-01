@@ -10,7 +10,7 @@ use super::{
     GlyphInstance, GlyphRunBounds,
     glyph_atlas::TextGlyphAtlas,
     glyph_instance::GlyphColor,
-    glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey},
+    glyph_table::{GlyphPlace, GlyphStyle, GlyphStyleKey, PlainRun},
 };
 use crate::gpu_stats::FrameStats;
 
@@ -65,10 +65,22 @@ impl<'a> GlyphWriter<'a> {
 
 impl GlyphSource<'_> {
     #[inline]
-    fn place(&mut self, style: GlyphStyle, typeface: &Typeface, glyph: GlyphId) -> GlyphPlace {
-        self.atlas
-            .recent_place(style, glyph)
-            .unwrap_or_else(|| self.find_place(style, typeface, glyph))
+    fn with_place(
+        &mut self,
+        style: GlyphStyle,
+        typeface: &Typeface,
+        glyph: GlyphId,
+        write: impl FnOnce(&GlyphPlace),
+    ) {
+        let missing;
+        let place = match self.atlas.recent_place(style, glyph) {
+            Some(place) => place,
+            None => {
+                missing = self.find_place(style, typeface, glyph);
+                &missing
+            }
+        };
+        write(place);
     }
 
     #[cold]
@@ -113,14 +125,16 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return;
         }
-        let place = self.source.place(style.number, typeface, glyph);
-        place.write(
-            style.color,
-            [at.0, at.1],
-            self.origin,
-            self.quads,
-            &mut self.bounds,
-        );
+        self.source
+            .with_place(style.number, typeface, glyph, |place| {
+                place.write(
+                    style.color,
+                    [at.0, at.1],
+                    self.origin,
+                    self.quads,
+                    &mut self.bounds,
+                );
+            });
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
@@ -135,13 +149,12 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         if style.color.is_transparent() {
             return true;
         }
-        GlyphPlace::write_run(
-            style.color,
-            (glyphs, scale, y),
-            self.origin,
-            (self.quads, &mut self.bounds),
-            |glyph| Some(self.source.place(style.number, typeface, glyph)),
-        );
+        let mut run = PlainRun::new(style.color, self.origin, scale, y, self.quads);
+        for (glyph, x) in glyphs {
+            self.source
+                .with_place(style.number, typeface, glyph, |place| run.push(place, x));
+        }
+        run.finish(&mut self.bounds);
         true
     }
 }

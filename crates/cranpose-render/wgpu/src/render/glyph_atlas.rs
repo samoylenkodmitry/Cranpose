@@ -342,7 +342,7 @@ impl TextGlyphAtlas {
 
     // The place of `glyph` in `style`, when this frame looked it up lately.
     #[inline]
-    pub(super) fn recent_place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<GlyphPlace> {
+    pub(super) fn recent_place(&self, style: GlyphStyle, glyph: GlyphId) -> Option<&GlyphPlace> {
         self.table.place(style, glyph)
     }
 
