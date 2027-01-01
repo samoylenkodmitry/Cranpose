@@ -121,7 +121,7 @@ pub(crate) fn drain_into_shell(
     window: &AndroidPlatform,
     shell: &mut Option<AppShell<WgpuRenderer>>,
 ) {
-    *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(window.clone());
+    *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(*window);
     if let Some(shell) = shell.as_mut() {
         crate::external_drag_queue::drain_into_shell(shell);
     }
