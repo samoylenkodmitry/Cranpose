@@ -13,7 +13,7 @@ use cranpose_services::{
     DragAndDropBackend, DragAndDropCapabilities, DragAndDropError, DragAndDropServiceEvent,
     DragDataKind, DragHover, DragOperation, DragPosition, DroppedData, IncomingContent,
     OutgoingDragData, OutgoingDragItem, path_from_uri, publish_drag_and_drop_event,
-    publish_incoming_content, set_platform_drag_and_drop,
+    set_platform_drag_and_drop,
 };
 use cranpose_ui::{DragAndDropPayload, Point};
 use winit::{
@@ -389,9 +389,6 @@ impl DesktopDragAndDrop {
                 publish_drag_and_drop_event(DragAndDropServiceEvent::Exited);
                 surface.external_drag_exit();
             } else {
-                for item in &dropped.items {
-                    publish_incoming_content(item.clone());
-                }
                 publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(dropped.clone()));
                 let payload: DragAndDropPayload = Rc::new(dropped);
                 surface.external_drag_drop(&payload, local);

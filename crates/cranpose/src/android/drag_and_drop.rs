@@ -11,8 +11,7 @@ use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_services::{
     DragAndDropBackend, DragAndDropCapabilities, DragAndDropError, DragAndDropServiceEvent,
     DragDataKind, DragHover, DragOperation, DragPosition, DroppedData, IncomingContent,
-    OutgoingDragData, OutgoingDragItem, publish_drag_and_drop_event, publish_incoming_content,
-    set_platform_drag_and_drop,
+    OutgoingDragData, OutgoingDragItem, publish_drag_and_drop_event, set_platform_drag_and_drop,
 };
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
@@ -237,9 +236,6 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     };
 
     let (items, non_file_uris) = parse_encoded_clip_uris(&encoded_uris);
-    for item in &items {
-        publish_incoming_content(item.clone());
-    }
 
     let dropped = DroppedData {
         position: logical_position(x_px, y_px),
