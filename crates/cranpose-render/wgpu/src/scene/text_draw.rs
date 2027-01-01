@@ -108,13 +108,13 @@ fn plain_srgb8_extra(
     layer: &GraphicsLayer,
     spread: InkSpread,
     exact_color: Option<Color>,
-) -> Option<Box<TextDrawExtra>> {
-    Some(Box::new(TextDrawExtra {
+) -> Box<TextDrawExtra> {
+    Box::new(TextDrawExtra {
         layer_paint: LayerPaint::of(layer),
         spread,
         exact_color,
         scale: 1.0,
-    }))
+    })
 }
 
 #[derive(Clone)]
@@ -123,15 +123,6 @@ struct TextDrawExtra {
     spread: InkSpread,
     exact_color: Option<Color>,
     scale: f32,
-}
-
-impl TextDrawExtra {
-    fn is_default(&self) -> bool {
-        self.layer_paint == LayerPaint::NONE
-            && self.spread == InkSpread::default()
-            && self.exact_color.is_none()
-            && self.scale.to_bits() == 1.0f32.to_bits()
-    }
 }
 
 pub(crate) struct TextDrawInit {
@@ -211,7 +202,7 @@ impl TextDraw {
             if !painted_layer && paint.spread == InkSpread::default() && exact_color.is_none() {
                 None
             } else {
-                plain_srgb8_extra(layer, paint.spread, exact_color)
+                Some(plain_srgb8_extra(layer, paint.spread, exact_color))
             };
         Self {
             node_id: node.node_id(),
@@ -285,23 +276,6 @@ impl TextDraw {
             font_size: init.font_size,
             color_rgba8,
             flags,
-        }
-    }
-
-    fn extra_mut(&mut self) -> &mut TextDrawExtra {
-        self.extra.get_or_insert_with(|| {
-            Box::new(TextDrawExtra {
-                layer_paint: LayerPaint::NONE,
-                spread: InkSpread::default(),
-                exact_color: None,
-                scale: 1.0,
-            })
-        })
-    }
-
-    fn prune_default_extra(&mut self) {
-        if self.extra.as_deref().is_some_and(TextDrawExtra::is_default) {
-            self.extra = None;
         }
     }
 
@@ -428,12 +402,8 @@ impl TextDraw {
 
     #[cfg(test)]
     pub(crate) fn set_scale(&mut self, scale: f32) {
-        if scale.to_bits() != 1.0f32.to_bits() {
-            self.extra_mut().scale = scale;
-        } else if let Some(extra) = self.extra.as_deref_mut() {
-            extra.scale = 1.0;
-            self.prune_default_extra();
-        }
+        let plain = || plain_srgb8_extra(&GraphicsLayer::DEFAULT, InkSpread::default(), None);
+        self.extra.get_or_insert_with(plain).scale = scale;
     }
 
     // The text laid out in `rect` at `scale` device pixels per logical pixel.

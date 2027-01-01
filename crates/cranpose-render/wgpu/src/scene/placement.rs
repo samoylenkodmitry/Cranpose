@@ -56,12 +56,6 @@ struct PlacementEffects {
     alpha: f32,
 }
 
-impl PlacementEffects {
-    fn is_default(&self) -> bool {
-        self.color_filter.is_none() && self.alpha.to_bits() == 1.0f32.to_bits()
-    }
-}
-
 // Where a recording's record space lands in the scene: the logical
 // offset of its origin, the rigid anchor it snaps with, the clip its
 // records take, and the paint every record takes on the way to the
@@ -92,25 +86,6 @@ impl Placement {
                 color_filter,
                 alpha,
             }))
-        }
-    }
-
-    fn effects_mut(&mut self) -> &mut PlacementEffects {
-        self.effects.get_or_insert_with(|| {
-            Box::new(PlacementEffects {
-                color_filter: None,
-                alpha: 1.0,
-            })
-        })
-    }
-
-    fn prune_default_effects(&mut self) {
-        if self
-            .effects
-            .as_deref()
-            .is_some_and(PlacementEffects::is_default)
-        {
-            self.effects = None;
         }
     }
 
@@ -158,12 +133,8 @@ impl Placement {
 
     #[cfg(test)]
     pub(crate) fn set_alpha(&mut self, alpha: f32) {
-        if alpha.to_bits() != 1.0f32.to_bits() {
-            self.effects_mut().alpha = alpha;
-        } else if let Some(effects) = self.effects.as_deref_mut() {
-            effects.alpha = 1.0;
-            self.prune_default_effects();
-        }
+        let filter = self.effects.take().and_then(|effects| effects.color_filter);
+        self.effects = Self::canonical_effects(filter, alpha);
     }
 
     #[inline]
@@ -302,12 +273,7 @@ impl Placement {
 
     #[cfg(test)]
     pub(crate) fn with_color_filter(mut self, filter: Option<Arc<ColorFilter>>) -> Self {
-        if filter.is_some() {
-            self.effects_mut().color_filter = filter;
-        } else if let Some(effects) = self.effects.as_deref_mut() {
-            effects.color_filter = None;
-            self.prune_default_effects();
-        }
+        self.effects = Self::canonical_effects(filter, self.alpha());
         self
     }
 
