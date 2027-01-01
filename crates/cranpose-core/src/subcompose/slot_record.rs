@@ -22,7 +22,7 @@ pub(super) struct SlotRecord {
     pub(super) content_type: Option<u64>,
     pub(super) composition: Option<Rc<SlotsHost>>,
     pub(super) callback: Option<CallbackHolder>,
-    pub(super) capture_key: Option<RetainedCaptureKey>,
+    pub(super) capture_key: Option<Box<dyn Any>>,
     // The content generation and owner epoch the slot last composed under.
     pub(super) composed_generation: Option<(u64, u64)>,
 }
@@ -98,30 +98,5 @@ impl SlotRecord {
             self.callback = callback;
         }
         displaced
-    }
-}
-
-pub(super) struct RetainedCaptureKey {
-    value: Box<dyn Any>,
-    eq: fn(&dyn Any, &dyn Any) -> bool,
-}
-
-impl RetainedCaptureKey {
-    pub(super) fn new<K: PartialEq + 'static>(key: K) -> Self {
-        Self {
-            value: Box::new(key),
-            eq: retained_capture_key_eq::<K>,
-        }
-    }
-
-    pub(super) fn matches<K: PartialEq + 'static>(&self, candidate: &K) -> bool {
-        (self.eq)(self.value.as_ref(), candidate)
-    }
-}
-
-fn retained_capture_key_eq<K: PartialEq + 'static>(stored: &dyn Any, candidate: &dyn Any) -> bool {
-    match (stored.downcast_ref::<K>(), candidate.downcast_ref::<K>()) {
-        (Some(stored), Some(candidate)) => stored == candidate,
-        _ => false,
     }
 }

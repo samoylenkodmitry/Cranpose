@@ -29,7 +29,7 @@ use node_owner::{NodeOwner, NodeOwnerMap, PoolReactivation, SlotReuseStatus};
 use precomposed_nodes::PrecomposedNodes;
 use reuse_pool::ReusePool;
 pub use slot_id::{DebugSlotGroup, ExactSlotActivation, SlotId};
-use slot_record::{RetainedCaptureKey, SlotRecord};
+use slot_record::SlotRecord;
 pub use slot_reuse_policy::{
     ContentTypeReusePolicy, DefaultSlotReusePolicy, SlotReusePolicy, TypedSlot,
 };
@@ -345,13 +345,22 @@ impl SubcomposeState {
     ) -> bool {
         self.slots
             .get(&slot_id)
-            .and_then(|record| record.capture_key.as_ref())
-            .is_some_and(|retained| retained.matches(key))
+            .and_then(|record| record.capture_key.as_deref())
+            .and_then(|stored| stored.downcast_ref::<K>())
+            == Some(key)
     }
 
-    /// Records the capture key the slot is being composed under.
+    /// Records the capture key for the current composition of this slot.
     pub fn store_retained_capture_key<K: PartialEq + 'static>(&mut self, slot_id: SlotId, key: K) {
-        self.record(slot_id).capture_key = Some(RetainedCaptureKey::new(key));
+        let stored = &mut self.record(slot_id).capture_key;
+        if let Some(previous) = stored
+            .as_deref_mut()
+            .and_then(|value| value.downcast_mut::<K>())
+        {
+            *previous = key;
+        } else {
+            *stored = Some(Box::new(key));
+        }
     }
 
     #[doc(hidden)]
