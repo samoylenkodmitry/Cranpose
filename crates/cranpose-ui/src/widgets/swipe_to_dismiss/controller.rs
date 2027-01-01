@@ -147,6 +147,16 @@ impl SwipeToDismissController {
         self.offset.borrow().state().value()
     }
 
+    /// How far a window as wide as the row slides to lie where the row left.
+    pub(super) fn uncovered(&self) -> f32 {
+        let offset = self.current_offset();
+        let width = self.width_px.get();
+        if !width.is_finite() || offset == 0.0 {
+            return 0.0;
+        }
+        offset - width * offset.signum()
+    }
+
     pub(super) fn revealed_side(&self) -> SwipeDismissSide {
         if self.current_offset() >= 0.0 {
             SwipeDismissSide::Start
@@ -267,10 +277,8 @@ fn handle_pointer_down(controller: &Rc<SwipeToDismissController>, event: &Pointe
 
 fn handle_pointer_move(controller: &Rc<SwipeToDismissController>, event: &PointerEvent) {
     if event.is_consumed() {
-        if matches!(controller.phase.get(), SwipePhase::Dragging { .. }) {
-            animate_spring_back(controller);
-        }
         controller.phase.set(SwipePhase::Idle);
+        return_to_rest(controller);
         return;
     }
     match controller.phase.get() {
@@ -295,6 +303,7 @@ fn handle_pointer_move(controller: &Rc<SwipeToDismissController>, event: &Pointe
                         };
                     if disallowed {
                         controller.phase.set(SwipePhase::LockedOut);
+                        return_to_rest(controller);
                     } else {
                         controller.phase.set(SwipePhase::Dragging {
                             down_x,
@@ -304,7 +313,10 @@ fn handle_pointer_move(controller: &Rc<SwipeToDismissController>, event: &Pointe
                         event.consume();
                     }
                 }
-                SwipeAxisDecision::Vertical => controller.phase.set(SwipePhase::LockedOut),
+                SwipeAxisDecision::Vertical => {
+                    controller.phase.set(SwipePhase::LockedOut);
+                    return_to_rest(controller);
+                }
                 SwipeAxisDecision::Undecided => {}
             }
         }
@@ -345,15 +357,15 @@ fn handle_pointer_up(controller: &Rc<SwipeToDismissController>, event: &PointerE
     if let SwipePhase::Dragging { .. } = phase {
         settle_release(controller);
         event.consume();
+    } else {
+        return_to_rest(controller);
     }
     controller.active_pointer.set(None);
 }
 
 fn handle_pointer_cancel(controller: &Rc<SwipeToDismissController>) {
-    if matches!(controller.phase.get(), SwipePhase::Dragging { .. }) {
-        animate_spring_back(controller);
-    }
     controller.phase.set(SwipePhase::Idle);
+    return_to_rest(controller);
     controller.active_pointer.set(None);
 }
 
@@ -389,6 +401,14 @@ fn settle_release(controller: &Rc<SwipeToDismissController>) {
 pub(super) fn animate_dismiss(controller: &Rc<SwipeToDismissController>, target: f32) {
     controller.animate_to(target);
     watch_settle(controller, true);
+}
+
+// A finger that lands on a row on its way back holds the row where it is. A gesture that ends up
+// elsewhere lets go of it again.
+fn return_to_rest(controller: &Rc<SwipeToDismissController>) {
+    if !controller.dismissed.get_non_reactive() && controller.current_offset() != 0.0 {
+        animate_spring_back(controller);
+    }
 }
 
 fn animate_spring_back(controller: &Rc<SwipeToDismissController>) {
