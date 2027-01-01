@@ -30,15 +30,17 @@ pub(super) struct NotedSceneNodes<T> {
     take: u64,
 }
 
-impl<T: NotedNode> NotedSceneNodes<T> {
-    pub(super) fn new() -> Self {
+impl<T> Default for NotedSceneNodes<T> {
+    fn default() -> Self {
         Self {
             nodes: Vec::new(),
             noted: NotedIds::default(),
             take: 1,
         }
     }
+}
 
+impl<T: NotedNode> NotedSceneNodes<T> {
     #[inline]
     pub(super) fn note(&mut self, node: T) {
         if self.noted.note(node.id(), self.take) {

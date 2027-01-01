@@ -2,6 +2,27 @@
 
 use cranpose_core::NodeId;
 
+use super::noted_scene_nodes::NotedSceneNodes;
+
+// Layout records both lists between takes. The scene drains them together.
+#[derive(Default)]
+pub(super) struct PendingGeometry {
+    reshaped: NotedSceneNodes<NodeId>,
+    moved: NotedSceneNodes<MovedSceneNode>,
+}
+
+impl PendingGeometry {
+    pub(super) fn take_into(&mut self, output: &mut GeometrySceneNodes) {
+        self.reshaped.take_into(&mut output.reshaped);
+        self.moved.take_into(&mut output.moved);
+    }
+
+    pub(super) fn trim(&mut self) {
+        self.reshaped.trim();
+        self.moved.trim();
+    }
+}
+
 /// The nodes whose geometry a layout pass changed, by what the scene redoes
 /// for them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,22 +52,15 @@ impl GeometrySceneNodes {
     /// Clears a completed pass and returns its resize and move lists to
     /// layout. Changes recorded during routing stay pending.
     pub fn recycle(&mut self, context: &super::AppContext) {
+        let mut pending = context.state.geometry.borrow_mut();
         if !self.reshaped.is_empty() {
             // The number of animated sizes that cross a pixel boundary
             // varies each frame. Use the same spare fraction as GrowthSlack.
             self.reshaped.reserve(self.reshaped.len() / 8);
-            context
-                .state
-                .geometry_scene_nodes
-                .borrow_mut()
-                .recycle(&mut self.reshaped);
+            pending.reshaped.recycle(&mut self.reshaped);
         }
         if !self.moved.is_empty() {
-            context
-                .state
-                .moved_scene_nodes
-                .borrow_mut()
-                .recycle(&mut self.moved);
+            pending.moved.recycle(&mut self.moved);
         }
         self.unplaced.clear();
     }
@@ -135,7 +149,7 @@ impl super::AppContext {
 
     pub(crate) fn record_geometry_scene_node(&self, node_id: NodeId) {
         if !self.note_geometry_if_suppressed() {
-            self.state.geometry_scene_nodes.borrow_mut().push(node_id);
+            self.state.geometry.borrow_mut().reshaped.push(node_id);
         }
     }
 
@@ -148,7 +162,7 @@ impl super::AppContext {
 
     #[inline(never)]
     fn note_geometry_scene_node_unsuppressed(&self, node_id: NodeId) {
-        self.state.geometry_scene_nodes.borrow_mut().note(node_id);
+        self.state.geometry.borrow_mut().reshaped.note(node_id);
     }
 
     #[inline]
@@ -160,12 +174,9 @@ impl super::AppContext {
 
     #[inline(never)]
     fn record_moved_scene_node_unsuppressed(&self, node_id: NodeId, placer: Option<NodeId>) {
-        self.state
-            .moved_scene_nodes
-            .borrow_mut()
-            .note(MovedSceneNode {
-                node: node_id,
-                placer,
-            });
+        self.state.geometry.borrow_mut().moved.note(MovedSceneNode {
+            node: node_id,
+            placer,
+        });
     }
 }
