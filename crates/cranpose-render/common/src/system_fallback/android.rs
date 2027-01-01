@@ -12,7 +12,7 @@ use std::{
 
 use cranpose_text::Typeface;
 
-use super::{listed, numbered_font::NumberedFont, system_library::SystemLibrary};
+use super::{listed, system_font::SystemFont, system_library::SystemLibrary};
 
 type MatcherPointer = *mut c_void;
 type FontPointer = *mut c_void;
@@ -59,7 +59,7 @@ fn resolve() -> Option<FontMatcher> {
 impl FontMatcher {
     // The font of `ch` in text of `languages`, a list of BCP 47 tags. For a
     // character that no font has it is the system's own.
-    fn font_for(&self, ch: char, languages: &CStr) -> NumberedFont {
+    fn font_for(&self, ch: char, languages: &CStr) -> SystemFont {
         let mut units = [0; 2];
         let units = ch.encode_utf16(&mut units);
         let length = if units.len() == 2 { 2 } else { 1 };
@@ -78,9 +78,9 @@ impl FontMatcher {
                 std::ptr::null_mut(),
             );
             let path = CStr::from_ptr((self.path)(font));
-            let found = NumberedFont {
+            let found = SystemFont {
                 path: PathBuf::from(OsStr::from_bytes(path.to_bytes())),
-                index: u32::try_from((self.index)(font)).unwrap_or(0),
+                place: u32::try_from((self.index)(font)).unwrap_or(0),
             };
             (self.close)(font);
             (self.destroy)(matcher);
@@ -97,7 +97,7 @@ pub(super) fn faces_for(
     let named = matcher.and_then(|matcher| {
         let language = language.map(str::to_owned).or_else(sys_locale::get_locale);
         let languages = CString::new(language.unwrap_or_default()).unwrap_or_default();
-        matcher.font_for(ch, &languages).open()
+        matcher.font_for(ch, &languages).face()
     });
     let listed = matcher.is_none().then(|| listed::faces_for(ch, language));
     named.into_iter().chain(listed.into_iter().flatten())

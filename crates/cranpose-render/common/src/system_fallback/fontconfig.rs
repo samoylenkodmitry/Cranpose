@@ -12,7 +12,7 @@ use std::{
 
 use cranpose_text::{HanRegion, Typeface};
 
-use super::{numbered_font::NumberedFont, system_library::SystemLibrary};
+use super::{system_font::SystemFont, system_library::SystemLibrary};
 
 type Config = *mut c_void;
 type Pattern = *mut c_void;
@@ -111,7 +111,7 @@ impl Library {
     }
 
     // The file of `font` when the font has `ch`.
-    fn file_with(&self, font: Pattern, ch: char) -> Option<NumberedFont> {
+    fn file_with(&self, font: Pattern, ch: char) -> Option<SystemFont> {
         let (mut charset, mut path, mut index) = (null_mut(), null(), 0);
         // SAFETY: the font belongs to a set that lives for ever, and so do its
         // charset and the string of its path. Each call writes its value or
@@ -126,14 +126,14 @@ impl Library {
             (self.integer)(font, c"index".as_ptr(), 0, &mut index);
             // The upper half of the index numbers the instances of a variable
             // font.
-            Some(NumberedFont {
+            Some(SystemFont {
                 path: PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes())),
-                index: u32::try_from(index & 0xFFFF).unwrap_or(0),
+                place: u32::try_from(index & 0xFFFF).unwrap_or(0),
             })
         }
     }
 
-    fn files_with(&self, fonts: NonNull<FontSet>, ch: char) -> Vec<NumberedFont> {
+    fn files_with(&self, fonts: NonNull<FontSet>, ch: char) -> Vec<SystemFont> {
         // SAFETY: fontconfig made the set, which lives for ever.
         let set = unsafe { fonts.as_ref() };
         let Some(fonts) = set.fonts else {
@@ -150,7 +150,7 @@ impl Library {
 }
 
 impl Fontconfig {
-    fn files_with(&mut self, ch: char, language: Option<CString>) -> Vec<NumberedFont> {
+    fn files_with(&mut self, ch: char, language: Option<CString>) -> Vec<SystemFont> {
         let Some(library) = &self.library else {
             return Vec::new();
         };
@@ -191,5 +191,5 @@ pub(super) fn faces_for(
         })
         .files_with(ch, language)
         .into_iter()
-        .filter_map(NumberedFont::open)
+        .filter_map(|font| font.face())
 }

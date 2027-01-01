@@ -21,8 +21,15 @@ mod apple;
 mod fontconfig;
 #[cfg(any(target_os = "android", target_os = "windows"))]
 mod listed;
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-mod numbered_font;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "watchos",
+    target_os = "android",
+    target_os = "linux",
+    target_os = "windows"
+))]
+mod system_font;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod system_library;
 
@@ -69,7 +76,7 @@ pub(crate) fn load_system_fallback_for(ch: char, language: Option<&str>) {
     if !is_first_ask(ch) || installed_face_covers(ch) {
         return;
     }
-    let face = faces_for(ch, language).find(|face| face.covers(ch) && face.is_drawable());
+    let face = faces_for(ch, language).find(|face| face.covers(ch));
     if let Some(face) = face {
         install_fallback_face(face);
     }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use cranpose_text::{HanRegion, Typeface};
 
-use super::numbered_font::NumberedFont;
+use super::system_font::SystemFont;
 
 // The first and the last character of a block.
 type Block = (u32, u32);
@@ -171,7 +171,7 @@ const OTHERS: [&str; 3] = [
 
 // The files of Han characters for text of `region`, its own first.
 #[cfg(target_os = "windows")]
-fn east_asian(region: Option<HanRegion>) -> Vec<NumberedFont> {
+fn east_asian(region: Option<HanRegion>) -> Vec<SystemFont> {
     let own = match region {
         Some(HanRegion::Japan) => "YuGothR.ttc",
         Some(HanRegion::Korea) => "malgun.ttf",
@@ -185,40 +185,40 @@ fn east_asian(region: Option<HanRegion>) -> Vec<NumberedFont> {
 }
 
 #[cfg(target_os = "android")]
-fn east_asian(region: Option<HanRegion>) -> Vec<NumberedFont> {
-    let index = match region {
+fn east_asian(region: Option<HanRegion>) -> Vec<SystemFont> {
+    let place = match region {
         Some(HanRegion::Japan) => 0,
         Some(HanRegion::Korea) => 1,
         Some(HanRegion::MainlandChina) | None => 2,
         Some(HanRegion::Taiwan | HanRegion::HongKong) => 3,
     };
-    vec![NumberedFont {
+    vec![SystemFont {
         path: "/system/fonts/NotoSansCJK-Regular.ttc".into(),
-        index,
+        place,
     }]
 }
 
 #[cfg(target_os = "windows")]
-fn file(name: &str, index: u32) -> NumberedFont {
+fn file(name: &str, place: u32) -> SystemFont {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    NumberedFont {
+    SystemFont {
         path: PathBuf::from(windows).join("Fonts").join(name),
-        index,
+        place,
     }
 }
 
 #[cfg(target_os = "windows")]
-fn files(name: &str) -> impl Iterator<Item = NumberedFont> {
+fn files(name: &str) -> impl Iterator<Item = SystemFont> {
     // Cambria Math is the second font of Cambria's file.
     std::iter::once(file(name, u32::from(name == "cambria.ttc")))
 }
 
 #[cfg(target_os = "android")]
-fn files(name: &str) -> impl Iterator<Item = NumberedFont> {
+fn files(name: &str) -> impl Iterator<Item = SystemFont> {
     ["ttf", "otf"]
-        .map(|kind| NumberedFont {
+        .map(|kind| SystemFont {
             path: PathBuf::from(format!("/system/fonts/{name}.{kind}")),
-            index: 0,
+            place: 0,
         })
         .into_iter()
 }
@@ -246,5 +246,5 @@ pub(super) fn faces_for(
         .flat_map(files)
         .chain(east_asian.into_iter().flatten())
         .chain(OTHERS.into_iter().flat_map(files))
-        .filter_map(NumberedFont::open)
+        .filter_map(|font| font.face())
 }

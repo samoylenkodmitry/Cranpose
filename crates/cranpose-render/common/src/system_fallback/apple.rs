@@ -1,11 +1,13 @@
 //! CoreText, which names the font that an Apple system draws a character with.
 #![expect(unsafe_code, reason = "CoreText is a C library")]
 
+use std::sync::OnceLock;
+
 use cranpose_text::Typeface;
 use objc2_core_foundation::{CFRange, CFRetained, CFString, CFURL};
 use objc2_core_text::{CTFont, CTFontUIFontType, kCTFontURLAttribute};
 
-use crate::font_file::font_file;
+use super::system_font::SystemFont;
 
 // Fonts with Han characters in outlines that the text engine reads. The
 // system draws Chinese with PingFang, whose outlines are in the `hvgl` table
@@ -24,44 +26,53 @@ pub(super) fn faces_for(
     ch: char,
     language: Option<&str>,
 ) -> impl Iterator<Item = Typeface> + use<> {
-    let language = language.map(CFString::from_str);
+    let named = named_for(ch, language);
+    named.and_then(|font| font.face()).into_iter().chain(
+        std::iter::once_with(readable_han)
+            .flatten()
+            .filter_map(SystemFont::face),
+    )
+}
+
+// The font that the system draws `ch` with in text of `language`, or in the
+// user's own language.
+fn named_for(ch: char, language: Option<&str>) -> Option<SystemFont> {
     let text = CFString::from_str(ch.encode_utf8(&mut [0; 4]));
-    std::iter::once(None)
-        .chain(READABLE_HAN.map(Some))
-        .filter_map(move |name| {
-            let base = match name {
-                None => system_font()?,
-                Some(name) => named_font(name),
-            };
-            face_for(&base, &text, language.as_deref())
-        })
-}
-
-fn system_font() -> Option<CFRetained<CTFont>> {
-    // SAFETY: the function only reads its arguments.
-    unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, SIZE, None) }
-}
-
-fn named_font(name: &str) -> CFRetained<CTFont> {
-    // SAFETY: a null matrix stands for the identity.
-    unsafe { CTFont::with_name(&CFString::from_str(name), SIZE, std::ptr::null()) }
-}
-
-// The font that CoreText draws `text` with where `base` lacks it.
-fn face_for(base: &CTFont, text: &CFString, language: Option<&CFString>) -> Option<Typeface> {
+    let language = language.map(CFString::from_str);
     let whole = CFRange {
         location: 0,
         length: text.length(),
     };
+    // SAFETY: the function only reads its arguments.
+    let own = unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, SIZE, None) }?;
     // SAFETY: the range lies within the text.
-    let font = unsafe { base.for_string_with_language(text, whole, language) };
+    let font = unsafe { own.for_string_with_language(&text, whole, language.as_deref()) };
+    system_font(&font).filter(|font| font.place != LAST_RESORT)
+}
+
+fn readable_han() -> &'static [SystemFont] {
+    static FOUND: OnceLock<Vec<SystemFont>> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        READABLE_HAN
+            .into_iter()
+            .filter_map(|name| {
+                // SAFETY: a null matrix stands for the identity.
+                let font: CFRetained<CTFont> =
+                    unsafe { CTFont::with_name(&CFString::from_str(name), SIZE, std::ptr::null()) };
+                // Another font takes the place of a missing one.
+                system_font(&font).filter(|font| font.place == name)
+            })
+            .collect()
+    })
+}
+
+fn system_font(font: &CTFont) -> Option<SystemFont> {
     // SAFETY: the function only reads the font.
-    let name = unsafe { font.post_script_name() }.to_string();
-    if name == LAST_RESORT {
-        return None;
-    }
+    let name = unsafe { font.post_script_name() };
     // SAFETY: the constant is a string of CoreText's own.
     let url = unsafe { font.attribute(kCTFontURLAttribute) }?;
-    let path = url.downcast_ref::<CFURL>()?.to_file_path()?;
-    Typeface::from_collection_by_name(font_file(&path).ok()?, &name).ok()
+    Some(SystemFont {
+        path: url.downcast_ref::<CFURL>()?.to_file_path()?,
+        place: name.to_string(),
+    })
 }
