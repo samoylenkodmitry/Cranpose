@@ -67,6 +67,12 @@ fn text_atlas_fallback_diag_enabled() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct TextGlyphRunCacheKey(pub(super) u64);
 
+#[derive(Clone, Copy)]
+pub(super) struct GlyphRunKeys {
+    pub(super) run: TextGlyphRunCacheKey,
+    pub(super) paint: u64,
+}
+
 // The pixels a run's glyphs cover with coverage, from its raster origin:
 // the box every consumer of the run's place tests, as the rows and columns
 // of a glyph's mask that hold none draw nothing.
@@ -838,15 +844,18 @@ pub(super) fn text_image_raster_rect(
     }
 }
 
-pub(super) fn text_glyph_run_cache_key(
+pub(super) fn glyph_run_keys(
     text_draw: &TextDraw,
     raster_rect: Rect,
     text_scale: f32,
-) -> TextGlyphRunCacheKey {
+) -> GlyphRunKeys {
     let mut state = default_hash::new();
-    super::hash_text_draw_for_cache(text_draw, raster_rect, text_scale, &mut state);
+    let paint = super::hash_text_draw_for_cache(text_draw, raster_rect, text_scale, &mut state);
     (raster_rect.width <= 0.0 || raster_rect.height <= 0.0).hash(&mut state);
-    TextGlyphRunCacheKey(state.finish())
+    GlyphRunKeys {
+        run: TextGlyphRunCacheKey(state.finish()),
+        paint,
+    }
 }
 
 pub(super) fn evict_idle_runs<K: Clone + Eq + Hash, V>(

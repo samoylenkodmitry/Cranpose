@@ -27,11 +27,11 @@ use super::{
     sampling_under,
     text_glyph_cache::{
         CachedEmit, CachedGpuTextGlyphRun, DRAWN_GLYPH_RUNS_SLOTS, GlyphCmdSink, GlyphEmitOut,
-        MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
+        GlyphRunKeys, MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
         OUTGROWN_GLYPH_RUNS_SLOTS, PreparedScissor, RunCut, SharedGlyphScissor,
         TextGlyphRunCacheKey, emit_cached_text_run, emit_clipped_or_turned_from_slot, emit_cut_run,
-        emit_exact_text_hit, evict_idle_runs, record_shared_glyph_cmd, text_draw_scissor,
-        text_glyph_run_cache_key, text_image_raster_rect, within_edges,
+        emit_exact_text_hit, evict_idle_runs, glyph_run_keys, record_shared_glyph_cmd,
+        text_draw_scissor, text_image_raster_rect, within_edges,
     },
     text_image_cache::{TextImageCache, TextImageCacheKey},
     text_item_cache::{
@@ -326,7 +326,7 @@ impl TextResources {
                 return Some(bounds);
             }
             quads.truncate(start);
-            let run = text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
+            let run = glyph_run_keys(text_draw, raster_rect, text_scale).run;
             if !self.empty_full_atlas(run, &mut emptied_largest, upload) {
                 return None;
             }
@@ -658,7 +658,7 @@ impl TextResources {
     #[inline(never)]
     fn try_emit_long_run(
         &mut self,
-        key: TextGlyphRunCacheKey,
+        keys: GlyphRunKeys,
         (text_draw, raster_rect, reach, text_scale): (&TextDraw, Rect, Rect, f32),
         (scissor, viewport, depth, root_scale): (
             PreparedScissor,
@@ -676,6 +676,7 @@ impl TextResources {
         else {
             return false;
         };
+        let key = keys.run;
         let mut retained = self.retained_text_glyph_run(key);
         let mut slot = None;
         if retained.is_none() {
@@ -719,7 +720,7 @@ impl TextResources {
         emit_changing_paragraph(
             self,
             ParagraphDrawInput {
-                key,
+                keys,
                 slot,
                 text_draw,
                 raster_rect,
@@ -756,10 +757,10 @@ impl TextResources {
         let long_run = (text_draw.layout.glyph_count() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
             && !self.in_retained_span
             && !clip_needs_cut(text_draw, viewport))
-        .then(|| text_glyph_run_cache_key(text_draw, raster_rect, text_scale));
-        if let Some(key) = long_run
+        .then(|| glyph_run_keys(text_draw, raster_rect, text_scale));
+        if let Some(keys) = long_run
             && self.try_emit_long_run(
-                key,
+                keys,
                 (text_draw, raster_rect, reach, text_scale),
                 (scissor, viewport, depth, root_scale),
                 (glyph_instances, glyph_cmds),
@@ -791,10 +792,10 @@ impl TextResources {
             WrittenQuads::Frame(start) => glyph_instances.plain.len() - start,
             WrittenQuads::Cache(start) => self.item_cache.quads().len() - start,
         };
-        if let Some(key) = long_run
+        if let Some(keys) = long_run
             && written >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
         {
-            self.drawn_glyph_runs.put(key.0);
+            self.drawn_glyph_runs.put(keys.run.0);
         }
         if matches!(scissor, PreparedScissor::Unclipped)
             && self.try_draw_unclipped_interior(

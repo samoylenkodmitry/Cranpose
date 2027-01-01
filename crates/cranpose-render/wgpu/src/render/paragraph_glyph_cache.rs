@@ -4,15 +4,9 @@
 //! spans with zero CPU glyph walks and zero per-frame GPU uploads; only lines
 //! whose glyphs changed emit shared quads.
 
-use std::{
-    hash::{Hash, Hasher},
-    ops::Range,
-    rc::Rc,
-};
+use std::{ops::Range, rc::Rc};
 
-use cranpose_core::{
-    NodeId, collections::recent_hashes::RecentHashes, hash::default as default_hash,
-};
+use cranpose_core::{NodeId, collections::recent_hashes::RecentHashes};
 use cranpose_render_common::{
     glyph_mask::GlyphMaskCache, glyph_reach::InkSpread, text_atlas::draw_solid_text_lines,
 };
@@ -25,7 +19,7 @@ use super::{
     glyph_atlas::TextGlyphAtlas,
     glyph_writer::GlyphWriter,
     text_glyph_cache::{
-        CachedGpuTextGlyphRun, GlyphCmdSink, PreparedScissor, TextGlyphRunCacheKey,
+        CachedGpuTextGlyphRun, GlyphCmdSink, GlyphRunKeys, PreparedScissor, TextGlyphRunCacheKey,
         push_shared_glyph_cmd,
     },
     text_item_cache::MAX_INDEXED_NODE_ID,
@@ -63,7 +57,7 @@ pub(super) struct GlyphStage<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ParagraphDrawInput<'a> {
-    pub(super) key: TextGlyphRunCacheKey,
+    pub(super) keys: GlyphRunKeys,
     pub(super) slot: Option<usize>,
     pub(super) text_draw: &'a TextDraw,
     pub(super) raster_rect: Rect,
@@ -165,7 +159,7 @@ pub(super) fn emit_changing_paragraph(
             ParagraphEmitOutcome::Emitted => return true,
             ParagraphEmitOutcome::Fallback => return false,
             ParagraphEmitOutcome::AtlasFull => {
-                if !text.empty_full_atlas(input.key, &mut emptied_largest, upload) {
+                if !text.empty_full_atlas(input.keys.run, &mut emptied_largest, upload) {
                     return false;
                 }
             }
@@ -259,13 +253,12 @@ impl ParagraphGlyphCache {
         };
         // Resetting the atlas before a retry clears all the slots.
         let idx = input.slot.filter(|_| self.active > 0);
-        let paint_hash =
-            paragraph_paint_hash(text_draw, input.text_scale, stage.atlas.generation());
+        let paint_hash = input.keys.paint;
         if idx.is_none()
             && !probe_admits(
                 stage.seen,
                 node_id,
-                paint_hash,
+                paint_hash ^ mix64(stage.atlas.generation()),
                 &text_draw.layout,
                 stage.frame,
             )
@@ -283,7 +276,7 @@ impl ParagraphGlyphCache {
                     match_lines(entry, &mut self.matches, text_draw, input.text_scale);
                 if matched > 0 && matched * 2 >= text_draw.layout.line_count() {
                     entry.matched_once = true;
-                    entry.last_key = input.key;
+                    entry.last_key = input.keys.run;
                     return emit_matched_plan(
                         (entry, &self.matches, suffix),
                         text,
@@ -303,7 +296,7 @@ impl ParagraphGlyphCache {
             }
         }
         self.replace_entry(
-            (idx, paint_hash, input.key),
+            (idx, paint_hash, input.keys.run),
             text,
             draw,
             stage,
@@ -591,16 +584,6 @@ fn mix64(x: u64) -> u64 {
 
 fn cooldown_tag(node_id: NodeId, epoch: u64) -> u64 {
     mix64((node_id.0 as u64) ^ 1) ^ mix64(epoch ^ 2)
-}
-
-fn paragraph_paint_hash(text_draw: &TextDraw, text_scale: f32, atlas_generation: u64) -> u64 {
-    let mut state = default_hash::new();
-    atlas_generation.hash(&mut state);
-    text_draw.style_hash.hash(&mut state);
-    text_draw.hash_glyph_paint(&mut state);
-    text_draw.font_size.to_bits().hash(&mut state);
-    text_scale.to_bits().hash(&mut state);
-    state.finish()
 }
 
 fn pick_eviction_slot(

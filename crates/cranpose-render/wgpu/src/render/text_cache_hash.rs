@@ -19,20 +19,22 @@ pub(super) fn hash_text_raster_geometry_for_cache<H: Hasher>(
     }
 }
 
-// Hashes what a text draws apart from where and how large its rect is.
+// A paragraph can reuse lines with the same paint across different layouts.
 pub(super) fn hash_text_draw_for_cache<H: Hasher>(
     text_draw: &TextDraw,
     raster_rect: Rect,
     text_scale: f32,
     state: &mut H,
-) {
-    text_draw.text_render_hash().hash(state);
-    text_draw.layout.id().hash(state);
+) -> u64 {
     text_draw.style_hash.hash(state);
     text_draw.hash_glyph_paint(state);
     hash_text_gradient_phase_for_cache(text_draw, raster_rect, state);
     text_draw.font_size.to_bits().hash(state);
     text_scale.to_bits().hash(state);
+    let paint = state.finish();
+    text_draw.text_render_hash().hash(state);
+    text_draw.layout.id().hash(state);
+    paint
 }
 
 pub(crate) fn hash_text_gradient_phase_for_cache<H: Hasher>(
