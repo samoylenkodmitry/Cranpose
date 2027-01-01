@@ -66,7 +66,7 @@ fn is_first_ask(ch: char) -> bool {
 // the BCP 47 tag `language`, or in the user's own language. An installed face
 // that has `ch` already keeps it.
 pub(crate) fn load_system_fallback_for(ch: char, language: Option<&str>) {
-    if installed_face_covers(ch) || !is_first_ask(ch) {
+    if !is_first_ask(ch) || installed_face_covers(ch) {
         return;
     }
     let face = faces_for(ch, language).find(|face| face.covers(ch) && face.is_drawable());
