@@ -275,9 +275,10 @@ jobs:
           - board: e32r35t
             runner: device-e32r35t
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: write
+      issues: write
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -286,6 +287,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release tags name the release that main is compared with.
+          fetch-depth: 0
           persist-credentials: false
       - name: Name the board's folder
         run: echo "ESP32_OUTPUT=$RUNNER_TEMP/esp32-$GITHUB_RUN_ID-$BOARD" >> "$GITHUB_ENV"
@@ -302,6 +305,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: just perf-publish "$ESP32_OUTPUT/report.json"
+      - name: Compare main with the last release
+        id: release
+        if: ${{ !cancelled() }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: just perf-esp32-release "$BOARD" "$ESP32_OUTPUT/release"
+      - name: Report the screens that main draws slower
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just perf-report "$ESP32_OUTPUT/release/run.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
@@ -310,6 +323,8 @@ jobs:
             ${{ env.ESP32_OUTPUT }}/*.log
             ${{ env.ESP32_OUTPUT }}/*.build
             ${{ env.ESP32_OUTPUT }}/*.json
+            ${{ env.ESP32_OUTPUT }}/release/*.json
+            ${{ env.ESP32_OUTPUT }}/release/*/*.log
           retention-days: 30
 
   # The Mac the Mate 20 X is attached to builds Cranpose's APKs, signed by
