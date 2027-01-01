@@ -41,6 +41,8 @@ mod recomposed_closures;
 mod replaced_page;
 #[path = "support/reversed_children.rs"]
 mod reversed_children;
+#[path = "support/selected_texts.rs"]
+mod selected_texts;
 #[path = "support/wrapped_texts_resize.rs"]
 mod wrapped_texts_resize;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
@@ -712,6 +714,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontParts { .. }
         | BenchCase::ReversedChildren { .. }
         | BenchCase::ReplacedPage(_)
+        | BenchCase::SelectedTexts
         | BenchCase::MovingRows
         | BenchCase::MovableChildren
         | BenchCase::EqualClosures
@@ -763,6 +766,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::FrontParts { parents, parts } => FrontPartsRoot(Rc::clone(step), parents, parts),
         BenchCase::ReversedChildren { parents } => ReversedChildrenRoot(Rc::clone(step), parents),
         BenchCase::ReplacedPage(contents) => ReplacedPageRoot(Rc::clone(step), contents),
+        BenchCase::SelectedTexts => selected_texts::SelectedTextsRoot(Rc::clone(step)),
         BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_core::{MutableState, rememberMutableStateOf, with_key};
+use cranpose_core::{LaunchedEffect, MutableState, rememberMutableStateOf, with_key};
 use cranpose_macros::composable;
 use cranpose_ui::{
     Box, BoxSpec, Column, ColumnSpec, LayoutModifierMeasureResult, Modifier, Size, Spacer, Text,
@@ -16,6 +16,7 @@ pub(super) enum Page {
     Children,
     MeasureReaders,
     OneReaderLeaves,
+    FrameEffects,
     Styles,
 }
 
@@ -54,6 +55,12 @@ pub(super) fn ReplacedPageRoot(handle: Rc<StepHandle>, contents: Page) {
                     with_key(&item, || AsWideAs(width));
                 }
             }
+            // Each effect of a page waits for the next frame.
+            Page::FrameEffects => {
+                for _ in 0..1024 {
+                    FrameEffect();
+                }
+            }
             Page::Styles => {
                 for card in 0..64_u8 {
                     TypeSamples(card % 4);
@@ -69,6 +76,15 @@ fn AsWideAs(width: MutableState<f32>) {
         let content = measurable.measure(constraints);
         LayoutModifierMeasureResult::new(Size::new(width.get(), content.height()), 0.0, 0.0)
     }));
+}
+
+#[composable]
+fn FrameEffect() {
+    LaunchedEffect((), async |scope| {
+        loop {
+            scope.with_frame_nanos(|_| ()).await;
+        }
+    });
 }
 
 // Every card shows the same fifteen sizes under one of four headings.

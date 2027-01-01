@@ -19,6 +19,7 @@ pub(super) enum BenchCase {
     FrontParts { parents: usize, parts: usize },
     ReversedChildren { parents: usize },
     ReplacedPage(Page),
+    SelectedTexts,
     MovingRows,
     EqualClosures,
     ChangedClosures,
@@ -27,7 +28,7 @@ pub(super) enum BenchCase {
 }
 
 impl BenchCase {
-    pub(super) const NAMED: [(Self, &'static str); 30] = [
+    pub(super) const NAMED: [(Self, &'static str); 32] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
@@ -73,7 +74,9 @@ impl BenchCase {
         (Self::ReplacedPage(Page::Children), "fresh_nodes"),
         (Self::ReplacedPage(Page::MeasureReaders), "measure_readers"),
         (Self::ReplacedPage(Page::OneReaderLeaves), "reader_leaves"),
+        (Self::ReplacedPage(Page::FrameEffects), "frame_effects"),
         (Self::ReplacedPage(Page::Styles), "type_samples"),
+        (Self::SelectedTexts, "selected_texts"),
         (Self::MovingRows, "moving_rows"),
         (Self::EqualClosures, "equal_closures"),
         (Self::ChangedClosures, "changed_closures"),
