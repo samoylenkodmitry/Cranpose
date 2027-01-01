@@ -32,6 +32,7 @@ use cranpose_ui::{
     layout::{MeasureLayoutOptions, measure_layout_with_options},
     rememberLazyListState,
     round_scaling_list::CentreAnchor,
+    take_geometry_scene_nodes, take_geometry_scene_nodes_into,
     widgets::wear::{
         WearScalingLazyColumn, WearScalingLazyColumnSpec, WearScalingListState,
         rememberWearScalingListState,
@@ -74,10 +75,11 @@ enum Case {
     SubcomposeKeptChildren,
     SubcomposeWideChildren,
     MeasureSubcomposeToggle,
+    LayoutResizeAndSettle,
 }
 
 impl Case {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
         Self::WearScalingListScroll,
@@ -86,6 +88,7 @@ impl Case {
         Self::SubcomposeKeptChildren,
         Self::SubcomposeWideChildren,
         Self::MeasureSubcomposeToggle,
+        Self::LayoutResizeAndSettle,
     ];
 
     fn parse(raw: &str) -> Option<Self> {
@@ -98,6 +101,7 @@ impl Case {
             "subcompose_kept_children" => Some(Self::SubcomposeKeptChildren),
             "subcompose_wide_children" => Some(Self::SubcomposeWideChildren),
             "subcompose_measure_toggle" => Some(Self::MeasureSubcomposeToggle),
+            "layout_resize_and_settle" => Some(Self::LayoutResizeAndSettle),
             _ => None,
         }
     }
@@ -112,6 +116,7 @@ impl Case {
             Self::SubcomposeKeptChildren => "subcompose_kept_children",
             Self::SubcomposeWideChildren => "subcompose_wide_children",
             Self::MeasureSubcomposeToggle => "subcompose_measure_toggle",
+            Self::LayoutResizeAndSettle => "layout_resize_and_settle",
         }
     }
 }
@@ -127,6 +132,7 @@ enum ScrollStates {
     Tick(MutableState<usize>),
     // Measure-time subcomposition across active lazy list slots toggling keyed children.
     MeasureToggle(Box<MeasureToggleDriver>),
+    ResizeAndSettle,
 }
 
 struct MeasureToggleDriver {
@@ -466,6 +472,17 @@ fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollState
     let mut width = 360.0 + ((frame % WIDTH_CYCLE) as f32) * 2.0;
     let scrolled = match states {
         ScrollStates::None => false,
+        ScrollStates::ResizeAndSettle => {
+            // A frame drains the resized nodes and checks the same layout
+            // once more. Its caller drops the empty result between frames.
+            measure_once(composition, width);
+            let mut nodes = take_geometry_scene_nodes();
+            black_box(&nodes);
+            measure_once(composition, width);
+            take_geometry_scene_nodes_into(&mut nodes);
+            black_box(nodes);
+            return;
+        }
         ScrollStates::Growing(count) => {
             width = 360.0;
             if frame == GROWING_FRAME {
@@ -597,7 +614,9 @@ fn render_case_scene(
         Case::WearScalingListScroll => {
             WearScalingListScrollScene(WEAR_LIST_COUNT, WEAR_ITEMS_PER_LIST, Rc::clone(wear_sink));
         }
-        Case::LayoutModifierChain => LayoutModifierChainScene(MODIFIER_NODE_COUNT),
+        Case::LayoutModifierChain | Case::LayoutResizeAndSettle => {
+            LayoutModifierChainScene(MODIFIER_NODE_COUNT);
+        }
         Case::LayoutGrowingChildren => {
             let count = rememberMutableStateOf(|| GROWING_CHILDREN);
             count_sink.set(Some(count));
@@ -730,6 +749,7 @@ fn frame_states(
             ScrollStates::MeasureToggle(Box::new(MeasureToggleDriver::new()))
         }
         Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
+        Case::LayoutResizeAndSettle => ScrollStates::ResizeAndSettle,
     }
 }
 
