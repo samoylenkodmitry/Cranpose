@@ -227,17 +227,12 @@ fn text_falls_back_per_character_and_punctuation_and_spaces_stay_with_their_word
 }
 
 #[test]
-fn characters_without_a_glyph_of_their_own_keep_the_run() {
+fn a_line_break_keeps_the_run() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(DEVANAGARI_VF)]);
 
-    // A line break and a character no typeface maps (Thai KO KAI).
     assert_eq!(
-        runs(&resolver, "नम\nस्\u{0E01}ते", plain(&FontFamily::Default)),
-        [("नम\nस्\u{0E01}ते", "CranScan UI Devanagari".into())]
-    );
-    assert_eq!(
-        runs(&resolver, "\u{0E01}a", plain(&FontFamily::Default)),
-        [("\u{0E01}a", "Roboto".into())]
+        runs(&resolver, "नम\nस्ते", plain(&FontFamily::Default)),
+        [("नम\nस्ते", "CranScan UI Devanagari".into())]
     );
 }
 
@@ -369,6 +364,27 @@ fn text_of_the_default_family_leaves_a_first_font_with_the_forms_of_another_lang
     // A family the text asks for draws all it has.
     let named = FontFamily::Named(HAN_SC.into());
     assert_eq!(family_in(&named, "ja"), [HAN_SC]);
+}
+
+// The box of another typeface can have no outline, and the character would
+// leave no trace.
+#[test]
+fn a_character_of_no_typeface_shows_the_box_of_the_texts_own() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(DEVANAGARI_VF)]);
+
+    // No typeface here maps the Thai letter.
+    assert_eq!(
+        runs(&resolver, "न\u{0E01}न", plain(&FontFamily::Default)),
+        [
+            ("न", "CranScan UI Devanagari".into()),
+            ("\u{0E01}", "Roboto".into()),
+            ("न", "CranScan UI Devanagari".into())
+        ]
+    );
+    assert_eq!(
+        runs(&resolver, "\u{0E01}a", plain(&FontFamily::Default)),
+        [("\u{0E01}a", "Roboto".into())]
+    );
 }
 
 #[test]

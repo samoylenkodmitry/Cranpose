@@ -212,7 +212,9 @@ impl Split<'_, '_> {
         if picked.is_none() && !ignorable {
             report_missing(self.chain.missing_glyph, ch);
         }
-        let link = picked.or_else(|| run.map(|run| run.link)).unwrap_or(0);
+        // A character of no typeface shows the box of the text's own. The box of
+        // another typeface can have no outline.
+        let link = picked.unwrap_or(0);
         if run.is_none_or(|run| run.link != link) {
             if let Some(run) = run {
                 visit(run.start..at, self.chain.links[run.link].typeface);
