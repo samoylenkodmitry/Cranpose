@@ -37,6 +37,10 @@ struct AndroidNotifier {
 }
 
 impl Notifier for AndroidNotifier {
+    fn sound_directory(&self) -> Option<std::path::PathBuf> {
+        Some(super::host::internal_data_path()?.join("notification-sounds"))
+    }
+
     fn request_permission(&self) {
         let Some(app) = &self.activity else {
             log::warn!("the notification permission needs an activity to ask for it");
@@ -151,6 +155,7 @@ fn options(request: &NotifyRequest) -> String {
         NotificationSound::Default => {}
         NotificationSound::Silent => options["silent"] = json!(true),
         NotificationSound::Named(name) => options["sound"] = json!(name),
+        NotificationSound::Installed(clip) => options["clip"] = json!(clip.file_name()),
     }
     options.to_string()
 }

@@ -63,6 +63,10 @@ pub(crate) fn refresh_allowed() {
 struct IosNotifier;
 
 impl Notifier for IosNotifier {
+    fn sound_directory(&self) -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Sounds"))
+    }
+
     fn set_categories(&self, groups: &[NotificationCategory]) {
         let categories: Vec<_> = groups
             .iter()
@@ -235,6 +239,11 @@ pub fn notification_request(request: &NotifyRequest) -> Retained<UNNotificationR
     }
     match &request.sound {
         NotificationSound::Silent => {}
+        NotificationSound::Installed(clip) => {
+            content.setSound(Some(&UNNotificationSound::soundNamed(&NSString::from_str(
+                clip.file_name(),
+            ))));
+        }
         NotificationSound::Named(name) if !name.is_empty() && !name.contains(['/', '\\']) => {
             content.setSound(Some(&UNNotificationSound::soundNamed(&NSString::from_str(
                 name,
