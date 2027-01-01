@@ -61,6 +61,7 @@ pub mod media_route;
 mod media_source;
 mod media_uri;
 pub mod memory_pressure;
+mod microphone_action;
 pub mod microphone_permission;
 pub mod microphone_standby;
 #[cfg(all(not(target_arch = "wasm32"), feature = "http-native"))]
@@ -385,11 +386,13 @@ pub use memory_pressure::{
     MemoryPressure, MemoryPressureObserver, observe_memory_pressure, publish_memory_pressure,
     rememberMemoryPressure,
 };
+pub use microphone_action::{MicrophoneAction, rememberMicrophoneAction};
 pub use microphone_permission::{
     MicrophoneAccess, MicrophonePermission, MicrophonePermissionObserver, PreparedMicrophone,
     microphone_permission, observe_microphone_permission, open_microphone_settings,
     prepare_microphone, publish_microphone_permission, rememberMicrophonePermission,
-    request_microphone_permission, set_platform_microphone_access,
+    rememberMicrophonePermissionEvents, request_microphone_permission,
+    set_platform_microphone_access,
 };
 pub use microphone_standby::{
     MicrophoneStandby, MicrophoneStandbyLease, StandbyNotice, hold_microphone_standby,

@@ -10,16 +10,21 @@ use cranpose_ui_layout::ParentData;
 pub(crate) struct SharedParentData(Option<Rc<ParentData>>);
 
 impl SharedParentData {
-    pub(crate) fn of(data: ParentData) -> Self {
-        Self((data != ParentData::default()).then(|| Rc::new(data)))
-    }
-
-    // Holds `data` in place of the data held. A chain that alone holds its
-    // data writes over it: no record keeps that pointer to compare with.
-    pub(crate) fn set(&mut self, data: ParentData) {
-        match self.0.as_mut().and_then(Rc::get_mut) {
-            Some(held) if data != ParentData::default() => *held = data,
-            _ => *self = Self::of(data),
+    // The chain clears default data separately. Consecutive children often
+    // request the same fill. Custom layout data belongs to its own child.
+    pub(in crate::modifier) fn set(&mut self, data: ParentData, previous: Option<&Self>) {
+        if let Some(held) = self.0.as_mut().and_then(Rc::get_mut) {
+            *held = data;
+        } else if data.layout_data.is_none()
+            && let Some(other) = previous.and_then(|previous| previous.0.as_ref())
+            && other.weight.to_bits() == data.weight.to_bits()
+            && other.fill_width_fraction.to_bits() == data.fill_width_fraction.to_bits()
+            && other.fill_height_fraction.to_bits() == data.fill_height_fraction.to_bits()
+            && **other == data
+        {
+            self.0 = Some(Rc::clone(other));
+        } else {
+            self.0 = Some(Rc::new(data));
         }
     }
 

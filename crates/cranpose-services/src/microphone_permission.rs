@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use cranpose_core::{ProcessIds, State, rememberEventStream};
+use cranpose_core::{EventStream, ProcessIds, State, rememberEventStream};
 
 use crate::registry::ServiceRegistry;
 
@@ -173,13 +173,30 @@ impl Drop for MicrophonePermissionObserver {
 pub fn observe_microphone_permission(
     observer: impl Fn(MicrophonePermission) + Send + Sync + 'static,
 ) -> MicrophonePermissionObserver {
-    let id = NEXT_OBSERVER.next();
     let observer: Observer = Arc::new(observer);
-    if let Ok(mut observers) = observers().lock() {
-        observers.push((id, Arc::clone(&observer)));
-    }
+    let registration = subscribe(Arc::clone(&observer));
     observer(microphone_permission());
+    registration
+}
+
+fn subscribe(observer: Observer) -> MicrophonePermissionObserver {
+    let id = NEXT_OBSERVER.next();
+    if let Ok(mut observers) = observers().lock() {
+        observers.push((id, observer));
+    }
     MicrophonePermissionObserver { id }
+}
+
+/// Delivers each publication from the microphone backend, including consecutive
+/// identical answers. Subscription does not emit the current permission or
+/// launch a prompt. Use [`rememberMicrophonePermission`] for the current value
+/// and for changes made in system settings.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn rememberMicrophonePermissionEvents() -> EventStream<MicrophonePermission> {
+    rememberEventStream((), |sender| {
+        subscribe(Arc::new(move |permission| sender.send(permission)))
+    })
 }
 
 /// The permission as observable state, read again each time the
