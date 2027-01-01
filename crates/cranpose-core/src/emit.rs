@@ -70,6 +70,7 @@ impl Composer {
         applier.get_mut(id).ok().and_then(|node| node.parent())
     }
 
+    #[cold]
     fn queue_replaced_slot_node_removal(&self, old_id: NodeId, old_generation: u32) {
         log::trace!(
             target: "cranpose::compose::emit",
@@ -492,9 +493,12 @@ impl Composer {
         } else {
             self.finish_unmounted_new_node(emitted, type_name)
         };
-        let recorded = self.record_node_with_parent_in_slots(id, generation, parent_id, source);
-        if recorded != NodeSlotUpdate::Inserted {
-            self.finish_non_inserted_slot_record(id, recorded);
+        match self.record_node_with_parent_in_slots(id, generation, parent_id, source) {
+            NodeSlotUpdate::Inserted => {}
+            NodeSlotUpdate::Replaced { old_generation } => {
+                self.queue_replaced_slot_node_removal(id, old_generation);
+            }
+            NodeSlotUpdate::Reused => Self::report_reused_new_node(id),
         }
         id
     }
@@ -522,19 +526,11 @@ impl Composer {
 
     #[cold]
     #[inline(never)]
-    fn finish_non_inserted_slot_record(&self, id: NodeId, recorded: NodeSlotUpdate) {
-        match recorded {
-            NodeSlotUpdate::Inserted => {}
-            NodeSlotUpdate::Replaced { old_generation } => {
-                self.queue_replaced_slot_node_removal(id, old_generation);
-            }
-            NodeSlotUpdate::Reused => {
-                log::warn!(
-                    target: "cranpose::compose::emit",
-                    "slot writer reported reuse for newly emitted node #{id}",
-                );
-            }
-        }
+    fn report_reused_new_node(id: NodeId) {
+        log::warn!(
+            target: "cranpose::compose::emit",
+            "slot writer reported reuse for newly emitted node #{id}",
+        );
     }
 
     // Mounts node `id`, which the pass just made, under the frame it is made
