@@ -4,11 +4,14 @@ use cranpose_animation::{AnimationType, Easing, tween};
 use cranpose_coroflow::ProvideViewModelStore;
 use cranpose_services::{BackGesture, PredictiveBackHandler, ProvideSaveableScope};
 use cranpose_ui::{
-    ContentSeek, SeekableCrossfade, composable,
+    ContentSeek, SeekableAnimatedContent, composable,
     widgets::{Dialog, DialogSpec},
 };
 
-use crate::controller::{Entry, HostView, NavController};
+use crate::{
+    controller::{Entry, HostView, NavController},
+    transitions::NavTransitions,
+};
 
 /// How long Compose's `NavHost` fades between destinations.
 const DEFAULT_TRANSITION_MILLIS: u64 = 700;
@@ -96,6 +99,29 @@ pub fn NavHostWithDialogs<R, D, F>(
     D: Fn(&R) -> Option<DialogSpec> + 'static,
     F: FnMut(R) + 'static,
 {
+    NavHostWithTransitions(
+        controller,
+        NavTransitions::fade(transition),
+        dialog,
+        content,
+    );
+}
+
+/// [`NavHostWithDialogs`] whose screens change with `transitions` — Compose's
+/// `NavHost(enterTransition, exitTransition, popEnterTransition,
+/// popExitTransition)`. An interactive back gesture moves the transition of a
+/// pop under the finger.
+#[composable(no_skip)]
+pub fn NavHostWithTransitions<R, D, F>(
+    controller: NavController<R>,
+    transitions: NavTransitions,
+    dialog: D,
+    content: F,
+) where
+    R: Clone + PartialEq + 'static,
+    D: Fn(&R) -> Option<DialogSpec> + 'static,
+    F: FnMut(R) + 'static,
+{
     let HostView {
         screen,
         toward,
@@ -129,11 +155,24 @@ pub fn NavHostWithDialogs<R, D, F>(
         });
     let content = Rc::new(RefCell::new(content));
     let shown = Rc::clone(&content);
-    SeekableCrossfade(screen, seek, transition, move |entry| {
-        if let Some(entry) = entry {
-            compose_entry(entry, &shown);
-        }
-    });
+    SeekableAnimatedContent(
+        screen,
+        seek,
+        move |from, to| {
+            // Ids grow with each visit, so an older entry comes back by a pop.
+            let visit = |entry: &Option<Entry<R>>| entry.as_ref().map(Entry::id);
+            if visit(to) < visit(from) {
+                transitions.pop()
+            } else {
+                transitions.push()
+            }
+        },
+        move |entry| {
+            if let Some(entry) = entry {
+                compose_entry(entry, &shown);
+            }
+        },
+    );
     for (depth, entry, spec) in dialogs {
         let content = Rc::clone(&content);
         cranpose_core::key(entry.id(), move || {

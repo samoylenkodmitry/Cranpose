@@ -42,6 +42,7 @@ mod linked_text_test;
 mod long_press_test;
 mod mesh_surface_selection_test;
 mod mesh_surfaces_test;
+mod modal_back_progress_test;
 mod modifier_offset_test;
 mod modifier_reuse_test;
 mod modifier_size_position_test;

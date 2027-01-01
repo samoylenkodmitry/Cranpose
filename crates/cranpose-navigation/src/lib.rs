@@ -7,6 +7,8 @@ mod controller;
 mod deep_links;
 mod host;
 mod saved_scroll;
+mod swipe_back;
+mod transitions;
 
 pub use browser::BindBrowserHistory;
 pub use controller::{
@@ -14,9 +16,11 @@ pub use controller::{
     rememberSaveableNavController,
 };
 pub use deep_links::BindDeepLinks;
-pub use host::{NavHost, NavHostWith, NavHostWithDialogs};
+pub use host::{NavHost, NavHostWith, NavHostWithDialogs, NavHostWithTransitions};
 pub use saved_scroll::{
     rememberSaveableLazyGridState, rememberSaveableLazyListState,
     rememberSaveableLazyStaggeredGridState, rememberSaveablePagerState,
     rememberSaveableScrollState,
 };
+pub use swipe_back::SwipeBackArea;
+pub use transitions::NavTransitions;

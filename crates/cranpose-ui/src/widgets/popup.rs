@@ -484,7 +484,11 @@ fn PopupLayer(entry: PopupEntry) {
         }),
         BoxSpec::default(),
         move || {
-            with_current_composer(|composer| composer.with_captured_locals(&locals, |_| content()));
+            with_current_composer(|composer| {
+                composer.with_captured_locals(&locals, |_| {
+                    crate::nested_scroll::without_nested_scroll(|| content());
+                });
+            });
         },
     );
 }

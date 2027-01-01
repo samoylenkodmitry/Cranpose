@@ -239,7 +239,8 @@ pub use lazy_prefetch::{
 };
 pub use memory_headroom::{current_memory_headroom, set_memory_headroom};
 pub use modal::{
-    ModalRegistration, clear_modals, dispatch_modal_back, local_modal_depth, modal_depth,
+    ModalBackProgress, ModalRegistration, clear_modals, dispatch_modal_back,
+    dispatch_modal_back_progress, local_modal_depth, modal_depth,
 };
 #[doc(hidden)]
 pub use modifier::{__ConstModifier, __kept_modifier, __modifier_inspector_enabled};

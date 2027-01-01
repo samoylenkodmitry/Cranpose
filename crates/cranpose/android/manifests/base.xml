@@ -42,6 +42,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Only the explicit PendingIntent on a notification can deliver its action. -->
+        <receiver
+            android:name="dev.cranpose.android.CranposeNotificationResponse"
+            android:exported="false" />
+
         <!--
             After an update, builds the pipelines the app's last launches drew
             before its first launch: the driver's compiled pipelines belong to

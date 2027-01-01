@@ -49,6 +49,8 @@
 //! `SCREEN=plain_fills` shows, 320 by 480, 240 small fills without round
 //! corners whose heights change every frame. `SCREEN=disc_edges` shows, 320 by
 //! 480, a piece of the edge of four discs 80,000 pixels wide.
+//! `SCREEN=moving_bars` shows, 320 by 480, 24 progress bars with round ends
+//! that all move in every frame.
 //!
 //! `PIXELS=rgb565` draws 16-bit pixels, high byte first, as the ESP32
 //! boards' displays take them, in place of RGBA bytes.
@@ -96,6 +98,8 @@ mod falling_rings;
 mod frame_time;
 #[path = "../tests/support/long_scroll.rs"]
 mod long_scroll;
+#[path = "../tests/support/moving_bars.rs"]
+mod moving_bars;
 #[path = "../tests/support/plain_fills.rs"]
 mod plain_fills;
 #[path = "../tests/support/radial_fills.rs"]
@@ -201,8 +205,8 @@ impl Bar {
 }
 
 // What the frames show: `SCREEN=dashboard`, `paths`, `moves`, `wall`,
-// `scroll`, `radial`, `falling_rings`, `plain_fills`, `disc_edges`, `shrink` or
-// the bar.
+// `scroll`, `radial`, `falling_rings`, `plain_fills`, `disc_edges`,
+// `moving_bars`, `shrink` or the bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
     Bar,
@@ -215,6 +219,7 @@ enum Shown {
     FallingRings,
     PlainFills,
     DiscEdges,
+    MovingBars,
     Shrink,
 }
 
@@ -230,6 +235,7 @@ impl Shown {
             Ok("falling_rings") => Self::FallingRings,
             Ok("plain_fills") => Self::PlainFills,
             Ok("disc_edges") => Self::DiscEdges,
+            Ok("moving_bars") => Self::MovingBars,
             Ok("shrink") => Self::Shrink,
             _ => Self::Bar,
         }
@@ -247,6 +253,7 @@ impl Shown {
             | Self::FallingRings
             | Self::PlainFills
             | Self::DiscEdges
+            | Self::MovingBars
             | Self::Shrink => TALL_HEIGHT,
         }
     }
@@ -604,6 +611,7 @@ fn Screen(setup: Setup) {
         Shown::FallingRings => falling_rings::FallingRings(),
         Shown::PlainFills => plain_fills::PlainFills(),
         Shown::DiscEdges => disc_edges::DiscEdges(),
+        Shown::MovingBars => moving_bars::MovingBars(),
         Shown::Shrink => ShrinkingColumn(setup.peak_rows),
     }
 }

@@ -494,6 +494,7 @@ dependencies = [
  "pollster",
  "portable-atomic",
  "raw-window-handle",
+ "serde_json",
  "thiserror 2.0.27",
  "wasm-bindgen",
  "wasm-bindgen-futures",
