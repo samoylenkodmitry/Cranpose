@@ -1,7 +1,5 @@
-// Blurred drop shadows whose colour changes every frame blur again each
-// frame through the scenes the renderer keeps for its shadows: after the
-// first frames the renderer builds no frame scenes, each of which takes a
-// bank on the heap.
+// The cards share a blur. A change in opacity affects the final pixels
+// without another blur or another frame scene.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -101,15 +99,8 @@ fn animated_blurred_shadows_build_no_frame_scenes() {
         tint.set(step);
         let (built, misses, hits, pixels) = frame(&mut shell);
         if step > 0 {
-            // All three cards share the same 90x32 size at integer offsets.
-            // Their blur radius (8), offset (y = 3) and shadow color also match.
-            // Card 0 blurs the tint once; the other two reuse it.
-            assert_eq!(misses, 1, "frame {step} blurs the shared shadow once");
-            assert_eq!(
-                hits,
-                CARDS - 1,
-                "frame {step} reuses the blurred shadow for matching cards"
-            );
+            assert_eq!(misses, 0, "frame {step} changes only shadow opacity");
+            assert_eq!(hits, CARDS, "frame {step} reuses the blur for all cards");
             let reference = shadow_row(&pixels, 0);
             assert!(
                 reference

@@ -103,6 +103,14 @@ pub(super) fn record_shadow_caster(
     let Some(shape) = loose_shape(primitive, layer) else {
         return false;
     };
+    record_caster(recorder, shape, blend_mode)
+}
+
+fn record_caster(
+    recorder: &mut Arc<ShapeRecorder>,
+    shape: DrawPrimitive,
+    blend_mode: BlendMode,
+) -> bool {
     let recorder = Arc::make_mut(recorder);
     let recorded = if blend_mode == BlendMode::SrcOver {
         recorder.push_primitive(shape)
@@ -110,6 +118,34 @@ pub(super) fn record_shadow_caster(
         recorder.push_shape_primitive(shape, blend_mode)
     };
     matches!(recorded, Recorded::Shape(_))
+}
+
+// A blur scales linearly with the opacity of a single solid fill. The
+// composite can scale the result of the blur across frames and cards.
+fn record_drop_caster(
+    recorder: &mut Arc<ShapeRecorder>,
+    primitive: &DrawPrimitive,
+    layer: &GraphicsLayer,
+    mode: BlendMode,
+    radius: f32,
+) -> Option<f32> {
+    let mut shape = loose_shape(primitive, layer)?;
+    let opacity = match &mut shape {
+        DrawPrimitive::Rect {
+            brush: Brush::Solid(color),
+            stroke: None,
+            ..
+        }
+        | DrawPrimitive::RoundRect {
+            brush: Brush::Solid(color),
+            stroke: None,
+            ..
+        } if radius > 0.0 && mode == BlendMode::SrcOver && color.3 > 0.0 && color.3 < 1.0 => {
+            std::mem::replace(&mut color.3, 1.0)
+        }
+        _ => 1.0,
+    };
+    record_caster(recorder, shape, mode).then_some(opacity)
 }
 
 // The box, the brush and the resolved corners of a filled rect.
@@ -186,9 +222,11 @@ pub(super) fn push_shadow_primitive(
             blend_mode,
         } => {
             let mut shapes = scene.take_shadow_recorder();
-            if !record_shadow_caster(&mut shapes, shape, layer, *blend_mode) {
+            let Some(opacity) =
+                record_drop_caster(&mut shapes, shape, layer, *blend_mode, *blur_radius)
+            else {
                 return;
-            }
+            };
             let cutouts = if let Some(cutout) = cutout {
                 let mut recorder = scene.take_shadow_recorder();
                 if !record_shadow_caster(&mut recorder, cutout, layer, BlendMode::DstOut) {
@@ -204,6 +242,7 @@ pub(super) fn push_shadow_primitive(
                 post_blur_cutouts: cutouts,
                 texts: vec![],
                 blur_radius: *blur_radius,
+                opacity,
                 clip,
                 rounded_clip: None,
                 z_index: 0,
@@ -216,12 +255,7 @@ pub(super) fn push_shadow_primitive(
             blend_mode,
             clip_rect,
         } => {
-            let abs_clip = Rect {
-                x: clip_rect.x + layer_bounds.x,
-                y: clip_rect.y + layer_bounds.y,
-                width: clip_rect.width,
-                height: clip_rect.height,
-            };
+            let abs_clip = clip_rect.translate(layer_bounds.x, layer_bounds.y);
             let transformed_clip = apply_layer_to_rect(abs_clip, layer_bounds, layer);
             let Some(shadow_clip) = clip.map_or(Some(transformed_clip), |parent_clip| {
                 parent_clip.intersect(transformed_clip)
@@ -249,6 +283,7 @@ pub(super) fn push_shadow_primitive(
                 post_blur_cutouts: None,
                 texts: vec![],
                 blur_radius: *blur_radius,
+                opacity: 1.0,
                 clip: Some(shadow_clip),
                 rounded_clip: boxed.map(|(rect, _, radii)| LayerRoundedClip {
                     rect: rect.translate(layer_bounds.x, layer_bounds.y),

@@ -51,6 +51,7 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
                 post_blur_cutouts: None,
                 texts: Vec::new(),
                 blur_radius: 0.0,
+                opacity: 1.0,
                 clip: None,
                 rounded_clip: None,
                 z_index: 0,

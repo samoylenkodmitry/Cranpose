@@ -480,6 +480,7 @@ fn hash_shadow<H: Hasher>(shadow: &ShadowDraw, window: CaptureWindow, scale: f32
         state,
     );
     hash_f32_for_cache(shadow.blur_radius, state);
+    hash_f32_for_cache(shadow.opacity, state);
     hash_optional_tuple(
         shadow_draw_bounds(shadow)
             .map(|bounds| crate::render::anchored_rect_to_device(bounds, anchor, scale)),

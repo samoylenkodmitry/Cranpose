@@ -307,7 +307,7 @@ impl GpuRenderer {
             dest,
             scissor: Some(coverage),
             kind: ResolvedCompositeKind::Blit {
-                alpha: 1.0,
+                alpha: shadow.opacity,
                 blend_mode: BlendMode::SrcOver,
                 rounded_mask,
                 sample_mode,

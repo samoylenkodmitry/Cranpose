@@ -510,6 +510,7 @@ fn push_shadow_text(scene: &mut SceneBank, draw: TextDraw, blur_radius: f32) {
         post_blur_cutouts: None,
         texts: vec![draw],
         blur_radius,
+        opacity: 1.0,
         clip,
         rounded_clip: None,
         z_index: 0,

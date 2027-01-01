@@ -115,7 +115,10 @@ impl<T: Clone> ResourceMetadata<T> {
     }
 
     pub(super) fn resource(&self, index: usize) -> &T {
-        self.resources[index].as_ref().expect("the tracker owns this resource")
+        self.resources
+            .get(index)
+            .and_then(Option::as_ref)
+            .expect("the tracker owns this resource")
     }
 
     /// Returns an iterator over the resources owned by `self`.

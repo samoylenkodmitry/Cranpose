@@ -397,6 +397,8 @@ pub(crate) struct ShadowDraw {
     pub post_blur_cutouts: Option<RunDraw>,
     pub texts: Vec<TextDraw>,
     pub blur_radius: f32,
+    // This factor affects the composite, so the surface key excludes it.
+    pub opacity: f32,
     pub clip: Option<Rect>,
     // What the blurred casters show within: an inner shadow's own box.
     pub rounded_clip: Option<LayerRoundedClip>,
