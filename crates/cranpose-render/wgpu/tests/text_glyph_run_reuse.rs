@@ -163,6 +163,34 @@ fn long_texts_of_odd_lengths_show_the_same_in_each_frame() {
 }
 
 #[test]
+fn a_reused_paragraph_tracks_the_alpha_of_its_layer() {
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let rect = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let words = "One paragraph on a moving layer\nThe second line stays in place\nThe last line stays visible";
+    let text = text_node_in(Color::from_rgb_u8(36, 145, 240), 7, words, rect, 8.0);
+    let mut draw = |alpha| {
+        let layer = shared_test_support::layer_node(
+            rect,
+            ProjectiveTransform::identity(),
+            GraphicsLayer {
+                alpha,
+                ..GraphicsLayer::default()
+            },
+            vec![text.clone()],
+        );
+        let page = page(vec![RenderNode::Layer(Box::new(layer))]);
+        let frames = frames_of(&mut renderer, &page, 3);
+        assert!(frames.iter().all(|frame| *frame == frames[0]));
+        frames.into_iter().next().expect("first frame")
+    };
+    let opaque = draw(1.0);
+    let translucent = draw(0.375);
+    assert!(translucent != opaque);
+    assert!(draw(1.0) == opaque);
+    assert!(draw(0.375) == translucent);
+}
+
+#[test]
 fn undoing_an_edit_restores_the_paragraph_pixels() {
     let mut renderer = support::headless_renderer().expect("GPU required");
     let paragraph = |word: &str| {

@@ -419,18 +419,19 @@ impl TextDraw {
         .with_layer_paint(self.layer_paint())
     }
 
-    // Hashes the colors of the glyphs: `color` and the paint over it.
-    #[cfg_attr(
-        not(target_arch = "wasm32"),
-        expect(
-            clippy::inline_always,
-            reason = "two-field paint hash shared by hot text cache key and cold paragraph cache"
-        )
-    )]
-    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[inline]
     pub(crate) fn hash_glyph_paint<H: Hasher>(&self, state: &mut H) {
-        self.color().render_hash().hash(state);
-        self.layer_paint().hash(state);
+        // Every packed color fits in 32 bits. A tagged paint can also
+        // carry an exact float color or a layer filter.
+        if let Some(extra) = &self.extra
+            && (extra.exact_color.is_some() || extra.layer_paint.paints())
+        {
+            state.write_u64(1 << 32);
+            self.color().render_hash().hash(state);
+            extra.layer_paint.hash(state);
+        } else {
+            state.write_u64(u64::from(u32::from_le_bytes(self.color_rgba8)));
+        }
     }
 
     // The part of `rect`, where the text draws from its top left corner at

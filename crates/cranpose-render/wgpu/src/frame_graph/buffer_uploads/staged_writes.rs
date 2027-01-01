@@ -133,16 +133,21 @@ impl StagedWrites {
     pub(super) fn end_frame(&mut self) {
         self.finish();
         self.recall();
-        self.window_peak = self.window_peak.max(self.frame_bytes);
+        self.bulk_phase.end_frame();
+        let written = std::mem::take(&mut self.frame_bytes);
+        // A small upload still needs one whole chunk. Only larger
+        // workloads can give back storage while writes continue.
+        if written.max(self.retained_workload) <= STAGING_CHUNK_BYTES {
+            if written == 0 {
+                self.belt = None;
+            }
+            return;
+        }
+        self.window_peak = self.window_peak.max(written);
         self.window_frames = self.window_frames.saturating_add(1);
-        // A small write also needs a whole chunk. Returning that chunk
-        // between two lines of scrolling text makes the next write map
-        // and clear a new one. An empty frame still releases the belt.
-        if (self.frame_bytes == 0 || self.retained_workload > STAGING_CHUNK_BYTES)
-            && self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload
-        {
+        if written.saturating_mul(SHRINK_FACTOR) < self.retained_workload {
             self.belt = None;
-            self.retained_workload = self.frame_bytes;
+            self.retained_workload = written;
             self.window_peak = 0;
             self.window_frames = 0;
         } else if self.window_frames >= BURST_WINDOW_FRAMES {
@@ -157,10 +162,8 @@ impl StagedWrites {
             self.window_peak = 0;
             self.window_frames = 0;
         } else {
-            self.retained_workload = self.retained_workload.max(self.frame_bytes);
+            self.retained_workload = self.retained_workload.max(written);
         }
-        self.frame_bytes = 0;
-        self.bulk_phase.end_frame();
     }
 
     pub(super) fn trim_idle(&mut self) {
