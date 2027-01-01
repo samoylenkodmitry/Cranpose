@@ -375,11 +375,7 @@ fn selection_menu(
             ClickedTextMenu(at, items, move || gesture.close_menu());
         }
         (MenuPlace::Text, Some(line)) => {
-            let anchor = MenuAnchor {
-                center_x: line.x + line.width * 0.5,
-                line_top: line.y,
-                line_bottom: line.y + line.height,
-            };
+            let anchor = MenuAnchor::over(line, line.x + line.width * 0.5);
             LiquidTextMenu(anchor, visible, items);
         }
         (MenuPlace::Text, None) => {}

@@ -30,9 +30,23 @@ impl MenuKeys {
         {
             return false;
         }
-        let last = self.items.len() - 1;
         let marked = self.state.marked.get_non_reactive();
-        let marked = marked.filter(|at| *at <= last);
+        let marked = marked.filter(|at| *at < self.items.len());
+        if let Some(at) = self.target(event.key(), modifiers.shift, marked) {
+            self.mark(at);
+            return true;
+        }
+        match (event.key(), marked) {
+            (Key::Enter | Key::NumPadEnter | Key::Spacebar, Some(at)) => (self.items[at].action)(),
+            (Key::Enter | Key::NumPadEnter, None) => (self.close)(),
+            _ => return false,
+        }
+        true
+    }
+
+    // The item to which `key` goes from the item `marked`.
+    fn target(&self, key: Key, shift: bool, marked: Option<usize>) -> Option<usize> {
+        let last = self.items.len() - 1;
         let next = marked.map_or(0, |at| if at == last { 0 } else { at + 1 });
         let previous = marked.map_or(last, |at| at.checked_sub(1).unwrap_or(last));
         let (left, right) = if self.direction.is_rtl() {
@@ -40,19 +54,16 @@ impl MenuKeys {
         } else {
             (previous, next)
         };
-        match (event.key(), marked) {
-            (Key::DirectionDown, _) => self.mark(next),
-            (Key::DirectionUp, _) => self.mark(previous),
-            (Key::DirectionLeft, _) => self.mark(left),
-            (Key::DirectionRight, _) => self.mark(right),
-            (Key::Tab, _) => self.mark(if modifiers.shift { previous } else { next }),
-            (Key::MoveHome, _) => self.mark(0),
-            (Key::MoveEnd, _) => self.mark(last),
-            (Key::Enter | Key::NumPadEnter | Key::Spacebar, Some(at)) => (self.items[at].action)(),
-            (Key::Enter | Key::NumPadEnter, None) => (self.close)(),
-            _ => return false,
+        match key {
+            Key::Tab if shift => Some(previous),
+            Key::DirectionDown | Key::Tab => Some(next),
+            Key::DirectionUp => Some(previous),
+            Key::DirectionLeft => Some(left),
+            Key::DirectionRight => Some(right),
+            Key::MoveHome => Some(0),
+            Key::MoveEnd => Some(last),
+            _ => None,
         }
-        true
     }
 
     // Marks the item `at` and turns to its page.

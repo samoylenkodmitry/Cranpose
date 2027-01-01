@@ -386,6 +386,14 @@ pub struct MenuAnchor {
 }
 
 impl MenuAnchor {
+    pub(super) fn over(line: Rect, center_x: f32) -> Self {
+        Self {
+            center_x,
+            line_top: line.y,
+            line_bottom: line.y + line.height,
+        }
+    }
+
     fn rect(self) -> Rect {
         Rect {
             x: self.center_x,
@@ -481,11 +489,7 @@ pub(crate) fn ClickedTextMenu(
     items: Vec<TextMenuItem>,
     on_dismiss: impl Fn() + 'static,
 ) {
-    let anchor = MenuAnchor {
-        center_x: at.x,
-        line_top: at.y,
-        line_bottom: at.y,
-    };
+    let anchor = MenuAnchor::over(Rect::from_origin_size(at, Size::ZERO), at.x);
     TextMenu(anchor, true, 0, Some(Rc::new(on_dismiss)), items);
 }
 
