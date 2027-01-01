@@ -1642,7 +1642,7 @@ fn App() {
 
 `NavHost` handles back navigation and owns a view-model store per entry.
 Use `navigate_with` and `NavOptions` to replace part of the stack.
-Use `NavHostWith` to set the transition.
+Use `NavHostWith` to set the transition, or `NavHostWithTransitions` for one transition each for a new screen and for a pop. `NavTransitions::slide` moves screens side by side. `SwipeBackArea` around the host goes back from a sideways drag over any part of a screen.
 
 For a destination that shows as a dialog, like Compose's `dialog(route)`, use `NavHostWithDialogs(nav, transition, |route| matches!(route, Route::Confirm).then(DialogSpec::default), content)`. The dialog shows over the screen beneath it. The back gesture or a tap outside pops it.
 

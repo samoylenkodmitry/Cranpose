@@ -180,11 +180,22 @@ impl PlatformEnvironment {
 fn RootBackHandler() {
     let modal_open = cranpose_ui::modal_depth() > 0;
     let popup_open = cranpose_ui::dismissable_popup_open();
-    crate::BackHandler(modal_open || popup_open, || {
-        if !cranpose_ui::dispatch_modal_back() {
-            cranpose_ui::dismiss_top_popup();
-        }
-    });
+    crate::PredictiveBackHandler(
+        modal_open || popup_open,
+        |step| {
+            cranpose_ui::dispatch_modal_back_progress(match step {
+                crate::BackGesture::Started(event) | crate::BackGesture::Progressed(event) => {
+                    Some(event.progress)
+                }
+                crate::BackGesture::Cancelled => None,
+            });
+        },
+        || {
+            if !cranpose_ui::dispatch_modal_back() {
+                cranpose_ui::dismiss_top_popup();
+            }
+        },
+    );
 }
 
 #[cfg(any(

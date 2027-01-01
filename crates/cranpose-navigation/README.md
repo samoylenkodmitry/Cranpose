@@ -42,7 +42,33 @@ fn DetailScreen(_id: u32) {}
 
 `NavHost` crossfades between screens and connects platform back requests to
 stack pop. Use `NavHostWith` for a custom transition and `NavController::navigate_with`
-for pop-up and single-top options.
+for pop-up and single-top options. `NavHostWithTransitions` takes one transition
+each for a new screen and for a pop; `NavTransitions::slide` moves screens side by
+side.
+
+An interactive back gesture moves the pop under the finger. Android and iOS start
+it at the edge of the screen. `SwipeBackArea` around a host starts it from any part
+of the screen that takes no sideways drag itself:
+
+```rust
+use cranpose_animation::{Easing, tween};
+use cranpose_navigation::{
+    NavController, NavHostWithTransitions, NavTransitions, SwipeBackArea,
+};
+use cranpose_ui::{Modifier, composable, widgets::DialogSpec};
+
+#[composable]
+fn Screens(nav: NavController<u32>) {
+    SwipeBackArea(Modifier::empty().fill_max_size(), move || {
+        NavHostWithTransitions(
+            nav,
+            NavTransitions::slide(tween(300, Easing::FastOutSlowInEasing)),
+            |_| None::<DialogSpec>,
+            |_screen| {},
+        );
+    });
+}
+```
 
 ## Saved state
 
