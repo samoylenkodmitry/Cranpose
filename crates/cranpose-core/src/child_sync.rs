@@ -216,58 +216,23 @@ pub(crate) fn cleanup_detached_child(
         return Ok(());
     }
 
-    let parent_id = match applier.get_mut(cleanup.child_id) {
-        Ok(node) => node.parent(),
+    let node = match applier.get_mut(cleanup.child_id) {
+        Ok(node) => node,
         Err(NodeError::Missing { .. }) => return Ok(()),
         Err(err) => return Err(err),
     };
-    if parent_id.is_some() {
+    if node.parent().is_some() {
         return Ok(());
     }
 
-    if let Ok(node) = applier.get_mut(cleanup.child_id) {
-        if !cleanup.removed_from_parent {
-            node.on_removed_from_parent();
-        }
-        node.unmount();
+    if !cleanup.removed_from_parent {
+        node.on_removed_from_parent();
     }
+    node.unmount();
     match applier.remove(cleanup.child_id) {
         Ok(()) | Err(NodeError::Missing { .. }) => Ok(()),
         Err(err) => Err(err),
     }
-}
-
-fn collect_current_children(applier: &mut dyn Applier, parent_id: NodeId) -> ChildList {
-    let mut current = ChildList::new();
-    if let Ok(node) = applier.get_mut(parent_id) {
-        node.collect_children_into(&mut current);
-    }
-    current
-}
-
-fn sync_children(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    expected_children: &[NodeId],
-    deferred_cleanup: &mut DisposalBatch,
-) -> Result<(), NodeError> {
-    let current = collect_current_children(applier, parent_id);
-    if current.as_slice() == expected_children {
-        // An unchanged child list is the parent's own: a child that tracks its
-        // parent already names it.
-        settle_kept_children(applier, parent_id);
-        return Ok(());
-    }
-    note_attached(parent_id, &current, expected_children);
-    release_missing_children(
-        applier,
-        parent_id,
-        &current,
-        expected_children,
-        deferred_cleanup,
-    )?;
-    take_children(applier, parent_id, expected_children);
-    Ok(())
 }
 
 // Tells the children of `current` that `expected` leaves out that they left,
@@ -283,10 +248,13 @@ fn release_missing_children(
     if current.is_empty() {
         return Ok(());
     }
-    let mut expected = ChildList::from_slice(expected);
-    expected.sort_unstable();
+    let mut kept = ChildList::new();
+    if !separate_ranges(current, expected) {
+        kept.extend_from_slice(expected);
+        kept.sort_unstable();
+    }
     for &child_id in current.iter().rev() {
-        if expected.binary_search(&child_id).is_err() {
+        if kept.binary_search(&child_id).is_err() {
             note_structural("detach", parent_id, child_id);
             release_child(applier, parent_id, child_id)?;
             defer_child_cleanup(applier, child_id, deferred_cleanup);
@@ -295,13 +263,40 @@ fn release_missing_children(
     Ok(())
 }
 
-// Both lists without the children that they start and end with alike.
-fn without_equal_ends<'a>(a: &'a [NodeId], b: &'a [NodeId]) -> (&'a [NodeId], &'a [NodeId]) {
-    let alike = |(a, b): &(&NodeId, &NodeId)| a == b;
-    let start = a.iter().zip(b).take_while(alike).count();
-    let (a, b) = (&a[start..], &b[start..]);
-    let end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
-    (&a[..a.len() - end], &b[..b.len() - end])
+// A fresh page can lie wholly above or below the old page.
+fn separate_ranges(a: &[NodeId], b: &[NodeId]) -> bool {
+    let (lower, higher) = if a.first() < b.first() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    lower
+        .iter()
+        .max()
+        .is_none_or(|last| higher.iter().all(|id| id > last))
+}
+
+// Discard pairs that stay at an edge or cross to the opposite edge.
+fn without_equal_ends<'a>(
+    mut old: &'a [NodeId],
+    mut new: &'a [NodeId],
+) -> (&'a [NodeId], &'a [NodeId]) {
+    while let ([a, left @ ..], [b, right @ ..]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    while let ([left @ .., a], [right @ .., b]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    while let ([left @ .., a], [b, right @ ..]) = (old, new)
+        && a == b
+    {
+        (old, new) = (left, right);
+    }
+    (old, new)
 }
 
 /// Makes `parent_id`'s children `expected_children`, or, for `None`, finishes
@@ -312,40 +307,39 @@ pub(crate) fn sync_or_settle_children(
     expected_children: Option<&[NodeId]>,
     deferred_cleanup: &mut DisposalBatch,
 ) -> Result<(), NodeError> {
-    if applier
-        .get_mut(parent_id)
-        .is_ok_and(|parent| parent.keeps_own_children())
+    let parent = applier.get_mut(parent_id).ok();
+    if parent
+        .as_ref()
+        .is_some_and(|node| node.keeps_own_children())
     {
         return Ok(());
     }
-    match expected_children {
-        Some(expected_children) => {
-            sync_children(applier, parent_id, expected_children, deferred_cleanup)
-        }
-        None => {
-            settle_kept_children(applier, parent_id);
-            Ok(())
-        }
+    let mut current = ChildList::new();
+    if let Some(node) = parent.as_ref()
+        && (expected_children.is_some() || cfg!(debug_assertions))
+    {
+        node.collect_children_into(&mut current);
     }
-}
-
-/// Finishes a parent whose children stayed as they were: its own layout dirt,
-/// which it may have taken while it composed, reaches its ancestors.
-fn settle_kept_children(applier: &mut dyn Applier, parent_id: NodeId) {
-    debug_assert!(
-        collect_current_children(applier, parent_id)
-            .iter()
-            .all(|&child_id| applier
+    if let Some(expected) = expected_children
+        && expected != current.as_slice()
+    {
+        note_attached(parent_id, &current, expected);
+        release_missing_children(applier, parent_id, &current, expected, deferred_cleanup)?;
+        take_children(applier, parent_id, expected);
+    } else {
+        // A parent that kept its children can still owe its ancestors a layout pass.
+        let dirty = parent.is_some_and(|node| node.layout_dirty());
+        debug_assert!(
+            current.iter().all(|&child_id| applier
                 .get_mut(child_id)
                 .map_or(true, |node| node.parent().is_none_or(|p| p == parent_id))),
-        "the children a parent holds must name no other parent"
-    );
-    if applier
-        .get_mut(parent_id)
-        .is_ok_and(|node| node.layout_dirty())
-    {
-        DirtyBubble::LAYOUT.apply_to_ancestors(applier, parent_id);
+            "the children a parent holds must name no other parent"
+        );
+        if dirty {
+            DirtyBubble::LAYOUT.apply_to_ancestors(applier, parent_id);
+        }
     }
+    Ok(())
 }
 
 // Notes each of `children` that `held` does not list.

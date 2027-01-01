@@ -65,9 +65,12 @@ impl GeometrySceneNodes {
     pub fn recycle(&mut self, context: &super::AppContext) {
         let mut pending = context.state.geometry.borrow_mut();
         if !self.reshaped.is_empty() {
-            // The number of animated sizes that cross a pixel boundary
-            // varies each frame. Use the same spare fraction as GrowthSlack.
-            self.reshaped.reserve(self.reshaped.len() / 8);
+            // A fixed batch can fill the list exactly. Keep that fit.
+            // A partial batch of animated sizes can vary as pixels round.
+            let count = self.reshaped.len();
+            if count < self.reshaped.capacity() {
+                self.reshaped.reserve(count / 8);
+            }
             pending.reshaped.recycle(&mut self.reshaped);
         }
         if !self.moved.is_empty() {

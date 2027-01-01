@@ -166,8 +166,11 @@ readonly LAYOUTS=(
     "single-insert-kept-tail movable_content movable_content::steady_frames --steady-ledger --case=single_insert_kept_tail"
     "front-part movable_content movable_content::steady_frames --steady-ledger --case=front_part"
     "front-eight-parts movable_content movable_content::steady_frames --steady-ledger --case=front_eight_parts"
+    "front-panels movable_content movable_content::steady_frames --steady-ledger --case=front_panels"
     "reversed-children movable_content movable_content::steady_frames --steady-ledger --case=reversed_children"
+    "reversed-rows movable_content movable_content::steady_frames --steady-ledger --case=reversed_rows"
     "recycled-parents movable_content movable_content::steady_frames --steady-ledger --case=recycled_parents"
+    "recycled-parents-2k movable_content movable_content::steady_frames --steady-ledger --case=recycled_parents_2k"
     "fresh-nodes-4k movable_content movable_content::steady_frames --steady-ledger --case=fresh_nodes"
     "moving-rows movable_content movable_content::steady_frames --steady-ledger --case=moving_rows"
     "type-samples movable_content movable_content::steady_frames --steady-ledger --case=type_samples"
@@ -187,6 +190,7 @@ readonly LAYOUTS=(
     "subcompose-kept-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_kept_children"
     "subcompose-wide-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_wide_children"
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
+    "subcompose-front-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_front_rows"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
     "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
     "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
@@ -198,7 +202,7 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills disc_edges moving
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-burst-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed feed-dense-present ticker-wide counters-present shadows-grid-present charts article-present paragraphs-present paragraph-present paragraph-burst-present paragraph-short-present labels-present labels-dense-present labels-pressure-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-modifiers-1k subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-resize-settle layout-quiet-passes layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes scene-mesh-grid idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts reversed-children recycled-parents fresh-nodes-4k moving-rows type-samples movable-children equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-burst-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed feed-dense-present ticker-wide counters-present shadows-grid-present charts article-present paragraphs-present paragraph-present paragraph-burst-present paragraph-short-present labels-present labels-dense-present labels-pressure-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-modifiers-1k subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-resize-settle layout-quiet-passes layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle subcompose-front-rows wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes scene-mesh-grid idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts front-panels reversed-children reversed-rows recycled-parents recycled-parents-2k fresh-nodes-4k moving-rows type-samples movable-children equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at

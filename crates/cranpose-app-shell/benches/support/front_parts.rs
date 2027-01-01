@@ -39,11 +39,17 @@ fn LaterCells() {
 }
 
 #[composable]
-pub(crate) fn FrontPartsRoot(handle: Rc<Cell<Option<MutableState<usize>>>>, parts: usize) {
+pub(crate) fn FrontPartsRoot(
+    handle: Rc<Cell<Option<MutableState<usize>>>>,
+    parents: usize,
+    parts: usize,
+) {
     let step = rememberMutableStateOf(|| 0usize);
     handle.set(Some(step));
-    Box(Modifier::empty(), BoxSpec::default(), move || {
-        Front(step, parts);
-    });
+    for _ in 0..parents {
+        Box(Modifier::empty(), BoxSpec::default(), move || {
+            Front(step, parts);
+        });
+    }
     LaterCells();
 }

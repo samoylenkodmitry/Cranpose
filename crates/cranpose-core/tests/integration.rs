@@ -56,6 +56,7 @@ mod snapshot_runtime_thread_isolation;
 mod stage_times;
 mod state_hooks;
 mod static_locals;
+mod subcompose_keys;
 mod subcomposition_commands;
 mod subtree_inserts;
 mod task_wakes;

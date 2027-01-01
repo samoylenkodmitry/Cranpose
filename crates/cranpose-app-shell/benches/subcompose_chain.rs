@@ -73,6 +73,7 @@ enum Case {
     LayoutModifierChain,
     LayoutGrowingChildren,
     SubcomposeKeptChildren,
+    SubcomposeFrontRows,
     SubcomposeWideChildren,
     MeasureSubcomposeToggle,
     LayoutResizeAndSettle,
@@ -80,13 +81,14 @@ enum Case {
 }
 
 impl Case {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
         Self::WearScalingListScroll,
         Self::LayoutModifierChain,
         Self::LayoutGrowingChildren,
         Self::SubcomposeKeptChildren,
+        Self::SubcomposeFrontRows,
         Self::SubcomposeWideChildren,
         Self::MeasureSubcomposeToggle,
         Self::LayoutResizeAndSettle,
@@ -105,6 +107,7 @@ impl Case {
             Self::LayoutModifierChain => "layout_modifier_chain",
             Self::LayoutGrowingChildren => "layout_growing_children",
             Self::SubcomposeKeptChildren => "subcompose_kept_children",
+            Self::SubcomposeFrontRows => "subcompose_front_rows",
             Self::SubcomposeWideChildren => "subcompose_wide_children",
             Self::MeasureSubcomposeToggle => "subcompose_measure_toggle",
             Self::LayoutResizeAndSettle => "layout_resize_and_settle",
@@ -401,6 +404,39 @@ fn SubcomposeKeptChildrenScene(parents: usize, children: usize, tick: MutableSta
     );
 }
 
+// Each row gains or loses a leading box. Measuring the row before the
+// next subcomposition applies a separate batch of commands for every row.
+#[composable]
+fn SubcomposeFrontRowsScene(tick: MutableState<usize>) {
+    const ROWS: usize = 128;
+    SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
+        let step = tick.get();
+        let mut placements = Vec::with_capacity(ROWS);
+        let mut y = 0.0;
+        for slot in 0..ROWS {
+            let leading = (step + slot).is_multiple_of(2);
+            let row = scope.subcompose(SlotId::new(slot as u64), leading, move || {
+                Box(
+                    Modifier::empty().height(8.0),
+                    BoxSpec::default(),
+                    move || {
+                        if leading {
+                            Box(Modifier::empty().width(8.0), BoxSpec::default(), || {});
+                        }
+                        Box(Modifier::empty().width(16.0), BoxSpec::default(), || {});
+                    },
+                );
+            });
+            for child in row {
+                let item = scope.measure(child, constraints);
+                placements.push(Placement::new(item.node_id(), 0.0, y, 0.0));
+                y += item.height();
+            }
+        }
+        scope.layout(16.0, y, placements)
+    });
+}
+
 // One subcompose layout measuring `children` boxes in a single pass (> 64 to
 // exercise the wide-pass index map). When `fresh` is set, tick 0 composes no
 // children and each later tick keys new children so one pass measures `children`
@@ -627,10 +663,14 @@ fn render_case_scene(
             count_sink.set(Some(count));
             GrowingChildrenScene(GROWING_DEPTH, count);
         }
-        Case::SubcomposeKeptChildren => {
+        Case::SubcomposeKeptChildren | Case::SubcomposeFrontRows => {
             let tick = rememberMutableStateOf(|| 0);
             count_sink.set(Some(tick));
-            SubcomposeKeptChildrenScene(KEPT_PARENT_COUNT, KEPT_CHILDREN, tick);
+            if case == Case::SubcomposeFrontRows {
+                SubcomposeFrontRowsScene(tick);
+            } else {
+                SubcomposeKeptChildrenScene(KEPT_PARENT_COUNT, KEPT_CHILDREN, tick);
+            }
         }
         Case::SubcomposeWideChildren => {
             let tick = rememberMutableStateOf(|| 0);
@@ -747,7 +787,7 @@ fn frame_states(
         Case::LayoutGrowingChildren => {
             ScrollStates::Growing(count.get().expect("the scene's child count"))
         }
-        Case::SubcomposeKeptChildren | Case::SubcomposeWideChildren => {
+        Case::SubcomposeKeptChildren | Case::SubcomposeWideChildren | Case::SubcomposeFrontRows => {
             ScrollStates::Tick(count.get().expect("the scene's tick"))
         }
         Case::MeasureSubcomposeToggle => {
