@@ -9,11 +9,29 @@ use core::{
     hash::{Hash, Hasher},
     num::NonZero,
     ops::{Bound, Range, RangeBounds},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use hashbrown::HashSet;
 
 use crate::util::Mutex;
 use crate::*;
+
+/// A group of buffer mappings that the caller polls together.
+///
+/// Keep one handle and pass a clone to each [`BufferSlice::map_async_batched`].
+/// Each outstanding clone keeps the batch pending.
+#[derive(Clone, Debug, Default)]
+pub struct BufferMapBatch(Arc<AtomicBool>);
+
+impl BufferMapBatch {
+    /// Returns `None` until all requests have finished. Takes the combined result
+    /// and resets the batch for reuse. A canceled request fails the batch.
+    pub fn take_result(&mut self) -> Option<Result<(), BufferAsyncError>> {
+        // Exclusive access synchronizes with the last request's release.
+        let failed = Arc::get_mut(&mut self.0)?.get_mut();
+        Some(if core::mem::take(failed) { Err(BufferAsyncError) } else { Ok(()) })
+    }
+}
 
 /// Handle to a GPU-accessible buffer.
 ///
@@ -646,6 +664,29 @@ impl<'a> BufferSlice<'a> {
             return core.map_with(mode, range, callback);
         }
         self.buffer.inner.map_async(mode, range, Box::new(callback));
+    }
+
+    /// Requests the same mapping as [`Self::map_async`] and reports the
+    /// result through [`BufferMapBatch::take_result`].
+    pub fn map_async_batched(&self, mode: MapMode, batch: BufferMapBatch) {
+        let Some(range) = self.begin_mapping(mode) else {
+            batch.0.store(true, Ordering::Release);
+            return;
+        };
+        #[cfg(wgpu_core)]
+        if let Some(core) = self.buffer.inner.as_core_opt() {
+            core.wgpu_buffer.map_async_batched(mode, range.start, self.size, batch.0);
+            return;
+        }
+        self.buffer.inner.map_async(
+            mode,
+            range,
+            Box::new(move |result| {
+                if result.is_err() {
+                    batch.0.store(true, Ordering::Release);
+                }
+            }),
+        );
     }
 
     // Release the lock before the callback can map the buffer again.

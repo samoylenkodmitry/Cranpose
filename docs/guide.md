@@ -1642,7 +1642,7 @@ fn App() {
 
 `NavHost` handles back navigation and owns a view-model store per entry.
 Use `navigate_with` and `NavOptions` to replace part of the stack.
-Use `NavHostWith` to set the transition.
+Use `NavHostWith` to set the transition, or `NavHostWithTransitions` for one transition each for a new screen and for a pop. `NavTransitions::slide` moves screens side by side. `SwipeBackArea` around the host goes back from a sideways drag over any part of a screen.
 
 For a destination that shows as a dialog, like Compose's `dialog(route)`, use `NavHostWithDialogs(nav, transition, |route| matches!(route, Route::Confirm).then(DialogSpec::default), content)`. The dialog shows over the screen beneath it. The back gesture or a tap outside pops it.
 
@@ -3625,6 +3625,18 @@ fn NameForm() {
 
 `BasicTextFieldWithOptions` sets line limits, cursor color and keyboard visibility on focus.
 `BasicTextFieldDecorated` adds your label and border.
+Cranpose draws the same edit menu on every platform: over text that a finger
+selected, at a right click, and for the Menu key or Shift+F10. The arrow keys,
+Tab, Enter and Escape work in a menu that the mouse or the keyboard opened.
+Three dots at the end of the menu open the system's menu for the same text. It
+holds what the system adds, such as Translate on Android and AutoFill on iOS.
+Linux and the web have no system menu, so the dots do not show there. Android
+and iOS offer theirs for a field and not for a `SelectionContainer`.
+On macOS an app without a `MenuBar` also gets an Edit menu in the menu bar,
+which appears after the first frame. On Linux a middle click pastes the text
+that was selected last.
+An input method opens its list of candidates at the caret. A password field
+tells it to keep and suggest nothing.
 Test the form with the platform keyboard, IME, selection and clipboard.
 
 ### Text composables

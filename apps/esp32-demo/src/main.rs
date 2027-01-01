@@ -29,6 +29,7 @@ mod demo;
 #[cfg(any(
     feature = "dashboard",
     feature = "changing-paths",
+    feature = "deep-moves",
     feature = "still-wall",
     all(feature = "screens-in-turn", not(feature = "e32r35t"))
 ))]
@@ -45,6 +46,7 @@ mod still_wall;
 #[cfg(any(
     feature = "dashboard",
     feature = "changing-paths",
+    feature = "deep-moves",
     feature = "still-wall",
     all(feature = "screens-in-turn", not(feature = "e32r35t"))
 ))]

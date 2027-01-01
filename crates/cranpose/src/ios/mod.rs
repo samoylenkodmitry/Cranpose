@@ -31,6 +31,8 @@ pub(crate) mod downloads;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod drag_and_drop;
 #[cfg(feature = "renderer-wgpu")]
+mod edit_menu;
+#[cfg(feature = "renderer-wgpu")]
 mod element_host;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod event_loop;
@@ -46,6 +48,8 @@ pub(crate) mod host;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod image_picker;
 #[cfg(feature = "renderer-wgpu")]
+mod ime_mirror;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod input_method;
 #[cfg(feature = "renderer-wgpu")]
 mod input_method_uikit;
@@ -56,7 +60,7 @@ pub(crate) mod media;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod media_artwork;
 #[cfg(feature = "renderer-wgpu")]
-pub(crate) mod notifier;
+pub(crate) use crate::apple::notifier;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod pick_future;
 #[cfg(feature = "renderer-wgpu")]

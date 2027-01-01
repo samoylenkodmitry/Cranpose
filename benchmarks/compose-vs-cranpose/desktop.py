@@ -1236,15 +1236,15 @@ def main():
     args.scenario, args.tier = args.screens[0]
     if args.browser:
         built = [name for name in versions.BROWSER_APPS if (args.browser / name / 'index.html').exists()]
-        apps = args.apps.split(',') if args.apps else built
+        apps = args.apps.split(',') if args.apps else versions.in_turn(built)
         print('not built:', ', '.join(name for name in versions.BROWSER_APPS if name not in built) or 'none',
               flush=True)
     elif args.apps:
         apps = args.apps.split(',')
     else:
-        apps = [name for name in APPS
-                if (name != 'cranpose-release' or args.release)
-                and (name == 'web' or Path(APPS[name][0]).exists())]
+        apps = versions.in_turn(name for name in APPS
+                                if (name != 'cranpose-release' or args.release)
+                                and (name == 'web' or Path(APPS[name][0]).exists()))
         print('not built:', ', '.join(name for name in APPS if name not in apps) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     owned_executables = [str(command[0]) for name, command in APPS.items() if name != 'web']
@@ -1559,7 +1559,8 @@ def run(args, apps, server, stage):
                      'max_other_cores': args.max_others,
                      'max_idle_other_cores': getattr(args, 'max_idle', MAX_IDLE_OTHERS),
                      'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S),
-                     'first_frame_reader': FIRST_FRAME_READER_VERSION, 'page_files': PAGE_FILES},
+                     'first_frame_reader': FIRST_FRAME_READER_VERSION, 'page_files': PAGE_FILES,
+                     'app_order': versions.APP_ORDER_VERSION},
         'scenarios': scenarios,
     }
 

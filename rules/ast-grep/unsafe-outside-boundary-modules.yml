@@ -33,6 +33,11 @@ ignores:
   - crates/cranpose-platform/esp-idf/src/panel.rs
   - crates/cranpose-platform/esp-idf/src/small_alloc.rs
   - crates/cranpose-platform/esp-idf/src/touch.rs
+  - crates/cranpose-render/common/src/mapped_file.rs
+  - crates/cranpose-render/common/src/system_fallback/system_library.rs
+  - crates/cranpose-render/common/src/system_fallback/fontconfig.rs
+  - crates/cranpose-render/common/src/system_fallback/apple.rs
+  - crates/cranpose-render/common/src/system_fallback/android.rs
   - crates/cranpose-render/wgpu/src/anv_hal.rs
   - crates/cranpose-render/wgpu/src/host_gl.rs
   - crates/cranpose-render/wgpu/tests/host_gl_context.rs
@@ -166,7 +171,7 @@ ignores:
   - crates/cranpose/src/ios/keyboard.rs
   - crates/cranpose/src/ios/media.rs
   - crates/cranpose/src/ios/media_artwork.rs
-  - crates/cranpose/src/ios/notifier.rs
+  - crates/cranpose/src/apple/notifier.rs
   - crates/cranpose/src/ios/pick_future.rs
   - crates/cranpose/src/ios/scene.rs
   - crates/cranpose/src/ios/share_sheet.rs
@@ -180,6 +185,7 @@ ignores:
   - crates/cranpose/src/desktop/macos_menu.rs
   - crates/cranpose/src/desktop/macos_open.rs
   - crates/cranpose/src/desktop/macos_power.rs
+  - crates/cranpose/src/desktop/macos_text_menu.rs
   - crates/cranpose/src/desktop/macos_window.rs
   - crates/cranpose/src/process_info.rs
   - crates/cranpose/src/watchos_heart_rate.rs
@@ -187,7 +193,9 @@ ignores:
   - crates/cranpose/src/web/heap.rs
   - crates/cranpose/src/desktop/windows_cursor.rs
   - crates/cranpose/src/desktop/windows_menu.rs
+  - crates/cranpose/src/desktop/windows_notifications/activation.rs
   - crates/cranpose/src/desktop/windows_screen_capture.rs
+  - crates/cranpose/src/desktop/windows_text_menu.rs
   - crates/cranpose/src/desktop/x11_compose_table.rs
   - crates/cranpose/src/linux/player_demux.rs
   - crates/cranpose/src/linux/player_ffmpeg.rs

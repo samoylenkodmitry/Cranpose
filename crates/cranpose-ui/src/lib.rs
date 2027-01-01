@@ -65,7 +65,9 @@ pub mod font_scale;
 mod gesture_velocity;
 mod held_scroll;
 mod indication;
+mod input_activity;
 mod interaction;
+pub use input_activity::{InputActivityObserver, observe_input_activity};
 mod key_event;
 mod keyboard_options;
 /// Layout tree, measurement and placement of nodes.
@@ -239,7 +241,8 @@ pub use lazy_prefetch::{
 };
 pub use memory_headroom::{current_memory_headroom, set_memory_headroom};
 pub use modal::{
-    ModalRegistration, clear_modals, dispatch_modal_back, local_modal_depth, modal_depth,
+    ModalBackProgress, ModalRegistration, clear_modals, dispatch_modal_back,
+    dispatch_modal_back_progress, local_modal_depth, modal_depth,
 };
 #[doc(hidden)]
 pub use modifier::{__ConstModifier, __kept_modifier, __modifier_inspector_enabled};
@@ -375,7 +378,7 @@ pub use widgets::{
     },
     linked_text::LinkedText,
     padding_values::PaddingValues,
-    popup::{dismiss_top_popup, dismissable_popup_open},
+    popup::{dismiss_top_popup, dismissable_popup_open, offer_key_to_popup},
     scrollbar::{
         DEFAULT_MIN_THUMB_EXTENT, DEFAULT_SCROLLBAR_THICKNESS, HorizontalScrollbar, Scrollbar,
         ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, VerticalScrollbar, draw_scrollbar,

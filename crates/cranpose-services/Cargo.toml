@@ -38,6 +38,7 @@ image = { version = "0.25.10", optional = true, default-features = false, featur
 roxmltree = "0.21"
 url = "2.5"
 rqrr = { version = "0.11.0", default-features = false, optional = true }
+gif = { version = "0.14.2", optional = true }
 
 [features]
 localization = []
@@ -50,7 +51,7 @@ http-native = [
 ]
 # `rememberAsyncImage`: images from URLs, files and bytes, decoded off the UI
 # thread and cached in memory and on disk (`image_loading`).
-image-loading = ["dep:image", "dep:futures-util"]
+image-loading = ["dep:image", "dep:gif", "dep:futures-util"]
 web-http = [
     "dep:futures-util",
     "dep:js-sys",
@@ -95,6 +96,9 @@ file-picker-web = [
 video-web = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 # Pure-Rust QR code encoding and live camera frame scanning (`qr` module).
 qr = ["dep:rqrr"]
+# Optional native readiness signals. Neither protocol requires the other.
+tcp-events = ["dep:mio"]
+udp-events = ["dep:mio"]
 # Android (SAF) and iOS (UIDocumentPicker) pickers are provided by the cranpose
 # crate's platform backends, which register into `set_platform_file_picker`.
 
@@ -229,6 +233,7 @@ windows = { version = "0.62", features = [
 
 [target."cfg(any(unix, windows))".dependencies]
 directories = "6.0.0"
+mio = { version = "1.2.6", features = ["os-poll", "net"], optional = true }
 socket2 = "0.6"
 
 [dev-dependencies]

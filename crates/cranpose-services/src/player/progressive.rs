@@ -31,9 +31,45 @@ use crate::media::MediaByteSource;
 pub struct ProgressiveMedia(Arc<Readers>);
 
 // Cache jobs own the bytes until pending saves finish. Only players and downloads
-// own this group, so a queued write cannot extend a network request.
+// own this group, so a queued write cannot extend a network request. A job that
+// tells the producer of a change takes the callback without the group.
 struct Readers {
     media: Arc<Shared>,
+    changed: Arc<Changed>,
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        if let Some(callback) = self.changed.replace(None) {
+            callback();
+        }
+    }
+}
+
+type Callback = Arc<dyn Fn() + Send + Sync>;
+
+// How the producer of a group hears of a change.
+#[derive(Default)]
+struct Changed(Mutex<Option<Callback>>);
+
+impl Changed {
+    fn replace(&self, callback: Option<Callback>) -> Option<Callback> {
+        std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            callback,
+        )
+    }
+
+    fn notify(&self) {
+        let callback = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
 }
 
 pub(super) struct Shared {
@@ -56,6 +92,7 @@ struct State {
     losses: u64,
     whole: bool,
     readers: Weak<Readers>,
+    changed: Arc<Changed>,
     demanded: bool,
     failure: Option<String>,
 }
@@ -104,6 +141,7 @@ impl ProgressiveMedia {
                 losses: 0,
                 whole,
                 readers: Weak::new(),
+                changed: Arc::default(),
                 demanded: false,
                 failure: None,
             }),
@@ -118,8 +156,10 @@ impl ProgressiveMedia {
         }
         let readers = Arc::new(Readers {
             media: Arc::clone(&shared),
+            changed: Arc::default(),
         });
         state.readers = Arc::downgrade(&readers);
+        state.changed = Arc::clone(&readers.changed);
         state.cursors = Cursors::default();
         state.demanded = false;
         state.failure = None;
@@ -233,6 +273,7 @@ impl Shared {
         let deadline = Instant::now() + patience;
         let mut state = self.lock();
         state.cursors.follow(offset, self.grid);
+        let mut requested = false;
         loop {
             if let Some(bytes) = state.fresh.get(&part) {
                 out.copy_from_slice(&bytes[within..within + len]);
@@ -257,6 +298,14 @@ impl Shared {
             if let Some(reason) = &state.failure {
                 return Err(io::Error::other(reason.clone()));
             }
+            if !requested {
+                requested = true;
+                drop(state);
+                self.notify_demand();
+                state = self.lock();
+                // The producer may have supplied the bytes during the callback.
+                continue;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -268,7 +317,11 @@ impl Shared {
                 .0;
         }
         state.cursors.advance(offset, len as u64);
+        let next = len as u64 == rest && !state.whole;
         drop(state);
+        if next {
+            self.notify_demand();
+        }
         Ok(len)
     }
 
@@ -334,6 +387,7 @@ impl Shared {
             }
         }
         self.arrived.notify_all();
+        self.notify_demand();
         true
     }
 
@@ -373,9 +427,15 @@ impl Shared {
         state.whole
     }
 
+    fn notify_demand(&self) {
+        let changed = Arc::clone(&self.lock().changed);
+        changed.notify();
+    }
+
     fn fail(&self, reason: String) {
         self.lock().failure = Some(reason);
         self.arrived.notify_all();
+        self.notify_demand();
     }
 }
 

@@ -92,6 +92,12 @@ impl DnsLookupHandle {
 
 /// A non-blocking TCP stream connection.
 pub trait TcpConnection: Send {
+    /// Registers a wakeup for connection completion, reads, writes and closure.
+    /// Implementations without readiness support return [`SocketError::Unsupported`].
+    fn on_ready(&mut self, _listener: SocketReadyListener) -> Result<(), SocketError> {
+        Err(SocketError::Unsupported)
+    }
+
     /// Advances the connection handshake. Returns `Ok(false)` while still
     /// connecting and `Ok(true)` once connected.
     fn poll_connect(&mut self) -> Result<bool, SocketError>;
@@ -133,6 +139,21 @@ impl TcpStreamHandle {
         self.inner.poll_connect()
     }
 
+    /// Registers one edge-triggered listener for the lifetime of this stream.
+    /// The native backend requires the `tcp-events` feature. A signal means
+    /// connection, read or write progress may be possible. It can also mean EOF.
+    ///
+    /// Register before the first I/O attempt. The callback should wake the owner
+    /// without blocking. The owner rechecks the connection and drains pending
+    /// work until [`SocketError::WouldBlock`]. Signals may coalesce. Dropping the
+    /// stream cancels registration. A callback already in progress may finish.
+    pub fn on_ready(
+        &mut self,
+        callback: impl Fn(Result<(), SocketError>) + Send + 'static,
+    ) -> Result<(), SocketError> {
+        self.inner.on_ready(SocketReadyListener::new(callback))
+    }
+
     /// Reads available bytes into `buf`. Returns `Err(SocketError::WouldBlock)`
     /// when no data is ready and `Ok(0)` on clean EOF.
     pub fn try_read(&mut self, buf: &mut [u8]) -> Result<usize, SocketError> {
@@ -161,8 +182,31 @@ impl TcpStreamHandle {
     }
 }
 
+/// Wakeup callback for a socket that may be ready for I/O.
+pub struct SocketReadyListener(Box<dyn Fn(Result<(), SocketError>) + Send>);
+
+/// A readiness listener for incoming datagrams.
+pub type UdpReadListener = SocketReadyListener;
+
+impl SocketReadyListener {
+    /// Wraps a callback that wakes the socket owner.
+    pub fn new(callback: impl Fn(Result<(), SocketError>) + Send + 'static) -> Self {
+        Self(Box::new(callback))
+    }
+
+    /// Signals possible I/O progress or a terminal failure of the event source.
+    pub fn notify(&self, event: Result<(), SocketError>) {
+        (self.0)(event);
+    }
+}
+
 /// A non-blocking UDP socket.
 pub trait UdpSocket: Send {
+    /// Registers a listener for the lifetime of this socket.
+    fn on_readable(&mut self, _listener: UdpReadListener) -> Result<(), SocketError> {
+        Err(SocketError::Unsupported)
+    }
+
     /// Sends a datagram to `addr`. Returns `Err(SocketError::WouldBlock)` when
     /// the socket cannot accept the datagram yet.
     fn try_send_to(&mut self, data: &[u8], addr: SocketAddr) -> Result<usize, SocketError>;
@@ -181,6 +225,17 @@ pub struct UdpSocketHandle {
 }
 
 impl UdpSocketHandle {
+    /// Registers one edge-triggered callback. Native sockets need the `udp-events` feature.
+    /// The callback should wake the owner, which must drain the socket until
+    /// [`SocketError::WouldBlock`]. Signals may coalesce or arrive without data.
+    /// Dropping the socket cancels the subscription. An in-flight callback may finish.
+    pub fn on_readable(
+        &mut self,
+        callback: impl Fn(Result<(), SocketError>) + Send + 'static,
+    ) -> Result<(), SocketError> {
+        self.inner.on_readable(UdpReadListener::new(callback))
+    }
+
     /// Wraps a backend [`UdpSocket`] implementation.
     pub fn new(inner: impl UdpSocket + 'static) -> Self {
         Self {
@@ -217,6 +272,12 @@ pub trait SocketProvider: Send + Sync {
 
     /// Binds a non-blocking UDP socket to `bind`.
     fn bind_udp(&self, bind: SocketAddr) -> Result<UdpSocketHandle, SocketError>;
+
+    /// Binds an unconnected socket to a concrete local address for the route to `peer`.
+    /// The provider sends no datagrams during address selection.
+    fn bind_routed_udp(&self, _peer: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
+        Err(SocketError::Unsupported)
+    }
 }
 
 /// Shared handle to a [`SocketProvider`].

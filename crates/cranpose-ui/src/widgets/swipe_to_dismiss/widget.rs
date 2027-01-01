@@ -5,7 +5,7 @@ use cranpose_ui_layout::{Measurables, MeasurePolicy, MeasureResult, MeasureScope
 
 use super::{
     controller::{SwipeToDismissController, animate_dismiss, swipe_gesture_modifier},
-    spec::{SwipeDismissDirection, SwipeDismissSide, SwipeToDismissSpec},
+    spec::{BackgroundFn, SwipeDismissDirection, SwipeDismissSide, SwipeToDismissSpec},
 };
 use crate::{
     composable,
@@ -91,6 +91,39 @@ impl MeasurePolicy for SwipeMeasurePolicy {
     }
 }
 
+fn slide(translation_x: f32) -> GraphicsLayer {
+    GraphicsLayer {
+        translation_x,
+        ..GraphicsLayer::default()
+    }
+}
+
+// What lies under the row, in the room that the row left. The window slides with the row and what it
+// shows stays in place, so nothing shows through a row without a ground of its own.
+#[composable(no_skip)]
+fn Uncovered(controller: Rc<SwipeToDismissController>, background: BackgroundFn) {
+    let side = controller.revealed_side();
+    let held = Rc::clone(&controller);
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .graphics_layer(move || slide(controller.uncovered()))
+            .clip_to_bounds(),
+        BoxSpec::new(),
+        move || {
+            let background = Rc::clone(&background);
+            let held = Rc::clone(&held);
+            Box(
+                Modifier::empty()
+                    .fill_max_width()
+                    .graphics_layer(move || slide(-held.uncovered())),
+                BoxSpec::new(),
+                move || (background.borrow_mut())(side),
+            );
+        },
+    );
+}
+
 /// Wraps `content` so it can be swiped away horizontally.
 ///
 /// Dragging moves the content with the finger (clamped to one content width
@@ -98,7 +131,7 @@ impl MeasurePolicy for SwipeMeasurePolicy {
 /// width animates the content off-screen with a spring and then fires
 /// `on_dismiss` (exactly once); releasing earlier springs the content back.
 /// An optional [`SwipeToDismissSpec::with_background`] content (delete bin,
-/// archive icon, ...) is revealed behind the row while it is displaced.
+/// archive icon, ...) is revealed in the room that the row leaves while it is displaced.
 ///
 /// Vertical drags are handed to ancestor scroll containers untouched, so
 /// rows inside a `LazyColumn` still scroll the list (see the module docs for
@@ -175,22 +208,16 @@ where
                     controller: Rc::clone(&controller_for_row),
                 },
                 move || {
-                    if controller_for_row.revealed() {
-                        if let Some(background) = &background {
-                            let background = Rc::clone(background);
-                            let side = controller_for_row.revealed_side();
-                            Box(Modifier::empty(), BoxSpec::new(), move || {
-                                (background.borrow_mut())(side);
-                            });
-                        }
+                    if controller_for_row.revealed()
+                        && let Some(background) = &background
+                    {
+                        Uncovered(Rc::clone(&controller_for_row), Rc::clone(background));
                     }
                     let content = Rc::clone(&content);
                     let controller_for_layer = Rc::clone(&controller_for_row);
                     Box(
-                        Modifier::empty().graphics_layer(move || GraphicsLayer {
-                            translation_x: controller_for_layer.current_offset(),
-                            ..GraphicsLayer::default()
-                        }),
+                        Modifier::empty()
+                            .graphics_layer(move || slide(controller_for_layer.current_offset())),
                         BoxSpec::new(),
                         move || {
                             (content.borrow_mut())();

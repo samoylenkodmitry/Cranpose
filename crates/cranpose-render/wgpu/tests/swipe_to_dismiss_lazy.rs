@@ -1,8 +1,8 @@
 use cranpose_core::location_key;
 use cranpose_foundation::lazy::{LazyListScope, rememberLazyListState};
 use cranpose_ui::{
-    Color, LayoutBox, LazyColumn, LazyColumnSpec, Modifier, SwipeToDismiss, SwipeToDismissSpec,
-    Text, TextStyle, composable,
+    Box, BoxSpec, Color, LayoutBox, LazyColumn, LazyColumnSpec, Modifier, SwipeToDismiss,
+    SwipeToDismissSpec, Text, TextStyle, composable,
     text::{SpanStyle, TextUnit},
 };
 
@@ -100,5 +100,102 @@ fn swipe_to_dismiss_rows_render_inside_lazy_column() {
     assert!(
         bright > 200,
         "SwipeToDismiss rows must rasterize glyphs inside a LazyColumn, bright pixels={bright}"
+    );
+}
+
+const ROW_HEIGHT: f32 = 60.0;
+const ROW_MIDDLE: usize = 30;
+
+// A row without a ground of its own over a red action.
+#[composable]
+fn ClearRow() {
+    SwipeToDismiss(
+        Modifier::empty().fill_max_width(),
+        SwipeToDismissSpec::default()
+            .with_max_offset_fraction(0.5)
+            .with_confirm_dismiss(|_| false)
+            .with_background(|_| {
+                Box(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .height(ROW_HEIGHT)
+                        .background(Color(1.0, 0.0, 0.0, 1.0)),
+                    BoxSpec::new(),
+                    || {},
+                );
+            }),
+        || {},
+        || {
+            Box(
+                Modifier::empty().fill_max_width().height(ROW_HEIGHT),
+                BoxSpec::new(),
+                || {},
+            );
+        },
+    );
+}
+
+// The columns of the row that show the action.
+fn action_columns(pixels: &[u8]) -> Vec<usize> {
+    let start = ROW_MIDDLE * FRAME_WIDTH as usize * 4;
+    pixels[start..start + FRAME_WIDTH as usize * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] > 200)
+        .map(|(column, _)| column)
+        .collect()
+}
+
+#[test]
+fn a_clear_row_shows_its_action_only_where_it_left() {
+    let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
+        eprintln!("skipping: no headless WGPU");
+        return;
+    };
+    let root_key = location_key(file!(), line!(), column!());
+    let mut shell = cranpose_app_shell::AppShell::new(renderer, root_key, ClearRow);
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    shell.update();
+    let shown = |shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>| {
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("frame capture");
+        action_columns(&frame.pixels)
+    };
+    assert!(shown(&mut shell).is_empty(), "no action shows at rest");
+
+    let middle = ROW_HEIGHT / 2.0;
+    shell.set_cursor(40.0, middle);
+    shell.pointer_pressed();
+    for x in [60.0, 90.0, 120.0] {
+        shell.set_cursor(x, middle);
+        shell.update();
+    }
+    let columns = shown(&mut shell);
+    assert_eq!(columns.first(), Some(&0));
+    assert!(
+        columns
+            .last()
+            .is_some_and(|&last| (60..=90).contains(&last)),
+        "the action shows only left of the row, which moved 80 px, got {columns:?}"
+    );
+
+    // The finger lets go and lands on the row again while it moves back. That tap must not hold it.
+    shell.pointer_released();
+    shell.update();
+    shell.set_cursor(50.0, middle);
+    shell.pointer_pressed();
+    shell.update();
+    shell.pointer_released();
+    for _ in 0..120 {
+        shell.update_after_frame_interval(std::time::Duration::from_millis(16));
+    }
+    assert!(
+        shown(&mut shell).is_empty(),
+        "the row returned and covers its action"
     );
 }

@@ -25,3 +25,4 @@ blue = Синий
 opacity = Непрозрачность
 hex-color = Цвет sRGB Hex #
 add-swatch = Добавить цвет в образцы
+system-menu = Системное меню

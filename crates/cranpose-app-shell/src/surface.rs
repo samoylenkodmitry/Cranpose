@@ -35,7 +35,9 @@ use crate::{
     reason = "external drag routing in its own module"
 )]
 mod external_drag;
+mod text_edit;
 mod text_input_routes;
+pub use text_edit::TextSelectionStamp;
 pub(crate) use text_input_routes::{TextInputRouter, TextInputRoutes};
 
 /// Names a root surface of the app: the primary window, or a window root

@@ -25,3 +25,4 @@ blue = Bleu
 opacity = Opacité
 hex-color = Couleur hex. sRVB #
 add-swatch = Ajouter la couleur aux échantillons
+system-menu = Menu système

@@ -296,7 +296,8 @@ fn page_settle(state: PagerState, fling: PagerFling) -> SettlePolicy {
         let first = state.list.first_visible_item_index_non_reactive();
         let now = geometry.pages_at(
             first,
-            state.list.first_visible_item_scroll_offset_non_reactive(),
+            state.list.first_visible_item_scroll_offset_non_reactive()
+                - state.list.peek_scroll_delta(),
         );
         let rest = geometry.pages_at(first, proposed);
         let target = if velocity.abs() >= PAGE_FLING_VELOCITY {

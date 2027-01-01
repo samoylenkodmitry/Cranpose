@@ -202,6 +202,7 @@ pub(crate) fn probe_decoder_capabilities(
     for codec in [
         VideoCodec::H264,
         VideoCodec::Hevc,
+        VideoCodec::Vp8,
         VideoCodec::Vp9,
         VideoCodec::Av1,
     ] {

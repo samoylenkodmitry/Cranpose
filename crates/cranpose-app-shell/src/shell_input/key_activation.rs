@@ -123,6 +123,7 @@ where
     /// `canvas_key` identifies a drawn child of `node_id`. The action bypasses
     /// overlapping controls and developer overlays without changing pointer capture.
     pub fn accessibility_activate(&mut self, node_id: NodeId, canvas_key: Option<u64>) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         let event_time = self.shell.app.realtime_pointer_event_time(None);
         let _event_handler = enter_event_handler_scope();
         let result = {

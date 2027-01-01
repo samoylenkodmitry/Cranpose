@@ -1248,8 +1248,7 @@ impl CommandEncoder {
         base.buffers.set_from_tracker(&head.buffers);
         base.textures.set_from_tracker(&head.textures);
         base.buffers.drain_transitions(snatch_guard).for_each(drop);
-        let (transitions, _) = base.textures.drain_transitions(snatch_guard);
-        drop(transitions);
+        drop(base.textures.drain_transitions(snatch_guard));
     }
 
     pub(crate) fn merge_scope_without_barriers(
@@ -1260,8 +1259,7 @@ impl CommandEncoder {
         base.buffers.set_from_usage_scope(&head.buffers);
         base.textures.set_from_usage_scope(&head.textures);
         base.buffers.drain_transitions(snatch_guard).for_each(drop);
-        let (transitions, _) = base.textures.drain_transitions(snatch_guard);
-        drop(transitions);
+        drop(base.textures.drain_transitions(snatch_guard));
     }
 
     pub(crate) fn insert_barriers_from_tracker(
@@ -1303,11 +1301,9 @@ impl CommandEncoder {
             .buffers
             .drain_transitions(snatch_guard)
             .collect::<SmallVec<[_; BARRIERS]>>();
-        let (transitions, textures) = base.textures.drain_transitions(snatch_guard);
-        let texture_barriers = transitions
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| p.into_hal(textures[i].unwrap().raw()))
+        let texture_barriers = base
+            .textures
+            .drain_transitions(snatch_guard)
             .collect::<SmallVec<[_; BARRIERS]>>();
 
         unsafe {

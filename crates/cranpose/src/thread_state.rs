@@ -10,6 +10,21 @@ use crate::{
 };
 
 pub(crate) struct CranposeThreadState {
+    #[cfg(all(
+        feature = "renderer-wgpu",
+        any(
+            all(target_os = "ios", feature = "ios"),
+            all(target_os = "macos", feature = "desktop-shell")
+        )
+    ))]
+    pub(crate) notification_delegate:
+        RefCell<Option<objc2::rc::Retained<crate::apple::notifier::NotificationDelegate>>>,
+    #[cfg(all(
+        target_os = "windows",
+        feature = "desktop-shell",
+        feature = "renderer-wgpu"
+    ))]
+    pub(crate) toast_server: OnceCell<crate::desktop::windows_notifications::activation::Server>,
     pub(crate) window_state_local: OnceCell<CompositionLocal<Option<WindowState>>>,
     pub(crate) native_view_host: OnceCell<CompositionLocal<NativeViewHost>>,
     pub(crate) input_connection_local:
@@ -81,6 +96,20 @@ pub(crate) struct CranposeThreadState {
 impl CranposeThreadState {
     fn new() -> Self {
         Self {
+            #[cfg(all(
+                feature = "renderer-wgpu",
+                any(
+                    all(target_os = "ios", feature = "ios"),
+                    all(target_os = "macos", feature = "desktop-shell")
+                )
+            ))]
+            notification_delegate: RefCell::new(None),
+            #[cfg(all(
+                target_os = "windows",
+                feature = "desktop-shell",
+                feature = "renderer-wgpu"
+            ))]
+            toast_server: OnceCell::new(),
             window_state_local: OnceCell::new(),
             native_view_host: OnceCell::new(),
             input_connection_local: OnceCell::new(),
@@ -129,8 +158,6 @@ pub(crate) struct IosThreadState {
         RefCell<Option<objc2::rc::Retained<crate::ios::back_gesture::BackGestureTarget>>>,
     pub(crate) drop_registration: RefCell<Option<crate::ios::drag_and_drop::IosDropRegistration>>,
     pub(crate) text_field_traits: OnceCell<objc2_ui_kit::UIAccessibilityTraits>,
-    pub(crate) notification_delegate:
-        RefCell<Option<objc2::rc::Retained<crate::ios::notifier::NotificationDelegate>>>,
     pub(crate) window_scene: RefCell<Option<objc2::rc::Retained<objc2_ui_kit::UIWindowScene>>>,
     pub(crate) window: RefCell<Option<objc2::rc::Retained<objc2_ui_kit::UIWindow>>>,
     // The app's winit window, which sets the status bar style.
@@ -149,7 +176,6 @@ impl IosThreadState {
             back_gesture_target: RefCell::new(None),
             drop_registration: RefCell::new(None),
             text_field_traits: OnceCell::new(),
-            notification_delegate: RefCell::new(None),
             window_scene: RefCell::new(None),
             window: RefCell::new(None),
             winit_window: RefCell::new(None),

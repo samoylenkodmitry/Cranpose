@@ -35,8 +35,8 @@ pub(crate) use draw_observation::{DrawObservationScope, observe_draw_reads};
 pub use draw_observation::{
     clear_draw_observations, request_current_draw_redraw, retire_draw_observations,
 };
+use geometry_scene_nodes::PendingGeometry;
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
-use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
 pub(crate) use stale_slices::schedule_modifier_slices_repass;
 
@@ -46,8 +46,7 @@ struct RenderState {
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
     modifier_slice_repasses: RefCell<DirtyNodeSet>,
-    geometry_scene_nodes: RefCell<NotedSceneNodes<NodeId>>,
-    moved_scene_nodes: RefCell<NotedSceneNodes<MovedSceneNode>>,
+    geometry: RefCell<PendingGeometry>,
     geometry_notes_mode: Cell<u8>,
     /// Nodes whose z index changed: their parents' layers hold the order.
     z_order_changes: RefCell<DirtyNodeSet>,
@@ -82,6 +81,7 @@ pub struct AppContext {
     lazy_prefetch: crate::lazy_prefetch::LazyPrefetchState,
     pub(crate) layout_node_registry: crate::widgets::nodes::LayoutNodeRegistryState,
     pointer_dispatch: crate::dirty_node_queue::DirtyNodeQueue,
+    pub(crate) input_activity: crate::input_activity::InputActivity,
     mouse_input: crate::mouse_input::MouseInputQueue,
     pointer_claim: Cell<Option<PointerClaim>>,
     focus_dispatch: crate::focus_dispatch::FocusInvalidationState,
@@ -118,8 +118,7 @@ impl RenderState {
             draw_repasses: RefCell::new(DirtyNodeSet::default()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::default()),
             modifier_slice_repasses: RefCell::new(DirtyNodeSet::default()),
-            geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
-            moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
+            geometry: RefCell::default(),
             geometry_notes_mode: Cell::new(0),
             z_order_changes: RefCell::new(DirtyNodeSet::default()),
             render_invalidated: Cell::new(false),
@@ -171,6 +170,7 @@ impl AppContext {
             lazy_prefetch: crate::lazy_prefetch::LazyPrefetchState::new(),
             layout_node_registry: crate::widgets::nodes::LayoutNodeRegistryState::new(),
             pointer_dispatch: crate::dirty_node_queue::DirtyNodeQueue::new(),
+            input_activity: crate::input_activity::InputActivity::default(),
             mouse_input: crate::mouse_input::MouseInputQueue::default(),
             pointer_claim: Cell::new(None),
             focus_dispatch: crate::focus_dispatch::FocusInvalidationState::new(),
@@ -421,14 +421,7 @@ impl AppContext {
     /// `output`, as [`take_geometry_scene_nodes_into`] does in the current
     /// context.
     pub fn take_geometry_scene_nodes_into(&self, output: &mut GeometrySceneNodes) {
-        self.state
-            .geometry_scene_nodes
-            .borrow_mut()
-            .take_into(&mut output.reshaped);
-        self.state
-            .moved_scene_nodes
-            .borrow_mut()
-            .take_into(&mut output.moved);
+        self.state.geometry.borrow_mut().take_into(output);
         self.placement_pass().take_unplaced(&mut output.unplaced);
     }
 

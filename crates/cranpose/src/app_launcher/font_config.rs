@@ -330,15 +330,18 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         launcher
     }
 
-    /// Lazily loads platform fallback fonts on demand when text contains
-    /// characters missing from the app's own typefaces (such as Arabic, CJK,
-    /// Georgian, Armenian, Devanagari, Thai, or Mathematical Alphanumeric
-    /// symbols).
+    /// Draws the characters missing from the app's own typefaces, such as
+    /// Arabic, Chinese or Tamil ones, with the fonts of the system.
     ///
-    /// No system font files are read at startup. A character that no font has
-    /// reads the system's fonts of its script, one after another, until one
-    /// has it, and each file is read once.
-    /// Targets without a host font filesystem (web and CranOS) are a no-op.
+    /// No font of the system is opened at startup. The first text with such a
+    /// character asks the system for the font in which it draws the character
+    /// in the language of the text: the font matcher of Android 10 and later,
+    /// CoreText on Apple systems, and fontconfig on Linux. Windows and older
+    /// Androids have a list of their fonts. A character that no font has stays
+    /// a box, and so do Simplified Chinese ones on iOS 18 and later, whose only
+    /// font for them has outlines in a format of Apple's own.
+    ///
+    /// The web and CranOS have no fonts to ask for, and nothing changes there.
     #[cfg(feature = "installed-fonts")]
     pub fn with_system_fallback_fonts(mut self) -> Self {
         self.settings.system_fallback_fonts = true;

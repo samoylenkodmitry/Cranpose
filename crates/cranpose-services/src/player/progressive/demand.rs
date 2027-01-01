@@ -23,6 +23,16 @@ impl MediaDemand {
         Self(Arc::downgrade(readers))
     }
 
+    /// Wakes the producer when a reader needs data, downloads change, a save
+    /// finishes or the last reader closes. Register before asking for the first
+    /// part. Replace or drop this demand to remove the callback. The callback
+    /// can run on a reader or cache thread and should only signal the producer.
+    pub fn on_change(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        if let Some(readers) = self.0.upgrade() {
+            drop(readers.changed.replace(Some(Arc::new(notify))));
+        }
+    }
+
     /// Whether a player or a download still has the file and no failure ended it.
     #[must_use]
     pub fn is_open(&self) -> bool {
@@ -84,7 +94,9 @@ impl MediaDemand {
 impl Drop for MediaDemand {
     fn drop(&mut self) {
         if let Some(readers) = self.0.upgrade() {
+            let old = readers.changed.replace(None);
             readers.media.lock().demanded = false;
+            drop(old);
         }
     }
 }

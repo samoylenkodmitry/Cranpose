@@ -10,6 +10,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from contextlib import ExitStack
@@ -649,6 +650,7 @@ with open(feed) as lines:
 def say(line):
     with open(os.environ['PRESENTWATCH_FEED'], 'a') as feed:
         feed.write(line + '\\n')
+# As presentwatch does, `content` marks the window's first of `kind` with content.
 def seen(kind, window, content):
     now = int(time.monotonic() * 1e6)
     say(f'{kind} {window} {now}')
@@ -665,7 +667,10 @@ for frame in range(1, 30):
 time.sleep(10)
 """
 
-    def first_frame(self, show):
+    def first_frame(self, show, kind):
+        """The leg's first frame, and the span it must lie in by the app's own
+        clock: the first content of `kind` in its window, counted from the
+        app's first line and from before its launch."""
         class StubCreated:
             at = None
 
@@ -697,7 +702,7 @@ time.sleep(10)
             app.write_text(self.APP.replace('SHOW', show))
             args = argparse.Namespace(
                 presentwatch=watch, output=work, display=':0', xauthority='', scenario='wall', tier=20,
-                scale={}, present='vsync', run=0.6,
+                scale={}, present='vsync', run=1.5,
             )
             with ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, {
@@ -717,27 +722,38 @@ time.sleep(10)
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [], None)))
                 stack.enter_context(patch.object(linux, 'window_info', lambda *_: (None, None)))
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
-                return linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)['first_frame_s']
+                before = time.monotonic()
+                first = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)['first_frame_s']
+            lines = (root / 'feed').read_text().splitlines()
+
+            def stamp(start):
+                return int(next(line for line in lines if line.startswith(start)).split()[-1]) / 1e6
+
+            shown = stamp(f'content {kind} 7 ')
+            # The leg rounds its first frame to a millisecond.
+            return first, shown - stamp('present 9 ') - 0.001, shown - before + 0.001
 
     def test_the_first_frame_is_the_apps_first_present_that_shows_content_not_its_log_line(self):
         # The server maps the window with what its memory held, then the app
         # presents a cleared image and its first frame.
-        first = self.first_frame("""seen('change', 7, True)
+        first, earliest, latest = self.first_frame("""seen('change', 7, True)
 seen('present', 7, False)
 time.sleep(0.2)
 seen('change', 7, True)
 seen('present', 7, True)
-seen('present', 7, True)""")
-        self.assertGreaterEqual(first, 0.2)
-        self.assertLess(first, 0.4)
+time.sleep(0.2)
+seen('present', 7, False)""", 'present')
+        self.assertGreaterEqual(first, earliest)
+        self.assertLessEqual(first, latest)
 
     def test_an_app_whose_windows_had_no_present_counts_its_first_change_that_shows_content(self):
-        first = self.first_frame("""seen('change', 7, False)
+        first, earliest, latest = self.first_frame("""seen('change', 7, False)
 time.sleep(0.2)
 seen('change', 7, True)
-seen('change', 7, True)""")
-        self.assertGreaterEqual(first, 0.2)
-        self.assertLess(first, 0.4)
+time.sleep(0.2)
+seen('change', 7, False)""", 'change')
+        self.assertGreaterEqual(first, earliest)
+        self.assertLessEqual(first, latest)
 
 
 class MeasureShownFpsIntegrationTest(unittest.TestCase):

@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use wgpu::BufferMapBatch;
 
 /// Buffers the CPU writes while they are mapped and the GPU reads once they
 /// are unmapped.
@@ -9,16 +6,11 @@ pub(crate) trait MappedBuffers {
     fn mapped_buffers(&self) -> &[wgpu::Buffer];
 }
 
-struct MapProgress {
-    remaining: AtomicUsize,
-    failed: AtomicBool,
-}
-
 /// Map requests of buffers a frame unmapped, sent once the frame is
 /// submitted: a map completes when the GPU is done with every submit that
 /// read the buffer.
 #[derive(Default)]
-pub(crate) struct MapRequests(Vec<(wgpu::Buffer, Arc<MapProgress>, super::MapsDrawnBuffers)>);
+pub(crate) struct MapRequests(Vec<(wgpu::Buffer, BufferMapBatch, super::MapsDrawnBuffers)>);
 
 impl MapRequests {
     #[inline]
@@ -30,13 +22,10 @@ impl MapRequests {
     }
 
     fn recall_pending(&mut self) {
-        while let Some((buffer, progress, _)) = self.0.pop() {
-            buffer.map_async(wgpu::MapMode::Write, .., move |result| match result {
-                Ok(()) => {
-                    progress.remaining.fetch_sub(1, Ordering::Release);
-                }
-                Err(_) => progress.failed.store(true, Ordering::Release),
-            });
+        while let Some((buffer, batch, _)) = self.0.pop() {
+            buffer
+                .slice(..)
+                .map_async_batched(wgpu::MapMode::Write, batch);
         }
     }
 }
@@ -56,8 +45,8 @@ const MAX_GENERATIONS_MAPPING: usize = 2 * MAX_POOLED_GENERATIONS;
 /// ones waiting for their maps.
 pub(crate) struct MappedPool<T> {
     free: Vec<T>,
-    mapping: Vec<(T, Arc<MapProgress>)>,
-    progress_pool: Vec<Arc<MapProgress>>,
+    mapping: Vec<(T, BufferMapBatch)>,
+    batches: Vec<BufferMapBatch>,
     min_free: usize,
     idle_frames: u64,
     maps: super::MapsDrawnBuffers,
@@ -68,7 +57,7 @@ impl<T> MappedPool<T> {
         Self {
             free: Vec::new(),
             mapping: Vec::new(),
-            progress_pool: Vec::new(),
+            batches: Vec::new(),
             min_free: usize::MAX,
             idle_frames: 0,
             maps,
@@ -160,38 +149,18 @@ impl<T: MappedBuffers> MappedPool<T> {
         self.recycle_frame(std::iter::once(item), |_| true, floor, requests);
     }
 
-    fn take_progress(&mut self, buffer_count: usize) -> Arc<MapProgress> {
-        while let Some(progress) = self.progress_pool.pop() {
-            if Arc::strong_count(&progress) == 1 {
-                progress.remaining.store(buffer_count, Ordering::Relaxed);
-                progress.failed.store(false, Ordering::Relaxed);
-                return progress;
-            }
-        }
-        Arc::new(MapProgress {
-            remaining: AtomicUsize::new(buffer_count),
-            failed: AtomicBool::new(false),
-        })
-    }
-
-    fn return_progress(&mut self, progress: Arc<MapProgress>) {
-        if self.progress_pool.len() < MAX_GENERATIONS_MAPPING && Arc::strong_count(&progress) == 1 {
-            self.progress_pool.push(progress);
-        }
-    }
-
     /// Takes back `item`, unmapped and read by the frame about to be
     /// submitted, and asks for its buffers once `requests` is recalled.
     pub(crate) fn recycle(&mut self, item: T, requests: &mut MapRequests) {
         let buffers = item.mapped_buffers();
-        let progress = self.take_progress(buffers.len());
+        let batch = self.batches.pop().unwrap_or_default();
         let maps = self.maps;
         requests.0.extend(
             buffers
                 .iter()
-                .map(|buffer| (buffer.clone(), Arc::clone(&progress), maps)),
+                .map(|buffer| (buffer.clone(), batch.clone(), maps)),
         );
-        self.mapping.push((item, progress));
+        self.mapping.push((item, batch));
     }
 
     // The free item `choose` takes from the free ones, after a poll when
@@ -248,16 +217,16 @@ impl<T: MappedBuffers> MappedPool<T> {
     fn collect_pending(&mut self) {
         let mut index = 0;
         while index < self.mapping.len() {
-            let progress = &self.mapping[index].1;
-            if progress.failed.load(Ordering::Acquire) {
-                let (_, progress) = self.mapping.swap_remove(index);
-                self.return_progress(progress);
-            } else if progress.remaining.load(Ordering::Acquire) == 0 {
-                let (item, progress) = self.mapping.swap_remove(index);
-                self.return_progress(progress);
-                self.free.push(item);
-            } else {
+            let Some(result) = self.mapping[index].1.take_result() else {
                 index += 1;
+                continue;
+            };
+            let (item, batch) = self.mapping.swap_remove(index);
+            if self.batches.len() < MAX_GENERATIONS_MAPPING {
+                self.batches.push(batch);
+            }
+            if result.is_ok() {
+                self.free.push(item);
             }
         }
     }
@@ -275,7 +244,7 @@ impl<T: MappedBuffers> MappedPool<T> {
     pub(crate) fn clear(&mut self) {
         self.free.clear();
         self.mapping.clear();
-        self.progress_pool.clear();
+        self.batches.clear();
         self.min_free = usize::MAX;
         self.idle_frames = 0;
     }

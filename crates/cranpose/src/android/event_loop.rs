@@ -25,7 +25,7 @@ use super::{
         dispatch_registered_android_surface_size_request, request_initial_host_window_size,
     },
     input::{AndroidInput, PendingInput, dispatch_pending_inputs},
-    keyboard::{self, AndroidSoftKeyboard, dispatch_android_ime_event},
+    keyboard::{self, dispatch_android_ime_event, install_text_hooks},
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
@@ -221,15 +221,9 @@ fn sync_ime_session(
     shell: Option<&mut AppShell<WgpuRenderer>>,
     android_platform: &AndroidPlatform,
 ) {
-    let Some(shell) = shell.filter(|_| ime_session.is_active()) else {
-        return;
-    };
-    ime_session.sync_editor_state(shell.ime_editor_state());
-    ime_session.sync_field_bounds(
-        shell
-            .ime_field_bounds()
-            .map(|bounds| android_platform.physical_rect(bounds)),
-    );
+    if let Some(shell) = shell.filter(|_| ime_session.is_active()) {
+        ime_session.sync_with_shell(shell, android_platform);
+    }
 }
 
 fn update_android_platform_geometry(
@@ -1035,9 +1029,7 @@ pub fn run(
         }
 
         if !soft_keyboard_installed && let Some(shell) = &mut app_shell {
-            shell.set_platform_text_input(Rc::new(AndroidSoftKeyboard::new(Rc::clone(
-                &ime_session,
-            ))));
+            install_text_hooks(shell, &ime_session, &android_platform);
             soft_keyboard_installed = true;
             log::info!("Android soft keyboard focus hook installed");
 

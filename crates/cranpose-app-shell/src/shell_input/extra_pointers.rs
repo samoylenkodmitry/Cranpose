@@ -174,6 +174,7 @@ where
             return false;
         }
 
+        self.shell.app.app_context.notify_input_activity();
         let _event_handler = enter_event_handler_scope();
         let result = {
             let _app_context = self.shell.app.app_context.enter_scope();
@@ -433,6 +434,9 @@ where
         let previous = std::mem::replace(&mut state.at, at);
         let buttons = state.buttons;
         if buttons != PointerButtons::NONE {
+            if previous != at {
+                self.shell.app.app_context.notify_input_activity();
+            }
             let targets = self.resolve_gesture_targets(pointer);
             let Some(event) = self.independent_event(pointer, PointerEventKind::Move, event_time)
             else {
@@ -519,6 +523,7 @@ where
         button: PointerButton,
         event_time: PointerEventTime,
     ) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         self.activate();
         self.note_focus_moved_by_keyboard(false);
         self.surface_mut().reader_press = None;
@@ -559,6 +564,7 @@ where
         if !held.is_some_and(|state| state.buttons.contains(button)) {
             return false;
         }
+        self.shell.app.app_context.notify_input_activity();
         let targets = self.resolve_gesture_targets(pointer);
         let kind = match button {
             PointerButton::Primary => PointerEventKind::Up,
@@ -591,6 +597,7 @@ where
         if delta.x.abs() <= f32::EPSILON && delta.y.abs() <= f32::EPSILON {
             return false;
         }
+        self.shell.app.app_context.notify_input_activity();
         let Some(at) = self
             .surface()
             .independent_pointers

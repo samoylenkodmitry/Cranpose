@@ -3,10 +3,9 @@
 //! such a frame lays out: every card holds a path of many slices with a
 //! gradient, one of a single colour, and a stroked outline, and the page's
 //! edges cut the outer cards. Background pipeline builds are held for the whole
-//! run. `--case=meshes` draws a scene of many turning meshes instead, each with
-//! buffers of its own. `--steady-ledger` prints the counts that
-//! `scripts/perf/steady_ledger.sh` compares; a plain run prints the time of a
-//! frame.
+//! run. `--case=meshes` draws 400 turning meshes. `--case=mesh-grid` draws
+//! 2,304. Each mesh has its own buffers. `--steady-ledger` prints the counts
+//! for `scripts/perf/steady_ledger.sh`. A plain run prints the frame time.
 
 #![allow(
     clippy::print_stderr,
@@ -49,9 +48,6 @@ const ROWS: u32 = 12;
 const STEPS: u16 = 160;
 /// The pages the frames draw in turn, each with its waves further on.
 const PHASES: usize = 4;
-
-/// The meshes of the scene, on a square grid.
-const MESH_COLUMNS: u16 = 20;
 
 fn arg(name: &str, default: usize) -> usize {
     let prefix = format!("--{name}=");
@@ -147,8 +143,8 @@ fn layer(space: LayerSpace, children: Vec<RenderNode>) -> LayerNode {
 }
 
 /// A scene of balls that `phase` turns. Each ball is a mesh of its own.
-fn scene(meshes: &[Arc<Mesh>], phase: usize) -> LayerNode {
-    let cell = WIDTH as f32 / f32::from(MESH_COLUMNS);
+fn scene(meshes: &[Arc<Mesh>], columns: u16, phase: usize) -> LayerNode {
+    let cell = WIDTH as f32 / f32::from(columns);
     let middle = Vec3::new(WIDTH as f32 * 0.5, WIDTH as f32 * 0.5, 0.0);
     let focal_length = 1500.0;
     let camera = Camera::look_at(
@@ -157,12 +153,11 @@ fn scene(meshes: &[Arc<Mesh>], phase: usize) -> LayerNode {
         Vec3::new(0.0, 1.0, 0.0),
         focal_length,
     );
-    let places = (0..MESH_COLUMNS).flat_map(|row| (0..MESH_COLUMNS).map(move |at| (at, row)));
-    let mut surfaces: Vec<_> = meshes
-        .iter()
-        .zip(places)
-        .map(|(mesh, (column, row))| MeshSurface {
-            mesh: Arc::clone(mesh),
+    let places = (0..columns).flat_map(|row| (0..columns).map(move |at| (at, row)));
+    let mut surfaces: Vec<_> = places
+        .enumerate()
+        .map(|(index, (column, row))| MeshSurface {
+            mesh: Arc::clone(&meshes[index]),
             transform: Mat4::scaling(Vec3::new(cell * 0.8, cell * 0.8, cell * 0.8))
                 .then(&Mat4::rotation_y(phase as f32 * 0.4))
                 .then(&Mat4::translation(Vec3::new(
@@ -201,11 +196,13 @@ fn scene(meshes: &[Arc<Mesh>], phase: usize) -> LayerNode {
     )
 }
 
-fn scenes() -> Vec<LayerNode> {
-    let meshes: Vec<_> = (0..MESH_COLUMNS * MESH_COLUMNS)
+fn scenes(columns: u16) -> Vec<LayerNode> {
+    let meshes: Vec<_> = (0..usize::from(columns).pow(2))
         .map(|_| Arc::new(Mesh::sphere(8, 6)))
         .collect();
-    (0..PHASES).map(|phase| scene(&meshes, phase)).collect()
+    (0..PHASES)
+        .map(|phase| scene(&meshes, columns, phase))
+        .collect()
 }
 
 struct Page {
@@ -285,12 +282,15 @@ fn steady_frames(page: &mut Page, frames: usize) -> (usize, Duration) {
 fn main() {
     let (warmup, frames) = (arg("warmup", 10), arg("frames", 60));
     let ledger = std::env::args().any(|arg| arg == "--steady-ledger");
-    let meshes = std::env::args().any(|arg| arg == "--case=meshes");
+    let grid = std::env::args().find_map(|arg| match arg.as_str() {
+        "--case=meshes" => Some(20),
+        "--case=mesh-grid" => Some(48),
+        _ => None,
+    });
     let started = LedgerRegion::new();
-    let mut page = Page::new(if meshes {
-        scenes()
-    } else {
-        (0..PHASES).map(page).collect()
+    let mut page = Page::new(match grid {
+        Some(columns) => scenes(columns),
+        None => (0..PHASES).map(page).collect(),
     });
     // The pipeline of the stand-ins builds with the renderer's first ones.
     assert!(
@@ -298,7 +298,7 @@ fn main() {
             .wait_for_background_pipelines(Duration::from_secs(60)),
         "the renderer's first pipelines are built"
     );
-    let _held = (!meshes).then(CompileHoldGuard::install);
+    let _held = grid.is_none().then(CompileHoldGuard::install);
     let start = started.change();
     for _ in 0..warmup {
         page.frame();
@@ -307,9 +307,9 @@ fn main() {
     let (peak, spent) = steady_frames(&mut page, frames);
     let steady = region.change();
     let stats = page.renderer.last_frame_stats().expect("frame statistics");
-    if meshes {
+    if let Some(columns) = grid {
         assert!(
-            stats.upload_bytes >= u64::from(MESH_COLUMNS * MESH_COLUMNS) * 64,
+            stats.upload_bytes >= u64::from(columns).pow(2) * 64,
             "every frame places each mesh: {stats:?}"
         );
     } else {

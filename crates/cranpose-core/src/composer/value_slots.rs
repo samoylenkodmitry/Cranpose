@@ -61,33 +61,33 @@ impl Composer {
     }
 
     #[inline]
-    pub(crate) fn record_new_node_with_parent_in_slots(
+    pub(crate) fn record_node_with_parent_in_slots(
         &self,
         id: crate::NodeId,
         generation: u32,
         parent_id: Option<crate::NodeId>,
         source: Key,
-    ) -> Option<Box<crate::slot::NodeSlotUpdate>> {
+    ) -> crate::slot::NodeSlotUpdate {
         if !self.core.slot_hosts.has_stacked() {
             return self
                 .core
                 .slots
-                .record_new_node_with_parent(id, generation, parent_id, source);
+                .record_node_with_parent(id, generation, parent_id, source);
         }
-        self.record_new_node_with_parent_stacked(id, generation, parent_id, source)
+        self.record_node_with_parent_stacked(id, generation, parent_id, source)
     }
 
     #[cold]
     #[inline(never)]
-    fn record_new_node_with_parent_stacked(
+    fn record_node_with_parent_stacked(
         &self,
         id: crate::NodeId,
         generation: u32,
         parent_id: Option<crate::NodeId>,
         source: Key,
-    ) -> Option<Box<crate::slot::NodeSlotUpdate>> {
+    ) -> crate::slot::NodeSlotUpdate {
         self.core.slot_hosts.with_active(&self.core.slots, |host| {
-            host.record_new_node_with_parent(id, generation, parent_id, source)
+            host.record_node_with_parent(id, generation, parent_id, source)
         })
     }
 

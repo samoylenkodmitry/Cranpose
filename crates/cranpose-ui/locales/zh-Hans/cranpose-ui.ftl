@@ -25,3 +25,4 @@ blue = 蓝色
 opacity = 不透明度
 hex-color = sRGB 十六进制颜色 #
 add-swatch = 将颜色添加到色板
+system-menu = 系统菜单

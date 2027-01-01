@@ -26,10 +26,16 @@ mod graph_renderer;
 use graph_renderer::GraphRenderer;
 #[path = "support/ledger_alloc.rs"]
 mod ledger_alloc;
+#[path = "support/movable_children.rs"]
+mod movable_children;
+#[path = "support/moving_rows.rs"]
+mod moving_rows;
 #[path = "support/observer_many_states.rs"]
 mod observer_many_states;
 #[path = "support/recomposed_closures.rs"]
 mod recomposed_closures;
+#[path = "support/replaced_page.rs"]
+mod replaced_page;
 #[path = "support/reversed_children.rs"]
 mod reversed_children;
 #[path = "support/wrapped_texts_resize.rs"]
@@ -37,6 +43,7 @@ mod wrapped_texts_resize;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 use observer_many_states::ObserverManyStates;
 use recomposed_closures::{Captures, ClosuresRoot};
+use replaced_page::{Page, ReplacedPageRoot};
 use reversed_children::ReversedChildrenRoot;
 use wrapped_texts_resize::WrappedTextsResize;
 
@@ -96,6 +103,7 @@ enum BenchCase {
     LazyMovableHeavy,
     LazyContextMenuScroll,
     MovableParentFlip,
+    MovableChildren,
     MovableUnorderedDispose,
     ParkedRunOnce,
     IdleRecycleFrames,
@@ -108,6 +116,10 @@ enum BenchCase {
     FrontPart,
     FrontEightParts,
     ReversedChildren,
+    RecycledParents,
+    FreshNodes,
+    TypeSamples,
+    MovingRows,
     EqualClosures,
     ChangedClosures,
     ObserverManyStates,
@@ -115,11 +127,12 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const NAMED: [(Self, &'static str); 20] = [
+    const NAMED: [(Self, &'static str); 25] = [
         (Self::LazyMovableScroll, "lazy_movable_scroll"),
         (Self::LazyMovableHeavy, "lazy_movable_heavy"),
         (Self::LazyContextMenuScroll, "lazy_context_menu_scroll"),
         (Self::MovableParentFlip, "movable_parent_flip"),
+        (Self::MovableChildren, "movable_children"),
         (Self::MovableUnorderedDispose, "movable_unordered_dispose"),
         (Self::ParkedRunOnce, "parked_run_once"),
         (Self::IdleRecycleFrames, "idle_recycle_frames"),
@@ -132,6 +145,10 @@ impl BenchCase {
         (Self::FrontPart, "front_part"),
         (Self::FrontEightParts, "front_eight_parts"),
         (Self::ReversedChildren, "reversed_children"),
+        (Self::RecycledParents, "recycled_parents"),
+        (Self::FreshNodes, "fresh_nodes"),
+        (Self::TypeSamples, "type_samples"),
+        (Self::MovingRows, "moving_rows"),
         (Self::EqualClosures, "equal_closures"),
         (Self::ChangedClosures, "changed_closures"),
         (Self::ObserverManyStates, "observer_many_states"),
@@ -585,10 +602,7 @@ fn ChurnPage(nodes: usize) {
 // spacers, mounts `SourceRow`s above those ids, then closes the churn pages so
 // compaction drops below a quarter occupancy before steady `node-sources` runs.
 #[composable]
-fn SourceRowsAfterSpillRoot(
-    step_handle: Rc<Cell<Option<MutableState<usize>>>>,
-    phase_handle: Rc<Cell<Option<MutableState<usize>>>>,
-) {
+fn SourceRowsAfterSpillRoot(step_handle: Rc<StepHandle>, phase_handle: Rc<StepHandle>) {
     let phase = rememberMutableStateOf(|| 0usize);
     let step = rememberMutableStateOf(|| 0usize);
     phase_handle.set(Some(phase));
@@ -704,14 +718,25 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
     };
     let key = location_key(file!(), line!(), column!());
     match case {
-        BenchCase::LazyMovableScroll | BenchCase::LazyMovableHeavy => {
+        BenchCase::LazyMovableScroll
+        | BenchCase::LazyMovableHeavy
+        | BenchCase::LazyContextMenuScroll => {
             cranpose_ui::set_idle_prefetch_passes(true);
             let handle = Rc::new(Cell::new(None));
             let captured = Rc::clone(&handle);
             let mut shell = AppShell::new_with_size(
                 GraphRenderer::default(),
                 key,
-                move || LazyMovableList(Rc::clone(&captured), case),
+                move || {
+                    let state = Rc::clone(&captured);
+                    if case == BenchCase::LazyContextMenuScroll {
+                        LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
+                            LazyMovableList(Rc::clone(&state), case);
+                        });
+                    } else {
+                        LazyMovableList(state, case);
+                    }
+                },
                 (width, height),
                 (width as f32, height as f32),
             );
@@ -726,32 +751,6 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
                 Driver::Lazy {
                     state: handle,
                     scroll_delta,
-                },
-            )
-        }
-        BenchCase::LazyContextMenuScroll => {
-            cranpose_ui::set_idle_prefetch_passes(true);
-            let handle = Rc::new(Cell::new(None));
-            let captured = Rc::clone(&handle);
-            let mut shell = AppShell::new_with_size(
-                GraphRenderer::default(),
-                key,
-                move || {
-                    let captured = Rc::clone(&captured);
-                    LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
-                        LazyMovableList(Rc::clone(&captured), BenchCase::LazyContextMenuScroll);
-                    });
-                },
-                (width, height),
-                (width as f32, height as f32),
-            );
-            shell.update();
-            while shell.run_idle_prefetch(None, |_| false) {}
-            (
-                shell,
-                Driver::Lazy {
-                    state: handle,
-                    scroll_delta: -ROW_HEIGHT,
                 },
             )
         }
@@ -781,6 +780,11 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::FrontPart
         | BenchCase::FrontEightParts
         | BenchCase::ReversedChildren
+        | BenchCase::RecycledParents
+        | BenchCase::FreshNodes
+        | BenchCase::TypeSamples
+        | BenchCase::MovingRows
+        | BenchCase::MovableChildren
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
         BenchCase::ObserverManyStates => start_driver_shell(
@@ -830,6 +834,11 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::FrontPart => FrontPartsRoot(Rc::clone(step), 1),
         BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(step), 8),
         BenchCase::ReversedChildren => ReversedChildrenRoot(Rc::clone(step)),
+        BenchCase::RecycledParents => ReplacedPageRoot(Rc::clone(step), Page::Parents),
+        BenchCase::FreshNodes => ReplacedPageRoot(Rc::clone(step), Page::Children),
+        BenchCase::TypeSamples => ReplacedPageRoot(Rc::clone(step), Page::Styles),
+        BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
+        BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
         BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(step), Captures::Changed),
         _ => MovableUnorderedRoot(Rc::clone(step)),

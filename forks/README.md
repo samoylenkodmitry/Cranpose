@@ -41,16 +41,22 @@ vector. The old queue allocated a block every 31 returns even when each
 frame needed a single chunk. The callbacks hold the lock only for a push.
 The belt takes the batch before it calls the device.
 
-Core buffers put the mapping callback and its status conversion in one
-box. WebGPU and custom backends use their own callback interfaces.
+Core buffers put a one-shot mapping callback and its status conversion
+in one box. The renderer polls the upload buffers as a batch. Every
+request owns one reference until completion. Only a failed request
+sets the error flag. Core defers application callbacks until it releases
+the queue locks. WebGPU and custom backends use their usual callbacks.
 
-The queue in `cranpose-wgpu-core` lends its empty list of ready buffers
-to a pending submission. The completed submission returns that list.
-An earlier read keeps its place when the ready list has entries.
+The queue in `cranpose-wgpu-core` removes completed submissions from
+the front of a deque. The newer submissions stay in place. A separate
+list holds pending buffer maps in submission order. Each submission
+holds a count. Completion advances the boundary by that count. A read
+of an idle buffer joins the ready requests even during a submission.
 
-The encoder retains one reference for consecutive bindings of the same
-group. Each binding still validates its dynamic offsets. Submission checks
-every distinct group, including a group that a later binding replaced.
+The binder takes ownership of the recorded group. The encoder keeps a
+reference for submission unless its last eight entries already include
+that group. Each binding still validates its dynamic offsets. Submission
+checks every distinct group, including groups replaced before a draw.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
@@ -105,7 +111,7 @@ buffer or texture tracker to the device's high-water index on its first transfer
 or buffer clear, keeps a recycling `TrackerIndexAllocator` free list sized to
 its high-water index (minimum 64 once a resource type recycles), reserves a
 16-entry floor on `CommandAllocator::free_encoders` and
-`LifetimeTracker::ready_to_map` on first use, exposes the GL
+`LifetimeTracker::mappings` on first use, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
 the shader module's IR without a copy, keeps ray tracing behind the
 `ray-tracing` feature and writes its log of API calls and resources in builds
@@ -794,6 +800,10 @@ When `Device::needs_transition_barriers` is `false` (`Metal` / `Noop`):
   `InnerCommandEncoder::open_transit` only when buffer or texture zero-fill
   initialization writes a clear command. Device tracker transitions still merge
   and drain without building barrier vectors.
+
+The texture tracker drains each transition directly into the barrier list
+in recording order. Backends without barriers drop the drain before any
+texture lookup. The tracker keeps its storage for the next pass.
 
 ### Swapchain images come back as they presented
 

@@ -5,6 +5,9 @@ use std::{
     thread,
 };
 
+#[cfg(any(feature = "udp-events", feature = "tcp-events"))]
+mod readiness;
+
 use parking_lot::Mutex;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -64,18 +67,40 @@ impl SocketProvider for StdSocketProvider {
             Err(err) => return Err(SocketError::ConnectFailed(err.to_string())),
         };
         let stream: TcpStream = socket.into();
+        #[cfg(feature = "tcp-events")]
+        let stream = mio::net::TcpStream::from_std(stream);
         let peer = connected.then_some(addr);
         Ok(TcpStreamHandle::new(StdTcpConnection {
+            #[cfg(feature = "tcp-events")]
+            readiness: None,
             stream,
             connected,
             peer,
         }))
     }
 
+    fn bind_routed_udp(&self, peer: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
+        let wildcard = match peer {
+            SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+        };
+        let route = StdUdpSocketImpl::bind(SocketAddr::new(wildcard, 0))?;
+        route.connect(peer)?;
+        let mut local = route.local_addr()?;
+        local.set_port(0);
+        self.bind_udp(local)
+    }
+
     fn bind_udp(&self, bind: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
         let socket = StdUdpSocketImpl::bind(bind)?;
         socket.set_nonblocking(true)?;
-        Ok(UdpSocketHandle::new(StdUdpSocket { socket }))
+        #[cfg(feature = "udp-events")]
+        let socket = mio::net::UdpSocket::from_std(socket);
+        Ok(UdpSocketHandle::new(StdUdpSocket {
+            socket,
+            #[cfg(feature = "udp-events")]
+            readiness: None,
+        }))
     }
 }
 
@@ -99,6 +124,11 @@ impl DnsLookup for StdDnsLookup {
 }
 
 struct StdTcpConnection {
+    #[cfg(feature = "tcp-events")]
+    readiness: Option<readiness::Subscription>,
+    #[cfg(feature = "tcp-events")]
+    stream: mio::net::TcpStream,
+    #[cfg(not(feature = "tcp-events"))]
     stream: TcpStream,
     connected: bool,
     peer: Option<SocketAddr>,
@@ -114,6 +144,16 @@ impl StdTcpConnection {
 }
 
 impl TcpConnection for StdTcpConnection {
+    #[cfg(feature = "tcp-events")]
+    fn on_ready(&mut self, listener: super::SocketReadyListener) -> Result<(), SocketError> {
+        readiness::subscribe(
+            &mut self.readiness,
+            &mut self.stream,
+            mio::Interest::READABLE | mio::Interest::WRITABLE,
+            listener,
+        )
+    }
+
     fn poll_connect(&mut self) -> Result<bool, SocketError> {
         if self.connected {
             return Ok(true);
@@ -184,10 +224,25 @@ impl TcpConnection for StdTcpConnection {
 }
 
 struct StdUdpSocket {
+    #[cfg(feature = "udp-events")]
+    readiness: Option<readiness::Subscription>,
+    #[cfg(feature = "udp-events")]
+    socket: mio::net::UdpSocket,
+    #[cfg(not(feature = "udp-events"))]
     socket: StdUdpSocketImpl,
 }
 
 impl UdpSocket for StdUdpSocket {
+    #[cfg(feature = "udp-events")]
+    fn on_readable(&mut self, listener: super::UdpReadListener) -> Result<(), SocketError> {
+        readiness::subscribe(
+            &mut self.readiness,
+            &mut self.socket,
+            mio::Interest::READABLE,
+            listener,
+        )
+    }
+
     fn try_send_to(&mut self, data: &[u8], addr: SocketAddr) -> Result<usize, SocketError> {
         loop {
             match self.socket.send_to(data, addr) {

@@ -13,13 +13,7 @@ fn record_node_without_active_group_reports_insert_without_recording() {
     });
     harness.finish_pass();
 
-    assert_eq!(
-        recorded,
-        NodeSlotUpdate::Inserted {
-            id: NodeId(11),
-            generation: 1,
-        },
-    );
+    assert_eq!(recorded, NodeSlotUpdate::Inserted,);
     assert_eq!(harness.table.total_node_count(), 0);
     assert_eq!(harness.table.validate(), Ok(()));
 }
@@ -50,13 +44,7 @@ fn node_operations_with_stale_owner_anchor_do_not_panic_or_record() {
         1,
         crate::slot::BRANCH_PATH_ROOT,
     );
-    assert_eq!(
-        update,
-        NodeSlotUpdate::Inserted {
-            id: NodeId(42),
-            generation: 1
-        }
-    );
+    assert_eq!(update, NodeSlotUpdate::Inserted);
     assert_eq!(harness.table.node_identity_at_cursor(group_anchor, 0), None);
     assert!(
         harness
@@ -78,13 +66,7 @@ fn record_node_reports_explicit_insert_and_reuse() {
         begin_unkeyed(session, Key(GROUP_KEY), None);
         let recorded =
             session.record_node_with_parent(NodeId(11), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Inserted {
-                id: NodeId(11),
-                generation: 1,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Inserted,);
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -100,13 +82,7 @@ fn record_node_reports_explicit_insert_and_reuse() {
         );
         let recorded =
             session.record_node_with_parent(NodeId(11), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Reused {
-                id: NodeId(11),
-                generation: 1,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Reused,);
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -128,13 +104,7 @@ fn record_node_inserts_on_id_change_and_trims_the_stale_record() {
         begin_unkeyed(session, Key(GROUP_KEY), None);
         let recorded =
             session.record_node_with_parent(NodeId(11), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Inserted {
-                id: NodeId(11),
-                generation: 1,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Inserted,);
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -152,10 +122,7 @@ fn record_node_inserts_on_id_change_and_trims_the_stale_record() {
             session.record_node_with_parent(NodeId(12), 1, None, crate::slot::BRANCH_PATH_ROOT);
         assert_eq!(
             recorded,
-            NodeSlotUpdate::Inserted {
-                id: NodeId(12),
-                generation: 1,
-            },
+            NodeSlotUpdate::Inserted,
             "a different node id at the cursor inserts; the stale record is trimmed at finish",
         );
         let result = session.finish_group_body();
@@ -189,13 +156,7 @@ fn record_node_reports_explicit_generation_replacement() {
         begin_unkeyed(session, Key(GROUP_KEY), None);
         let recorded =
             session.record_node_with_parent(NodeId(11), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Inserted {
-                id: NodeId(11),
-                generation: 1,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Inserted,);
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();
@@ -213,12 +174,7 @@ fn record_node_reports_explicit_generation_replacement() {
             session.record_node_with_parent(NodeId(11), 2, None, crate::slot::BRANCH_PATH_ROOT);
         assert_eq!(
             recorded,
-            NodeSlotUpdate::Replaced {
-                old_id: NodeId(11),
-                old_generation: 1,
-                new_id: NodeId(11),
-                new_generation: 2,
-            },
+            NodeSlotUpdate::Replaced { old_generation: 1 },
             "generation changes at the same node id must report explicit replacement",
         );
         let result = session.finish_group_body();

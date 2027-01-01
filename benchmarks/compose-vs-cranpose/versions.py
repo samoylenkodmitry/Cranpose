@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(os.environ.get('PERF_APPS_DIR') or Path(__file__).resolve().parent)
@@ -102,6 +103,19 @@ SCENARIO_TITLES = {
     'wall': 'Still wall',
     'patchwork': 'Patchwork',
 }
+
+
+# A run's `protocol` names the rule of `in_turn` with this number: an app's place
+# moves its first start, so nights of two rules do not compare.
+APP_ORDER_VERSION = 1
+
+
+def in_turn(apps, day=None):
+    """`apps` by name, main and the release one after the other on the same
+    warm machine, the release first on every other `day` (today in UTC): a
+    place in the run favors neither."""
+    day = datetime.now(timezone.utc).toordinal() if day is None else day
+    return sorted(apps, key=lambda app: (app.removesuffix('-release'), app.endswith('-release') != bool(day % 2)))
 
 
 def subject_title(app):

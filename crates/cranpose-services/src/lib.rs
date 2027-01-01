@@ -61,6 +61,7 @@ pub mod media_route;
 mod media_source;
 mod media_uri;
 pub mod memory_pressure;
+mod microphone_action;
 pub mod microphone_permission;
 pub mod microphone_standby;
 #[cfg(all(not(target_arch = "wasm32"), feature = "http-native"))]
@@ -68,6 +69,8 @@ mod native_http_client;
 pub mod navigation;
 pub mod network_request;
 pub mod network_status;
+pub mod notification_actions;
+mod notification_clip;
 pub mod notifier;
 pub mod opened_links;
 pub mod passkeys;
@@ -315,8 +318,8 @@ pub use http::{PlatformDownloader, downloaded_length, set_platform_downloader};
 pub use http_registry::{clear_platform_http_client, set_platform_http_client};
 #[cfg(feature = "image-loading")]
 pub use image_loading::{
-    ImageCacheLimits, ImageLoadError, ImageLoadState, ImageLoader, ImageRequest, image_loader,
-    rememberAsyncImage,
+    GifPlayback, ImageCacheLimits, ImageLoadError, ImageLoadState, ImageLoader, ImageRequest,
+    image_loader, rememberAsyncImage, rememberGifImage,
 };
 pub use image_picker::{
     IMAGE_EXTENSIONS, ImagePicker, ImagePickerError, ImagePickerRef, ImageSource,
@@ -383,11 +386,13 @@ pub use memory_pressure::{
     MemoryPressure, MemoryPressureObserver, observe_memory_pressure, publish_memory_pressure,
     rememberMemoryPressure,
 };
+pub use microphone_action::{MicrophoneAction, rememberMicrophoneAction};
 pub use microphone_permission::{
     MicrophoneAccess, MicrophonePermission, MicrophonePermissionObserver, PreparedMicrophone,
     microphone_permission, observe_microphone_permission, open_microphone_settings,
     prepare_microphone, publish_microphone_permission, rememberMicrophonePermission,
-    request_microphone_permission, set_platform_microphone_access,
+    rememberMicrophonePermissionEvents, request_microphone_permission,
+    set_platform_microphone_access,
 };
 pub use microphone_standby::{
     MicrophoneStandby, MicrophoneStandbyLease, StandbyNotice, hold_microphone_standby,
@@ -411,6 +416,20 @@ pub use network_status::{
     Connectivity, Metering, NetworkMonitor, NetworkMonitorRef, NetworkStatus,
     clear_platform_network_monitor, network_monitor, network_status, set_platform_network_monitor,
 };
+pub use notification_actions::{
+    NotificationAction, NotificationCategory, NotificationInput, NotificationResponse,
+    NotificationSound, clear_notification_responses, notification_categories,
+    observe_notification_responses, publish_notification_response, rememberNotificationResponses,
+    set_notification_categories,
+};
+pub use notification_clip::NotificationClip;
+#[cfg(all(
+    feature = "notifier-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+pub use notifier::desktop_notifier;
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
     default_notifier, local_notifier, publish_notification_permission,
@@ -483,13 +502,13 @@ pub use qr::{
 pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
-    ScreenCaptureRef, ScreenCaptureState, ScreenFrame, clear_platform_screen_capture,
-    clear_screen_frame, drain_screen_capture_events, latest_screen_frame,
-    publish_screen_capture_event, publish_screen_frame, rememberScreenCaptureEvents,
-    rememberScreenFrames, screen_capture_changes, screen_capture_state,
-    screen_capture_stream_supported, screen_capture_supported, set_platform_screen_capture,
-    start_screen_capture_recording, start_screen_capture_stream, stop_screen_capture_recording,
-    stop_screen_capture_stream, take_screen_capture_screenshot,
+    ScreenCaptureRef, ScreenCaptureState, ScreenFrame, ScreenFrameObserver,
+    clear_platform_screen_capture, clear_screen_frame, drain_screen_capture_events,
+    latest_screen_frame, observe_screen_frames, publish_screen_capture_event, publish_screen_frame,
+    rememberScreenCaptureEvents, rememberScreenFrames, screen_capture_changes,
+    screen_capture_state, screen_capture_stream_supported, screen_capture_supported,
+    set_platform_screen_capture, start_screen_capture_recording, start_screen_capture_stream,
+    stop_screen_capture_recording, stop_screen_capture_stream, take_screen_capture_screenshot,
 };
 pub use screen_privacy::{
     ProtectScreenCapture, ScreenPrivacyBackend, ScreenPrivacyBackendRef, ScreenProtectionLease,
@@ -508,9 +527,9 @@ pub use share_sheet::{
 #[cfg(all(any(unix, windows), not(target_os = "hermit"), not(target_os = "zkvm")))]
 pub use sockets::StdSocketProvider;
 pub use sockets::{
-    DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
-    TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
-    sockets,
+    DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef,
+    SocketReadyListener, TcpConnection, TcpStreamHandle, UdpReadListener, UdpSocket,
+    UdpSocketHandle, clear_platform_sockets, set_platform_sockets, sockets,
 };
 pub use speech::{
     SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,

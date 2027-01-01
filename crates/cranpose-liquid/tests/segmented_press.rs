@@ -42,7 +42,7 @@ fn robot() -> (Robot, Rc<RefCell<Vec<usize>>>) {
                 |scope| {
                     scope.segment("All");
                     scope.segment("Unread");
-                    scope.segment("Saved");
+                    scope.segment_with(Modifier::empty().test_tag("saved"), "Saved");
                 },
             );
         });
@@ -108,4 +108,13 @@ fn pressing_the_chosen_segment_highlights_no_label() {
     }
     robot.mouse_up();
     assert_eq!(*committed.borrow(), [0]);
+}
+
+#[test]
+fn a_segment_takes_a_modifier_of_its_own() {
+    let (mut robot, committed) = robot();
+    let cell = robot.find_by_tag("saved").bounds().expect("the cell");
+    assert_eq!((cell.x, cell.width), (200.0, 100.0));
+    assert!(robot.find_by_tag("saved").click());
+    assert_eq!(*committed.borrow(), [2]);
 }

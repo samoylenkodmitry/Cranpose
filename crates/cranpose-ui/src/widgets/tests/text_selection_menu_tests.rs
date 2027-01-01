@@ -95,13 +95,13 @@ fn pagination_reserves_the_disc_only_when_overflowing() {
 
     let total: f32 = items
         .iter()
-        .map(|i| item_width(&i.label, &style))
+        .map(|item| item_width(item, &style))
         .sum::<f32>()
         + 3.0 * SEPARATOR_WIDTH;
     let narrow = paginate(&items, &style, total * 0.55);
     assert!(narrow.len() > 1, "a narrow window must page");
     assert!(narrow.iter().all(|page| !page.is_empty()));
-    let all: Vec<usize> = narrow.iter().flatten().copied().collect();
+    let all: Vec<usize> = narrow.into_iter().flatten().collect();
     assert_eq!(all, vec![0, 1, 2, 3], "pages cover every item in order");
 }
 

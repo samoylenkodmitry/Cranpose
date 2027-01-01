@@ -28,6 +28,10 @@ pub enum FontBytes {
     /// Bytes that live as long as the process, such as an embedded font or a
     /// font file read once: the typeface reads them in place.
     Static(&'static [u8]),
+    /// A font file the process keeps mapped into memory. The typeface reads
+    /// the parts that text needs and knows the font by its length and its
+    /// first 4 KiB, which hold the checksum of each table.
+    Mapped(&'static [u8]),
     /// Bytes the typeface takes over.
     Owned(Vec<u8>),
 }
@@ -36,7 +40,7 @@ impl FontBytes {
     /// The font file's bytes.
     pub fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Static(bytes) => bytes,
+            Self::Static(bytes) | Self::Mapped(bytes) => bytes,
             Self::Owned(bytes) => bytes,
         }
     }
@@ -106,6 +110,8 @@ impl PartialEq for Typeface {
 
 struct Loaded {
     font: Font,
+    // Which font of its file it is: one of a collection, 0 else.
+    index: u32,
     families: Box<[String]>,
     registered_family: Option<FontFamilyKey>,
     weight: FontWeight,
@@ -148,12 +154,36 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        Self::undeclared(bytes.into())
+        Self::from_collection(bytes, 0)
     }
 
-    fn undeclared(bytes: FontBytes) -> Result<Self, TypefaceError> {
-        let content_hash = content_hash(bytes_hash(&bytes), &[]);
-        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
+    /// Reads the font `index` of a collection, a file with several fonts such
+    /// as the system's `.ttc` files, as [`Typeface::from_bytes`] reads a file
+    /// with one. A file with one font holds it at 0.
+    pub fn from_collection(bytes: impl Into<FontBytes>, index: u32) -> Result<Self, TypefaceError> {
+        let bytes = bytes.into();
+        Self::undeclared(bytes_hash(&bytes), blob(bytes), index)
+    }
+
+    /// Reads the font of a collection that has the PostScript name `name`, by
+    /// which CoreText tells its fonts apart.
+    pub fn from_collection_by_name(
+        bytes: impl Into<FontBytes>,
+        name: &str,
+    ) -> Result<Self, TypefaceError> {
+        let bytes = bytes.into();
+        let (bytes_hash, blob) = (bytes_hash(&bytes), blob(bytes));
+        let index = (0..)
+            .map_while(|index| Font::new(blob.clone(), index))
+            .position(|font| has_postscript_name(&font, name))
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or(TypefaceError::InvalidFont)?;
+        Self::undeclared(bytes_hash, blob, index)
+    }
+
+    fn undeclared(bytes_hash: u64, blob: Blob, index: u32) -> Result<Self, TypefaceError> {
+        let content_hash = content_hash(bytes_hash, index, &[]);
+        let font = Font::new(blob, index).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
             .os2()
             .ok()
@@ -179,7 +209,8 @@ impl Typeface {
             weights,
             italic_axis,
             style_axes,
-            is_color: is_color(&font),
+            index,
+            is_color: is_color(&font, index),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             units_per_em: font.units_per_em(),
             variations: Box::default(),
@@ -231,7 +262,7 @@ impl Typeface {
             applied.push((tag, value));
         }
         applied.sort_unstable_by_key(|(tag, _)| *tag);
-        let content_hash = content_hash(bytes_hash, &applied);
+        let content_hash = content_hash(bytes_hash, 0, &applied);
         let font = if applied.is_empty() {
             font
         } else {
@@ -252,7 +283,8 @@ impl Typeface {
             weights: (declared_weight, declared_weight),
             italic_axis: false,
             style_axes: SmallVec::new(),
-            is_color: is_color(&font),
+            index: 0,
+            is_color: is_color(&font, 0),
             takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             units_per_em: font.units_per_em(),
             variations: applied.into_boxed_slice(),
@@ -268,6 +300,23 @@ impl Typeface {
     /// first.
     pub fn family_names(&self) -> &[String] {
         &self.0.families
+    }
+
+    /// Whether the text engine reads the glyphs of the font: the outlines of a
+    /// `glyf`, `CFF` or `CFF2` table or, with the `color-glyphs` feature, the
+    /// pictures of a `CBDT` or `sbix` table. Another font, such as Apple's
+    /// PingFang with its `hvgl` table, draws nothing.
+    pub fn is_drawable(&self) -> bool {
+        let pictures = font_tables(&self.0.font, self.0.index).is_some_and(|font| {
+            [*b"CBDT", *b"sbix"]
+                .iter()
+                .any(|tag| font.table_data(Tag::new(tag)).is_some())
+        });
+        if pictures {
+            cfg!(feature = "color-glyphs")
+        } else {
+            self.0.font.outline_glyphs().source().is_some()
+        }
     }
 
     /// The family the typeface was registered under, `None` for one read
@@ -291,6 +340,11 @@ impl Typeface {
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub fn is_color(&self) -> bool {
         self.0.is_color
+    }
+
+    // Which font of its file the typeface is.
+    pub(crate) fn index(&self) -> u32 {
+        self.0.index
     }
 
     // Whether the font asks for sizes of whole device pixels alone.
@@ -567,7 +621,7 @@ pub struct LineMetrics {
 
 fn blob(bytes: FontBytes) -> Blob {
     match bytes {
-        FontBytes::Static(bytes) => Blob::from(bytes),
+        FontBytes::Static(bytes) | FontBytes::Mapped(bytes) => Blob::from(bytes),
         FontBytes::Owned(bytes) => Blob::from(bytes),
     }
 }
@@ -600,13 +654,19 @@ fn normal_track(font: &Font) -> Box<[(f32, f32)]> {
     read().unwrap_or_default()
 }
 
+// The tables of `font`, the font `index` of its file, by tag. `None` for a font
+// read table by table.
+fn font_tables(font: &Font, index: u32) -> Option<FontRef<'_>> {
+    let Source::Blob(bytes) = font.source() else {
+        return None;
+    };
+    FontRef::from_index(bytes.as_ref(), index).ok()
+}
+
 // The model's tables expose no color tables, so this reads the table
 // directory of the bytes.
-fn is_color(font: &Font) -> bool {
-    let Source::Blob(bytes) = font.source() else {
-        return false;
-    };
-    FontRef::from_index(bytes.as_ref(), 0).is_ok_and(|font| {
+fn is_color(font: &Font, index: u32) -> bool {
+    font_tables(font, index).is_some_and(|font| {
         [*b"COLR", *b"CBDT", *b"sbix", *b"SVG "]
             .iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
@@ -630,9 +690,17 @@ const HASH_STATE: FixedState = FixedState::with_seed(0);
 // of a system font is a typeface of the same megabytes, which hash once.
 static STATIC_FONT_HASHES: Mutex<Vec<(&'static [u8], u64)>> = Mutex::new(Vec::new());
 
+// How much of a mapped font its hash reads: a hash of all of it would read a
+// file of 20 MB from the disk for one character.
+const MAPPED_HASH_BYTES: usize = 4096;
+
 fn bytes_hash(bytes: &FontBytes) -> u64 {
     let font = match bytes {
         FontBytes::Owned(bytes) => return HASH_STATE.hash_one(bytes.as_slice()),
+        FontBytes::Mapped(font) => {
+            let head = &font[..font.len().min(MAPPED_HASH_BYTES)];
+            return HASH_STATE.hash_one((font.len(), head));
+        }
         FontBytes::Static(font) => *font,
     };
     let mut hashes = STATIC_FONT_HASHES
@@ -646,15 +714,24 @@ fn bytes_hash(bytes: &FontBytes) -> u64 {
     hash
 }
 
-// Hashes the axis positions a font is instanced at after the hash of its bytes.
-fn content_hash(bytes_hash: u64, variations: &[([u8; 4], f32)]) -> u64 {
+// Hashes which font of its file a font is, and the axis positions it is
+// instanced at, after the hash of the file's bytes.
+fn content_hash(bytes_hash: u64, index: u32, variations: &[([u8; 4], f32)]) -> u64 {
     let mut state = HASH_STATE.build_hasher();
     bytes_hash.hash(&mut state);
+    index.hash(&mut state);
     for (tag, value) in variations {
         tag.hash(&mut state);
         value.to_bits().hash(&mut state);
     }
     state.finish()
+}
+
+fn has_postscript_name(font: &Font, name: &str) -> bool {
+    font.names()
+        .get(NameId::POSTSCRIPT_NAME)
+        .and_then(|found| found.iter().next())
+        .is_some_and(|found| found.name().chars().eq(name.chars()))
 }
 
 fn family_names(font: &Font) -> Box<[String]> {

@@ -346,8 +346,7 @@ fn the_present_thread_paints_between_its_frames() {
     let mut shell = shell(renderer, (Page::Tail, Weight::Heavy, 0.6));
     let mut drawn = Vec::new();
     let mut turns = 0;
-    while turns == 0 || shell.renderer().needs_frame_warmup() || shell.renderer().awaits_pipelines()
-    {
+    while turns == 0 || support::unfinished(shell.renderer()) {
         wait(BETWEEN_FRAMES);
         turns += 1;
         assert!(turns < 2000, "the page asks for frames for good");

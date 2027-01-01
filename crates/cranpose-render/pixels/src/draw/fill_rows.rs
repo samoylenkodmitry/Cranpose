@@ -251,6 +251,7 @@ pub(crate) fn rounded_holds(rect: Rect, radii: &CornerRadii, window: ClipBounds)
 }
 
 // The arc of a corner in a row.
+#[derive(Clone, Copy)]
 struct Arc<'a> {
     round: &'a Round,
     // The part of a pixel's place that the row gives.
@@ -261,6 +262,35 @@ struct Arc<'a> {
     across: f32,
 }
 
+impl Arc<'_> {
+    // Calls `paint` with each column from `start` up to `end`, in the mirror,
+    // whose pixel the arc cuts, and with the share of the pixel that the arc
+    // leaves. It goes from the whole pixels outwards.
+    #[inline]
+    fn cuts(&self, (start, end): (i32, i32), mut paint: impl FnMut(i32, u8)) {
+        let mut column = end.min(self.whole);
+        let mut across = self.across + (self.whole - column) as f32;
+        while column > start {
+            column -= 1;
+            across += 1.0;
+            let place = across * across + self.place;
+            if place >= self.round.clear {
+                break;
+            }
+            paint(column, self.round.share(place));
+        }
+    }
+}
+
+// The arcs on both sides of a row.
+enum Arcs<'a> {
+    // The arc on the left. The one on the right is its picture in a mirror in
+    // the middle of the drawing.
+    Twins(Arc<'a>),
+    // The arc on the left, and the one on the right in its mirror.
+    Two([Arc<'a>; 2]),
+}
+
 // A row of a fill that a corner reaches, within the bounds of its drawing.
 pub(super) struct FillRow<'a> {
     // The first column of the drawing, and the one past its last.
@@ -269,8 +299,7 @@ pub(super) struct FillRow<'a> {
     // The run that the fill covers whole.
     pub(super) start: i32,
     pub(super) end: i32,
-    // The arc on the left, and the one on the right in its mirror.
-    arcs: [Arc<'a>; 2],
+    arcs: Arcs<'a>,
 }
 
 impl FillRow<'_> {
@@ -289,24 +318,24 @@ impl FillRow<'_> {
     // the share of it that the fill covers.
     #[inline]
     pub(super) fn paint_cuts<P>(&self, pixels: &mut [P], mut paint: impl FnMut(i32, &mut P, u8)) {
+        let mut put = |x: i32, share: u8| {
+            if let Some(pixel) = pixels.get_mut((x - self.first).cast_unsigned() as usize) {
+                paint(x, pixel, share);
+            }
+        };
         // The centres of both arcs can lie on one pixel of the row. The left
         // arc paints it.
-        let sides = [(self.first, self.past, 0), (-self.past, -self.start, -1)];
-        for (arc, (start, end, mirror)) in self.arcs.iter().zip(sides) {
-            // From the whole pixels outwards.
-            let mut column = end.min(arc.whole);
-            let mut across = arc.across + (arc.whole - column) as f32;
-            while column > start {
-                column -= 1;
-                across += 1.0;
-                let place = across * across + arc.place;
-                if place >= arc.round.clear {
-                    break;
+        match &self.arcs {
+            Arcs::Twins(arc) => arc.cuts((self.first, self.past), |x, share| {
+                put(x, share);
+                let twin = self.first + self.past - 1 - x;
+                if twin >= self.start {
+                    put(twin, share);
                 }
-                let x = column ^ mirror;
-                if let Some(pixel) = pixels.get_mut((x - self.first).cast_unsigned() as usize) {
-                    paint(x, pixel, arc.round.share(place));
-                }
+            }),
+            Arcs::Two([left, right]) => {
+                left.cuts((self.first, self.past), &mut put);
+                right.cuts((-self.past, -self.start), |x, share| put(!x, share));
             }
         }
     }
@@ -335,13 +364,23 @@ impl FillRows {
 
     // The rows of a rounded rect.
     pub(super) fn of_rounded(rect: Rect, radii: &CornerRadii, bounds: ClipBounds) -> Self {
-        let PlacedRect { straight, corners } = PlacedRect::new(rect, radii);
+        let PlacedRect {
+            straight,
+            mut corners,
+        } = PlacedRect::new(rect, radii);
         let bounds = ClipBounds {
             min_x: bounds.min_x.max(straight.min_x),
             min_y: bounds.min_y.max(straight.min_y),
             max_x: bounds.max_x.min(straight.max_x),
             max_y: bounds.max_y.min(straight.max_y),
         };
+        // An arc that ends beside the drawing cuts no row of it.
+        let sides = [bounds.min_x, -bounds.max_x];
+        for (place, corner) in corners.iter_mut().enumerate() {
+            if corner.columns <= sides[place % 2] {
+                corner.rows = i32::MIN;
+            }
+        }
         let [upper_left, upper_right, lower_left, lower_right] = &corners;
         let upper = upper_left.rows.max(upper_right.rows);
         let lower = lower_left.rows.max(lower_right.rows).saturating_neg();
@@ -387,12 +426,20 @@ pub(super) struct CornerRows {
     past: i32,
     // The upper left, the upper right, the lower left and the lower right one.
     edges: [Edge; 4],
+    // Whether the right corners are the left ones in a mirror in the middle of
+    // the drawing, as those of a fill between whole pixels are.
+    twins: bool,
 }
 
 impl CornerRows {
     fn new(corners: [Corner; 4], bounds: ClipBounds) -> Self {
         let (left, right) = ((bounds.min_x, bounds.max_x), (-bounds.max_x, -bounds.min_x));
         let [upper_left, upper_right, lower_left, lower_right] = corners;
+        let middle = STEPS * (bounds.min_x + bounds.max_x);
+        let alike = |left: &Corner, right: &Corner| {
+            left.round.steps == right.round.steps && left.centre.0 - right.centre.0 == middle
+        };
+        let twins = alike(&upper_left, &upper_right) && alike(&lower_left, &lower_right);
         // The arc of an upper corner starts at its centre and that of a lower
         // one ends there.
         let upper = |corner: Corner, seen| {
@@ -409,6 +456,7 @@ impl CornerRows {
                 lower(lower_left, left),
                 lower(lower_right, right),
             ],
+            twins,
         }
     }
 
@@ -422,12 +470,20 @@ impl CornerRows {
                 lower.arc(!py)
             }
         };
-        let arcs = [side(0), side(1)];
+        let (first, past) = (self.first, self.past);
+        let left = side(0);
+        let start = left.whole;
+        let (end, arcs) = if self.twins {
+            (first + past - start, Arcs::Twins(left))
+        } else {
+            let right = side(1);
+            (-right.whole, Arcs::Two([left, right]))
+        };
         FillRow {
-            first: self.first,
-            past: self.past,
-            start: arcs[0].whole,
-            end: -arcs[1].whole,
+            first,
+            past,
+            start,
+            end,
             arcs,
         }
     }

@@ -1108,6 +1108,7 @@ dependencies = [
  "web-time",
  "windows",
  "windows-core",
+ "windows-registry",
  "windows-sys 0.101.0",
  "winit",
  "wry",
@@ -1476,9 +1477,14 @@ dependencies = [
  "cranpose-ui",
  "cranpose-ui-graphics",
  "cranpose-ui-layout",
+ "libc",
+ "memmap2",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "read-fonts",
  "smallvec",
  "stats_alloc",
+ "sys-locale",
  "thiserror 2.0.27",
  "web-time",
 ]
@@ -1583,10 +1589,12 @@ dependencies = [
  "directories",
  "futures-util",
  "getrandom 0.4.4",
+ "gif",
  "image",
  "js-sys",
  "libc",
  "log",
+ "mio",
  "ndk",
  "ndk-sys",
  "objc2-core-foundation",
@@ -1764,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.10"
+version = "31.0.11"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1791,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.8"
+version = "31.0.9"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -4201,6 +4209,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -4655,6 +4664,16 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -7902,6 +7921,17 @@ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
  "windows-core",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link 0.2.1",
+ "windows-result",
+ "windows-strings",
 ]
 
 [[package]]

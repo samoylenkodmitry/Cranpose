@@ -20,8 +20,7 @@ impl AppContext {
         ] {
             set.borrow_mut().trim();
         }
-        state.geometry_scene_nodes.borrow_mut().trim();
-        state.moved_scene_nodes.borrow_mut().trim();
+        state.geometry.borrow_mut().trim();
         self.placement_pass().trim();
         self.semantics_layout.trim();
         self.text.trim();

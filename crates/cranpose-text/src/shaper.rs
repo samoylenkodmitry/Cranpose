@@ -73,6 +73,8 @@ struct ShapingFace {
     content_hash: u64,
     positions: SmallVec<[([u8; 4], f32); 3]>,
     font: Font,
+    // Which font of its file `font` is.
+    index: u32,
     // The newest last: text uses few scripts and feature settings, and a
     // plan takes as long to make as the shaping.
     plans: Vec<KeptPlan>,
@@ -244,11 +246,13 @@ impl Shaper {
         context: Range<usize>,
         glyphs: &mut ShapedGlyphs,
     ) -> MovedBy {
-        let ShapingFace { font, plans, .. } = &mut self.faces[face];
+        let ShapingFace {
+            font, index, plans, ..
+        } = &mut self.faces[face];
         // Made here, the HarfRust plan does not take its stack under the
         // shaping font's.
         if plans[plan].harfrust.get().is_none() {
-            plans[plan].harfrust(font);
+            plans[plan].harfrust(font, *index);
             self.keep_to_plan_bytes(face);
         }
         let start = glyphs.len();
@@ -343,11 +347,15 @@ impl Shaper {
         let (direction, script, language) =
             settings.unwrap_or_else(|| shaping_settings(features, item, span));
         let ShapingFace {
-            font, plans, plain, ..
+            font,
+            index,
+            plans,
+            plain,
+            ..
         } = &mut faces[face];
         let font = &*font;
         let kept = &plans[plan];
-        let harfrust = kept.harfrust(font);
+        let harfrust = kept.harfrust(font, *index);
         let plain = kept.plain.map(|index| &mut plain[index]);
         let setting = Setting {
             font: ShaperFont::new(font),
@@ -521,6 +529,7 @@ impl Shaper {
             content_hash,
             positions,
             font,
+            index: typeface.index(),
             plans: Vec::new(),
             plain: Vec::new(),
             last: None,
@@ -650,7 +659,7 @@ impl ShapingFace {
         script: Option<ShapingScript>,
         features: &[Feature],
     ) -> Option<usize> {
-        let plain = layout_tables(&self.font)
+        let plain = layout_tables(&self.font, self.index)
             .and_then(|tables| PlainGlyphs::of(&tables, script, direction, features));
         plain.map(|plain| self.keep_plain(plain))
     }
@@ -727,15 +736,16 @@ impl KeptPlan {
     // use. Out of line, so the plan in the making stays off the frame of
     // the shaping that asks for it.
     #[inline(never)]
-    fn harfrust(&self, font: &Font) -> &HarfRustPlan {
-        self.harfrust.get_or_init(|| HarfRustPlan::new(font, self))
+    fn harfrust(&self, font: &Font, index: u32) -> &HarfRustPlan {
+        self.harfrust
+            .get_or_init(|| HarfRustPlan::new(font, index, self))
     }
 }
 
 impl HarfRustPlan {
     #[cold]
     #[inline(never)]
-    fn new(font: &Font, kept: &KeptPlan) -> Self {
+    fn new(font: &Font, index: u32, kept: &KeptPlan) -> Self {
         Self {
             plan: ShapePlan::new(
                 font,
@@ -744,7 +754,7 @@ impl HarfRustPlan {
                 kept.language.as_ref(),
                 &kept.features,
             ),
-            split: face_word_split(font, kept.script),
+            split: face_word_split(font, index, kept.script),
         }
     }
 }
@@ -945,9 +955,9 @@ fn offset(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
 }
 
-// The layout tables of `font`.
-fn layout_tables(font: &Font) -> Option<FontRef<'_>> {
-    FontRef::from_index(font_bytes(font), 0).ok()
+// The layout tables of `font`, the font `index` of its file.
+fn layout_tables(font: &Font, index: u32) -> Option<FontRef<'_>> {
+    FontRef::from_index(font_bytes(font), index).ok()
 }
 
 // The bytes of `font`, empty when it is not read from bytes.
@@ -961,8 +971,8 @@ pub(crate) fn font_bytes(font: &Font) -> &[u8] {
 // The word split of `font` for runs in `script`; `None` when they shape
 // whole.
 #[inline(never)]
-fn face_word_split(font: &Font, script: Option<ShapingScript>) -> Option<WordSplit> {
-    let tables = layout_tables(font)?;
+fn face_word_split(font: &Font, index: u32, script: Option<ShapingScript>) -> Option<WordSplit> {
+    let tables = layout_tables(font, index)?;
     let space = font.charmap().map_unicode(' ')?;
     let tags = script.map(ShapingScript::tags);
     word_split(

@@ -18,7 +18,8 @@
 //!
 //! While a gesture moves, Android's predictive back (API 34+) and the iOS
 //! edge swipe also report its steps through [`push_back_gesture`], which a
-//! [`PredictiveBackHandler`] follows.
+//! [`PredictiveBackHandler`] follows. `SwipeBackArea` of
+//! `cranpose-navigation` does the same from any part of a screen.
 //! - **Desktop/web**: no OS back control; apps may map keys themselves and
 //!   call [`push_back_request`] directly.
 //!

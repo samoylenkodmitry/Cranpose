@@ -1879,7 +1879,7 @@ def main():
     built = [name for name in APPS
              if (name != 'cranpose-release' or args.release)
              and (Path(APPS[name][0]).exists() or shutil.which(str(APPS[name][0])))]
-    apps = args.apps.split(',') if args.apps else built
+    apps = args.apps.split(',') if args.apps else versions.in_turn(built)
     missing = {**{name: 'not built' for name in versions.PLATFORM_APPS['linux'] if name not in built}, **unbuilt()}
     print('not built:', ', '.join(missing) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
@@ -1940,7 +1940,8 @@ def main():
                      'requested_presents': list(args.presents),
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
                      'update_reader': UPDATE_READER_VERSION, 'first_frame_reader': FIRST_FRAME_READER_VERSION,
-                     'page_files': PAGE_FILES, 'scale': args.scale, 'mangohud': mangohud_version(),
+                     'page_files': PAGE_FILES, 'app_order': versions.APP_ORDER_VERSION,
+                     'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents}},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
         'scenarios': scenarios,

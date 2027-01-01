@@ -54,6 +54,16 @@ impl AppCapabilities {
     /// An application that asks for nothing.
     pub const NONE: Self = Self::new(Capabilities::NONE, &[]);
 
+    /// Sets the launcher's URL schemes without changing the platform manifests.
+    /// Use this when native packaging already declares the schemes. A package
+    /// generated from a build script can use [`Declaration::linking`] instead.
+    /// Unpackaged Windows applications offer these schemes in Default Apps.
+    #[must_use]
+    pub const fn linking(mut self, schemes: &'static [&'static str]) -> Self {
+        self.stated.links = schemes;
+        self
+    }
+
     /// The declaration `stated` with the `backends` of its services.
     pub const fn new(stated: Capabilities<'static>, backends: &'static [Backend]) -> Self {
         Self { stated, backends }

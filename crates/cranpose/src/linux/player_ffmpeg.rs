@@ -669,6 +669,7 @@ pub(super) fn video_codec_from_name(name: &str) -> Option<VideoCodec> {
     match name {
         "h264" => Some(VideoCodec::H264),
         "hevc" => Some(VideoCodec::Hevc),
+        "vp8" => Some(VideoCodec::Vp8),
         "vp9" => Some(VideoCodec::Vp9),
         "av1" => Some(VideoCodec::Av1),
         _ => None,

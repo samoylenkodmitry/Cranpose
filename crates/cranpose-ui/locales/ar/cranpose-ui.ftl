@@ -25,3 +25,4 @@ blue = أزرق
 opacity = التعتيم
 hex-color = لون sRGB ست عشري #
 add-swatch = إضافة اللون إلى العينات
+system-menu = قائمة النظام

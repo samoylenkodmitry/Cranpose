@@ -4,16 +4,21 @@ use std::sync::{Arc, OnceLock};
 
 use android_activity::AndroidAppWaker;
 use cranpose_app_shell::ImeEditorState;
-use cranpose_ui::{ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType};
+use cranpose_ui::{
+    ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType, TextMenuAction,
+};
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
     objects::{JClass, JObject, JString, JValue},
-    sys::{jint, jlong},
+    sys::{jfloat, jint, jlong},
 };
 
 use super::{
     jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
+    text_input_wire::{
+        AndroidActionMenuOptions, CursorAnchorSnapshot, text_action_from_wire, utf16_offset,
+    },
 };
 
 static TEXT_INPUT_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeTextInput");
@@ -26,7 +31,7 @@ pub(crate) enum AndroidImeEvent {
     },
     SetComposingText {
         text: String,
-        cursor_bytes: usize,
+        new_cursor_position: i32,
     },
     SetComposingRegion {
         start_bytes: usize,
@@ -41,6 +46,10 @@ pub(crate) enum AndroidImeEvent {
         before_bytes: usize,
         after_bytes: usize,
     },
+    DeleteSurroundingCodePoints {
+        before_code_points: usize,
+        after_code_points: usize,
+    },
     Key {
         action: i32,
         key_code: i32,
@@ -49,6 +58,9 @@ pub(crate) enum AndroidImeEvent {
     },
     EditorAction {
         action: i32,
+    },
+    TextAction {
+        action: TextMenuAction,
     },
     ImeInsetsChanged {
         bottom_px: i32,
@@ -129,14 +141,6 @@ fn push_ime_event_for_handle(handle: jlong, event: AndroidImeEvent) {
     queue.push(event);
 }
 
-fn utf16_offset(text: &str, byte_offset: usize) -> i32 {
-    let mut offset = byte_offset.min(text.len());
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    text[..offset].encode_utf16().count() as i32
-}
-
 const IME_ACTION_UNSPECIFIED: i32 = 0;
 const IME_ACTION_NONE: i32 = 1;
 const IME_ACTION_GO: i32 = 2;
@@ -146,8 +150,8 @@ const IME_ACTION_NEXT: i32 = 5;
 const IME_ACTION_DONE: i32 = 6;
 const IME_ACTION_PREVIOUS: i32 = 7;
 
-/// The action an `InputConnection.performEditorAction` code names;
-/// `IME_ACTION_UNSPECIFIED` and unknown codes stand for the field's own.
+// The action an `InputConnection.performEditorAction` code names;
+// `IME_ACTION_UNSPECIFIED` and unknown codes stand for the field's own.
 pub(crate) fn ime_action_from_android(code: i32) -> ImeAction {
     match code {
         IME_ACTION_NONE => ImeAction::None,
@@ -161,8 +165,8 @@ pub(crate) fn ime_action_from_android(code: i32) -> ImeAction {
     }
 }
 
-/// `EditorInfo.inputType` and the action part of `imeOptions` for a field's
-/// keyboard, as Compose's Android text input sets them.
+// `EditorInfo.inputType` and the action part of `imeOptions` for a field's
+// keyboard, as Compose's Android text input sets them.
 fn android_editor_info(options: &KeyboardOptions, single_line: bool) -> (i32, i32) {
     const TYPE_MASK_CLASS: i32 = 0xf;
     const TYPE_TEXT_FLAG_AUTO_CORRECT: i32 = 0x8000;
@@ -188,8 +192,8 @@ fn android_editor_info(options: &KeyboardOptions, single_line: bool) -> (i32, i3
 
 const TYPE_CLASS_TEXT: i32 = 0x1;
 
-/// The input class and variation of a keyboard type, and the `imeOptions`
-/// flags it needs.
+// The input class and variation of a keyboard type, and the `imeOptions`
+// flags it needs.
 fn android_input_class(keyboard_type: KeyboardType) -> (i32, i32) {
     const TYPE_CLASS_NUMBER: i32 = 0x2;
     const TYPE_CLASS_PHONE: i32 = 0x3;
@@ -240,8 +244,8 @@ fn android_capitalization(capitalization: KeyboardCapitalization) -> i32 {
     }
 }
 
-/// The autofill hint of a content type: a `View.AUTOFILL_HINT_*` value, or
-/// one of androidx `HintConstants` where the platform names none.
+// The autofill hint of a content type: a `View.AUTOFILL_HINT_*` value, or
+// one of androidx `HintConstants` where the platform names none.
 fn android_autofill_hint(content_type: ContentType) -> &'static str {
     match content_type {
         ContentType::Username => "username",
@@ -337,9 +341,9 @@ pub(crate) fn hide_android_text_input(app: &android_activity::AndroidApp) -> Res
     })
 }
 
-/// Moves the editor view over the focused field, at `[left, top, width,
-/// height]` in content-relative physical pixels, so autofill anchors its
-/// suggestions to the field.
+// Moves the editor view over the focused field, at `[left, top, width,
+// height]` in content-relative physical pixels, so autofill anchors its
+// suggestions to the field.
 pub(crate) fn place_android_text_input(
     app: &android_activity::AndroidApp,
     [left, top, width, height]: [i32; 4],
@@ -408,6 +412,83 @@ pub(crate) fn update_android_text_input_state(
     })
 }
 
+pub(crate) fn update_android_cursor_anchor(
+    app: &android_activity::AndroidApp,
+    snapshot: CursorAnchorSnapshot,
+) -> Result<(), String> {
+    with_android_activity_env(app, |env, activity| {
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
+        env.call_static_method(
+            class,
+            jni_str!("updateCursorAnchor"),
+            jni_sig!("(Landroid/app/Activity;FFFFII)V"),
+            &[
+                JValue::Object(&activity),
+                JValue::Float(snapshot.insertion_x as jfloat),
+                JValue::Float(snapshot.insertion_top as jfloat),
+                JValue::Float(snapshot.insertion_baseline as jfloat),
+                JValue::Float(snapshot.insertion_bottom as jfloat),
+                JValue::Int(snapshot.comp_start_utf16),
+                JValue::Int(snapshot.comp_end_utf16),
+            ],
+        )
+        .map_err(|error| {
+            clear_pending_android_jni_exception(env);
+            format!("failed to update Android cursor anchor info: {error}")
+        })?;
+        Ok(())
+    })
+}
+
+pub(crate) fn show_android_text_action_menu(
+    app: &android_activity::AndroidApp,
+    options: &AndroidActionMenuOptions,
+) -> Result<(), String> {
+    with_android_activity_env(app, |env, activity| {
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
+        env.call_static_method(
+            class,
+            jni_str!("showTextActionMenu"),
+            jni_sig!("(Landroid/app/Activity;IIIIZZZZ)V"),
+            &[
+                JValue::Object(&activity),
+                JValue::Int(options.bounds[0]),
+                JValue::Int(options.bounds[1]),
+                JValue::Int(options.bounds[2]),
+                JValue::Int(options.bounds[3]),
+                JValue::Bool(options.can_cut),
+                JValue::Bool(options.can_copy),
+                JValue::Bool(options.can_paste),
+                JValue::Bool(options.can_select_all),
+            ],
+        )
+        .map_err(|error| {
+            clear_pending_android_jni_exception(env);
+            format!("failed to show Android floating ActionMode menu: {error}")
+        })?;
+        Ok(())
+    })
+}
+
+pub(crate) fn hide_android_text_action_menu(
+    app: &android_activity::AndroidApp,
+) -> Result<(), String> {
+    with_android_activity_env(app, |env, activity| {
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
+        env.call_static_method(
+            class,
+            jni_str!("hideTextActionMenu"),
+            jni_sig!("(Landroid/app/Activity;)V"),
+            &[JValue::Object(&activity)],
+        )
+        .map_err(|error| {
+            clear_pending_android_jni_exception(env);
+            format!("failed to hide Android floating ActionMode menu: {error}")
+        })?;
+        Ok(())
+    })
+}
+
 fn jstring_to_string(env: &mut EnvUnowned<'_>, text: JString<'_>) -> Option<String> {
     match env
         .with_env(|env| -> jni::errors::Result<String> { text.try_to_string(env) })
@@ -457,7 +538,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_native
     _class: JClass<'local>,
     queue_handle: jlong,
     text: JString<'local>,
-    cursor_bytes: jint,
+    new_cursor_position: jint,
 ) {
     let Some(text) = jstring_to_string(&mut env, text) else {
         return;
@@ -466,7 +547,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_native
         queue_handle,
         AndroidImeEvent::SetComposingText {
             text,
-            cursor_bytes: non_negative(cursor_bytes),
+            new_cursor_position,
         },
     );
 }
@@ -537,6 +618,24 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_native
 
 #[doc(hidden)]
 #[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_nativeImeDeleteSurroundingCodePoints(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    queue_handle: jlong,
+    before_code_points: jint,
+    after_code_points: jint,
+) {
+    push_ime_event_for_handle(
+        queue_handle,
+        AndroidImeEvent::DeleteSurroundingCodePoints {
+            before_code_points: non_negative(before_code_points),
+            after_code_points: non_negative(after_code_points),
+        },
+    );
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
 pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_nativeImeSendKeyEvent(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
@@ -566,6 +665,19 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_native
     action: jint,
 ) {
     push_ime_event_for_handle(queue_handle, AndroidImeEvent::EditorAction { action });
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeTextInput_nativeImeTextAction(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    queue_handle: jlong,
+    action_code: jint,
+) {
+    if let Some(action) = text_action_from_wire(action_code) {
+        push_ime_event_for_handle(queue_handle, AndroidImeEvent::TextAction { action });
+    }
 }
 
 #[doc(hidden)]

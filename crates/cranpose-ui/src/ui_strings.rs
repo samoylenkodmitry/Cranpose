@@ -55,6 +55,8 @@ pub enum UiString {
     HexColor,
     /// Adds the picked color to the swatches of a color picker.
     AddSwatch,
+    /// Opens the system's menu from a text menu.
+    SystemMenu,
 }
 
 impl UiString {
@@ -95,6 +97,7 @@ impl UiString {
                 "Opacity",
                 "sRGB Hex Color #",
                 "Add color to swatches",
+                "System menu",
             ][self as usize]
                 .to_owned()
         }
@@ -106,7 +109,7 @@ static SOURCE: crate::localization::SourceCatalog =
     crate::localization::SourceCatalog::new("en", include_str!("../locales/en/cranpose-ui.ftl"));
 
 #[cfg(feature = "localization")]
-static MESSAGES: [crate::localization::Message; 27] = {
+static MESSAGES: [crate::localization::Message; 28] = {
     use crate::localization::Message;
     [
         Message::new("cranpose-ui", "copy", &SOURCE),
@@ -136,6 +139,7 @@ static MESSAGES: [crate::localization::Message; 27] = {
         Message::new("cranpose-ui", "opacity", &SOURCE),
         Message::new("cranpose-ui", "hex-color", &SOURCE),
         Message::new("cranpose-ui", "add-swatch", &SOURCE),
+        Message::new("cranpose-ui", "system-menu", &SOURCE),
     ]
 };
 

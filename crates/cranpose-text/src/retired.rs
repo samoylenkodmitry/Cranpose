@@ -177,7 +177,10 @@ impl Retired<Arc<RenderString>> {
         if text.as_str().is_empty() {
             return AnnotatedString::default();
         }
-        if let Some(mut content) = self.take(|content| Arc::get_mut(content).is_some())
+        // Screen out shared strings without locking each weak count. Only
+        // get_mut can confirm that the selected string is still free.
+        if let Some(mut content) =
+            self.take(|content| Arc::strong_count(content) == 1 && Arc::weak_count(content) == 0)
             && let Some(render) = Arc::get_mut(&mut content)
         {
             match text {

@@ -196,7 +196,8 @@ where
             .app_context
             .take_geometry_scene_nodes_into(&mut self.geometry_scene_nodes);
         let noted = suppressed_noted.unwrap_or(false);
-        self.app.content_moved |= noted || !self.geometry_scene_nodes.is_empty();
+        let changed = !self.geometry_scene_nodes.is_empty();
+        self.app.content_moved |= noted || changed;
         if global {
             for surface in &mut self.surfaces {
                 surface.invalidate_scene_root(surface.root_node(&self.app));
@@ -208,15 +209,22 @@ where
                 .iter()
                 .all(|surface| surface.scene_records == SceneRecords::Owed)
         {
-            if noted || !self.geometry_scene_nodes.is_empty() || has_scoped_repasses {
+            if noted || changed || has_scoped_repasses {
                 for surface in &mut self.surfaces {
                     if let Some(root) = surface.root_node(&self.app) {
                         surface.take_whole_scene_dirt(root);
                     }
                 }
             }
-            return;
+        } else {
+            self.route_layout_changes(global, has_scoped_repasses);
         }
+        if changed {
+            self.geometry_scene_nodes.recycle(&self.app.app_context);
+        }
+    }
+
+    fn route_layout_changes(&mut self, global: bool, has_scoped_repasses: bool) {
         // The scene updates the root of a global pass in place and keeps the
         // layers below it, so the nodes the pass reshaped or moved go to the
         // scene too: a padding that grew moves its node's children although

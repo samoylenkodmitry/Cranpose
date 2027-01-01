@@ -218,6 +218,8 @@ mod surface_border;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod text_input;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod text_input_wire;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 mod tree_request;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod vsync;

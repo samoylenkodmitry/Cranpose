@@ -96,26 +96,18 @@ fn handle_in_sight(
     }
 }
 
-/// Maps a window-space drag position back to the nearest text byte offset in
-/// the field. `y_bias` is the finger-to-line offset captured when the handle
-/// was grabbed (`grab line bottom − finger y`): adding it back keeps the drag
-/// targeting the line the finger means, whether the grab was on the line
-/// itself (stem/edge) or on the dot hanging outside it — the reference drags
-/// preserve the initial finger-to-line relationship.
+// Maps the window position `tip` of a handle's tip, on the bottom of its line,
+// to the nearest text byte offset in the field.
 fn window_pos_to_offset(
     text: &str,
     style: &TextStyle,
     metrics: &TextFieldHandleMetrics,
-    window_pos: Point,
-    y_bias: f32,
+    tip: Point,
 ) -> usize {
     let Some(inverse) = metrics.local_to_window.inverse() else {
         return 0;
     };
-    let local = inverse.map_point(Point {
-        y: window_pos.y + y_bias,
-        ..window_pos
-    });
+    let local = inverse.map_point(tip);
     let local_x = (local.x - metrics.padding_left + metrics.scroll_offset.x).max(0.0);
     let local_y = (local.y - 0.5 * metrics.line_height - metrics.padding_top
         + metrics.scroll_offset.y)
@@ -439,11 +431,11 @@ fn SelectionHandles(
             }
         });
     }
-    let cursor_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
-    let start_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
-    let end_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
+    let cursor_tip: Rc<Cell<Point>> = remember(|| Rc::new(Cell::new(Point::ZERO))).with(Rc::clone);
+    let start_tip: Rc<Cell<Point>> = remember(|| Rc::new(Cell::new(Point::ZERO))).with(Rc::clone);
+    let end_tip: Rc<Cell<Point>> = remember(|| Rc::new(Cell::new(Point::ZERO))).with(Rc::clone);
 
-    let menu_anchor = if selection.collapsed() {
+    let (anchor, selected) = if selection.collapsed() {
         let caret = caret_window_geometry(
             text,
             &style,
@@ -459,8 +451,8 @@ fn SelectionHandles(
                 drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
             let grab_bias = Rc::clone(&drag_bias);
             let end_bias = Rc::clone(&drag_bias);
-            cursor_tip_y.set(caret.tip.y);
-            let tip_y = Rc::clone(&cursor_tip_y);
+            cursor_tip.set(caret.tip);
+            let live_tip = Rc::clone(&cursor_tip);
             SelectionHandle(
                 HandleKind::Cursor,
                 tip,
@@ -470,7 +462,7 @@ fn SelectionHandles(
                 HANDLE_RADIUS,
                 handle_color,
                 move |pos| {
-                    track_handle_grab(&grab_bias, HandleKind::Cursor, tip_y.get(), pos.y);
+                    track_handle_grab(&grab_bias, HandleKind::Cursor, live_tip.get(), pos);
                     drag_pos.set(Some(pos));
                     on_drag(pos);
                 },
@@ -483,7 +475,7 @@ fn SelectionHandles(
                 opener(&menu),
             );
         }
-        (caret.tip.x, caret.rect)
+        (MenuAnchor::over(caret.rect, caret.tip.x), caret.rect)
     } else {
         let (start, end) = presentation.range_to_shown(selection);
         let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
@@ -501,26 +493,17 @@ fn SelectionHandles(
             drag_bias: &drag_bias,
             last_dragged: &last_dragged,
         };
-        FieldRangeHandle(HandleKind::SelectionStart, &start, &start_tip_y, &ctx);
-        FieldRangeHandle(HandleKind::SelectionEnd, &end, &end_tip_y, &ctx);
+        FieldRangeHandle(HandleKind::SelectionStart, &start, &start_tip, &ctx);
+        FieldRangeHandle(HandleKind::SelectionEnd, &end, &end_tip, &ctx);
 
-        match last_dragged.get() {
+        let (center_x, line) = match last_dragged.get() {
             Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
             Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
             None => ((start.tip.x + end.tip.x) * 0.5, start.rect),
-        }
+        };
+        (MenuAnchor::over(line, center_x), start.rect.union(end.rect))
     };
-    let (center_x, line) = menu_anchor;
-    ShowFieldMenu(
-        menu,
-        MenuAnchor {
-            center_x,
-            line_top: line.y,
-            line_bottom: line.y + line.height,
-        },
-        finger.is_none(),
-        secure,
-    );
+    ShowFieldMenu(menu, anchor, selected, finger.is_none(), secure);
 
     let loupe = drag_loupe(finger, drag_bias.get(), text, &style, &metrics);
     SelectionLoupe(loupe);
@@ -544,7 +527,7 @@ struct RangeHandleCtx<'a> {
 fn FieldRangeHandle(
     kind: HandleKind,
     geom: &CaretPlace,
-    tip_y_cell: &Rc<Cell<f32>>,
+    tip_cell: &Rc<Cell<Point>>,
     ctx: &RangeHandleCtx<'_>,
 ) {
     let last_dragged = Rc::clone(ctx.last_dragged);
@@ -557,8 +540,8 @@ fn FieldRangeHandle(
     );
     let grab_bias = Rc::clone(ctx.drag_bias);
     let end_bias = Rc::clone(ctx.drag_bias);
-    tip_y_cell.set(geom.tip.y);
-    let tip_live = Rc::clone(tip_y_cell);
+    tip_cell.set(geom.tip);
+    let live_tip = Rc::clone(tip_cell);
     let drag_pos = ctx.drag_pos;
     SelectionHandle(
         kind,
@@ -575,7 +558,7 @@ fn FieldRangeHandle(
         HANDLE_RADIUS,
         ctx.handle_color,
         move |pos| {
-            track_handle_grab(&grab_bias, kind, tip_live.get(), pos.y);
+            track_handle_grab(&grab_bias, kind, live_tip.get(), pos);
             last_dragged.set(Some(kind));
             drag_pos.set(Some(pos));
             on_drag(pos);
@@ -605,30 +588,30 @@ fn drag_loupe(
     metrics: &TextFieldHandleMetrics,
 ) -> Option<LoupeTarget> {
     let finger = finger?;
-    let bias = grab.map_or(0.0, |grab| grab.bias());
-    let offset = window_pos_to_offset(text, style, metrics, finger, bias);
+    let tip = grab.map_or(finger, |grab| grab.tip(finger));
+    let offset = window_pos_to_offset(text, style, metrics, tip);
     let caret = caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream);
-    loupe_target_for_drag(finger, caret.rect.y + caret.rect.height, caret.rect.height)
+    loupe_target_for_drag(tip, caret.rect.y + caret.rect.height, caret.rect.height)
 }
 
 fn track_handle_grab(
     drag_bias: &Cell<Option<HandleGrabOffset>>,
     kind: HandleKind,
-    handle_tip_y: f32,
-    finger_y: f32,
-) -> f32 {
+    handle_tip: Point,
+    finger: Point,
+) -> Point {
     let drifts = kind != HandleKind::SelectionStart;
     let mut grab = drag_bias
         .get()
-        .unwrap_or_else(|| HandleGrabOffset::begin_for(handle_tip_y, finger_y, drifts));
-    let bias = grab.track(finger_y);
+        .unwrap_or_else(|| HandleGrabOffset::begin_for(handle_tip, finger, drifts));
+    let tip = grab.track(finger);
     drag_bias.set(Some(grab));
-    bias
+    tip
 }
 
 /// Builds the drag handler for the collapsed cursor handle: moves the caret to
-/// the dragged position. `drag_bias` is the finger-to-line offset captured at
-/// the grab (see [`window_pos_to_offset`]).
+/// the dragged position. `drag_bias` is the finger-to-tip offset captured at
+/// the grab.
 fn drag_caret_closure(
     state: TextFieldState,
     style: TextStyle,
@@ -640,13 +623,14 @@ fn drag_caret_closure(
             return;
         };
         let presentation = controller.presentation(state);
-        let bias = drag_bias.get().map_or(0.0, |grab| grab.bias());
+        let tip = drag_bias
+            .get()
+            .map_or(window_pos, |grab| grab.tip(window_pos));
         let offset = presentation.to_source(window_pos_to_offset(
             presentation.text(),
             &style,
             &metrics,
-            window_pos,
-            bias,
+            tip,
         ));
         state.set_selection(TextRange::new(offset, offset));
         crate::cursor_animation::suspend_cursor_blink();
@@ -669,13 +653,14 @@ fn drag_edge_closure(
             return;
         };
         let presentation = controller.presentation(state);
-        let bias = drag_bias.get().map_or(0.0, |grab| grab.bias());
+        let tip = drag_bias
+            .get()
+            .map_or(window_pos, |grab| grab.tip(window_pos));
         let dragged_offset = presentation.to_source(window_pos_to_offset(
             presentation.text(),
             &style,
             &metrics,
-            window_pos,
-            bias,
+            tip,
         ));
         let selection = state.selection();
         let fixed_edge = match dragged {

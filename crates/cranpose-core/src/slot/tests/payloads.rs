@@ -720,13 +720,7 @@ fn recomposition_removes_tail_payloads_and_nodes_together() {
         assert_eq!(first_slot_after, first_slot);
         let recorded =
             session.record_node_with_parent(FIRST_NODE, 1, None, crate::slot::BRANCH_PATH_ROOT);
-        assert_eq!(
-            recorded,
-            NodeSlotUpdate::Reused {
-                id: FIRST_NODE,
-                generation: 1,
-            },
-        );
+        assert_eq!(recorded, NodeSlotUpdate::Reused,);
         let result = session.finish_group_body();
         assert!(result.detached_children.is_empty());
         session.end_group();

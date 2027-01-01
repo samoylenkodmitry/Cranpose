@@ -25,3 +25,4 @@ blue = Плава
 opacity = Непрозирност
 hex-color = sRGB Hex боја #
 add-swatch = Додај боју у узорке
+system-menu = Системски мени

@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::{GLASS_OPTICAL_PROJECTION_UNIFORM, LayerShape};
 
 use super::*;
-use crate::GlassDeformation;
+use crate::{GlassDeformation, glass_morph::glass_morphs_match};
 
 #[test]
 fn backdrop_blur_validates_radius_and_opacity() {

@@ -1,6 +1,5 @@
-// Values kept for reuse, at most `N`, most used first. A hit moves one step
-// toward the front, so the values in use stay among the first compared
-// without the whole list moving on every hit; a new value goes first and the
+// Values kept for reuse, at most `N`, most used first. A hit swaps two
+// positions without moving the list. A new value goes first and the
 // last one goes. The values stay in their slots and `order` names the slots
 // from the most used: a new value moves a byte for each kept value, never
 // the values themselves.
@@ -30,22 +29,22 @@ impl<T, const N: usize> RecentValues<T, N> {
             .position(|&slot| matches(&self.slots[usize::from(slot)]))
     }
 
-    // The slot whose kept value `matches` accepts.
-    pub(crate) fn find_slot(&mut self, matches: impl Fn(&T) -> bool) -> Option<u8> {
+    // A direct hint bypasses this order. A hit after a hint miss moves
+    // halfway to the front so a rare search can protect a common style.
+    pub(crate) fn find_after_hint_miss(&mut self, matches: impl Fn(&T) -> bool) -> Option<u8> {
         let index = self.position(matches)?;
-        let slot = if index > 0 {
-            let to = index - 1;
-            self.order.swap(index, to);
-            self.order[to]
-        } else {
-            self.order[0]
-        };
-        Some(slot)
+        let to = index / 2;
+        self.order.swap(index, to);
+        Some(self.order[to])
     }
 
     // The kept value `matches` accepts.
     pub(crate) fn find(&mut self, matches: impl Fn(&T) -> bool) -> Option<&T> {
-        let slot = self.find_slot(matches)?;
+        let index = self.position(matches)?;
+        let slot = self.order[index];
+        if index > 0 {
+            self.order.swap(index, index - 1);
+        }
         Some(&self.slots[usize::from(slot)])
     }
 

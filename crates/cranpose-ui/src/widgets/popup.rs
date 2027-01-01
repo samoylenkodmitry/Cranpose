@@ -47,7 +47,7 @@ use cranpose_ui_graphics::{Point, Rect, Size};
 
 use super::box_widget::{Box, BoxSpec};
 use crate::{
-    PointerInputScope, composable,
+    KeyEvent, PointerInputScope, composable,
     modifier::{Modifier, WindowPopupLayer},
 };
 
@@ -83,15 +83,22 @@ enum Dismissal {
     // It closes. While it is open a reader stays inside, and on the web it
     // holds the focus.
     Modal(Rc<dyn Fn()>),
-    // It closes. The focus stays with what the popup serves.
-    BesideFocus(Rc<dyn Fn()>),
+    // It closes. The focus stays with what the popup serves, and the popup
+    // takes the keys that `keys` answers.
+    BesideFocus {
+        on_dismiss: Rc<dyn Fn()>,
+        keys: MenuKeyHandler,
+    },
 }
+
+// Whether a popup takes a key.
+pub(super) type MenuKeyHandler = Rc<dyn Fn(&KeyEvent) -> bool>;
 
 impl Dismissal {
     fn on_dismiss(&self) -> Option<&Rc<dyn Fn()>> {
         match self {
             Self::Never => None,
-            Self::Modal(on_dismiss) | Self::BesideFocus(on_dismiss) => Some(on_dismiss),
+            Self::Modal(on_dismiss) | Self::BesideFocus { on_dismiss, .. } => Some(on_dismiss),
         }
     }
 
@@ -104,8 +111,14 @@ impl PartialEq for Dismissal {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Never, Self::Never) => true,
-            (Self::Modal(left), Self::Modal(right))
-            | (Self::BesideFocus(left), Self::BesideFocus(right)) => Rc::ptr_eq(left, right),
+            (Self::Modal(left), Self::Modal(right)) => Rc::ptr_eq(left, right),
+            (
+                Self::BesideFocus { on_dismiss, keys },
+                Self::BesideFocus {
+                    on_dismiss: other_dismiss,
+                    keys: other_keys,
+                },
+            ) => Rc::ptr_eq(on_dismiss, other_dismiss) && Rc::ptr_eq(keys, other_keys),
             _ => false,
         }
     }
@@ -178,29 +191,38 @@ pub(crate) struct HostedPopupRegistries {
 /// outside tap would, for a screen reader's escape gesture or an Escape key
 /// with no dialog open. Answers whether a popup was there to close.
 pub fn dismiss_top_popup() -> bool {
-    let on_dismiss = crate::render_state::with_hosted_popup_registries(|hosted| {
+    let dismissal = top_dismissal();
+    let on_dismiss = dismissal.as_ref().and_then(Dismissal::on_dismiss);
+    if let Some(on_dismiss) = on_dismiss {
+        on_dismiss();
+    }
+    on_dismiss.is_some()
+}
+
+/// Offers `event` to the popup that [`dismiss_top_popup`] would close, when it
+/// leaves the focus with the text it serves, as a text menu does. Answers
+/// whether the popup took the event.
+pub fn offer_key_to_popup(event: &KeyEvent) -> bool {
+    match top_dismissal() {
+        Some(Dismissal::BesideFocus { keys, .. }) => keys(event),
+        _ => false,
+    }
+}
+
+// How the dismissable popup on top of the most recent host closes.
+fn top_dismissal() -> Option<Dismissal> {
+    crate::render_state::with_hosted_popup_registries(|hosted| {
         let mut hosted = hosted.registries.borrow_mut();
         hosted.retain(|registry| registry.strong_count() > 0);
         hosted.iter().rev().find_map(|registry| {
             let registry = registry.upgrade()?;
             let entries = registry.entries.borrow();
             entries.iter().rev().find_map(|entry| {
-                entry
-                    .data
-                    .get_non_reactive()
-                    .dismissal
-                    .on_dismiss()
-                    .cloned()
+                let dismissal = entry.data.get_non_reactive().dismissal;
+                dismissal.closes().then_some(dismissal)
             })
         })
-    });
-    match on_dismiss {
-        Some(on_dismiss) => {
-            on_dismiss();
-            true
-        }
-        None => false,
-    }
+    })
 }
 
 /// Whether a dismissable popup is open on any host. Reading this in a
@@ -462,7 +484,11 @@ fn PopupLayer(entry: PopupEntry) {
         }),
         BoxSpec::default(),
         move || {
-            with_current_composer(|composer| composer.with_captured_locals(&locals, |_| content()));
+            with_current_composer(|composer| {
+                composer.with_captured_locals(&locals, |_| {
+                    crate::nested_scroll::without_nested_scroll(|| content());
+                });
+            });
         },
     );
 }
@@ -546,15 +572,19 @@ where
 }
 
 // A dismissable popup at the window position `at` that leaves the focus with
-// the field or the container it serves.
+// the field or the container it serves. `keys` answers whether it takes a key.
 #[composable(no_skip)]
-pub(crate) fn PopupBesideFocus<F>(at: Point, on_dismiss: Rc<dyn Fn()>, content: F)
-where
+pub(super) fn PopupBesideFocus<F>(
+    at: Point,
+    on_dismiss: Rc<dyn Fn()>,
+    keys: MenuKeyHandler,
+    content: F,
+) where
     F: Fn() + 'static,
 {
     popup_impl(
         PopupPosition::At(at),
-        Dismissal::BesideFocus(on_dismiss),
+        Dismissal::BesideFocus { on_dismiss, keys },
         Rc::new(content),
     );
 }

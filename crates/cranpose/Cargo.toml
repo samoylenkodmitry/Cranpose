@@ -111,6 +111,10 @@ desktop-shell = [
     "dep:dispatch2",
     "dep:windows-sys",
     "dep:windows",
+    "dep:windows-registry",
+    "dep:windows-core",
+    "dep:serde",
+    "dep:serde_json",
     "dep:accesskit_atspi_common",
     "dep:atspi-common",
     "cranpose-platform-desktop-winit",
@@ -120,6 +124,7 @@ desktop-shell = [
     "cranpose-services/file-picker-native",
     "cranpose-services/system-theme",
     "cranpose-services/notifier-native",
+    "dep:objc2-user-notifications",
 ]
 # Runs the application inside another program's window (an IDE tool window,
 # an editor panel): frames are drawn off screen and streamed to the host over
@@ -160,6 +165,7 @@ ios = [
     "dep:oslog",
 ]
 android = [
+    "dep:serde_json",
     "cranpose-platform-android",
     "cranpose-render-wgpu?/backend-gles",
     "cranpose-services/uri-android",
@@ -619,6 +625,7 @@ accesskit_windows = "0.35.3"
 # are scaled to.
 windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -627,6 +634,13 @@ windows-sys = { version = "0.101", optional = true, features = [
 windows = { version = "0.62", optional = true, features = [
     "Networking_Connectivity",
     "Foundation",
+    "Foundation_Collections",
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "ApplicationModel",
+    "Win32_UI_Notifications",
+    # ApplicationData::LocalFolder returns StorageFolder under this feature.
+    "Storage_Search",
     "System_Power",
     # The playing item in the system media controls (`media_controls`).
     "Media",
@@ -651,6 +665,7 @@ wgpu = { workspace = true, optional = true, features = [
     "std",
     "dx12",
 ] }
+windows-registry = { version = "0.6", optional = true }
 
 # Apple targets share the Darwin kernel and Mach task info bindings.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))'.dependencies]
@@ -677,6 +692,21 @@ objc2-core-location = { version = "0.3.2", default-features = false, optional = 
 ] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-user-notifications = { version = "0.3", default-features = false, optional = true, features = [
+    "std",
+    "block2",
+    "UNUserNotificationCenter",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationRequest",
+    "UNNotificationContent",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNError",
+] }
 # WebAuthn passkeys (`apple::passkeys`), under `passkeys`.
 objc2-authentication-services = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
@@ -1046,19 +1076,6 @@ objc2-core-video = { version = "0.3", default-features = false, optional = true,
     "CVImageBuffer",
     "CVBuffer",
     "CVReturn",
-] }
-objc2-user-notifications = { version = "0.3", default-features = false, optional = true, features = [
-    "std",
-    "block2",
-    "UNUserNotificationCenter",
-    "UNNotification",
-    "UNNotificationRequest",
-    "UNNotificationContent",
-    "UNNotificationResponse",
-    "UNNotificationSettings",
-    "UNNotificationSound",
-    "UNNotificationTrigger",
-    "UNError",
 ] }
 # Media playback (`ios_media`): AVAudioSession for the category and the
 # interruptions, and MediaPlayer for the lock screen and the remote commands.

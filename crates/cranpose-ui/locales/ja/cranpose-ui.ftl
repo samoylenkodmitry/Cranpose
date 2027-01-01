@@ -25,3 +25,4 @@ blue = 青
 opacity = 不透明度
 hex-color = sRGB 16進カラー #
 add-swatch = カラーをスウォッチに追加
+system-menu = システムメニュー
