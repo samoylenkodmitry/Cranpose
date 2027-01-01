@@ -394,8 +394,9 @@ pub fn drag_and_drop_hover() -> Option<DragHover> {
 /// Publishes an event from the platform drag-and-drop host.
 ///
 /// Callable from any thread. Hover transitions update [`drag_and_drop_hover`].
-/// A drop reaches the observers registered at that time: a screen opened later
-/// does not receive what was dropped onto the one before it.
+/// Only current drop observers receive the event. This service also forwards
+/// each file to [`crate::rememberIncomingContent`] once. Hosts publish the
+/// drop here without publishing a second share for the same file.
 pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
     let (event_observers, hover_update) = {
         let mut hub = lock_hub();
@@ -429,6 +430,12 @@ pub fn publish_drag_and_drop_event(event: DragAndDropServiceEvent) {
         )
     };
 
+    // Inbox callbacks can register drop observers. Release the hub before dispatch.
+    if let DragAndDropServiceEvent::Dropped(data) = &event {
+        for item in &data.items {
+            crate::incoming_share::publish_drop(item.clone());
+        }
+    }
     if let Some((next_hover, hover_observers)) = hover_update {
         for observer in hover_observers {
             observer(next_hover.clone());

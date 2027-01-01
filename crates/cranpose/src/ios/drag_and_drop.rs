@@ -12,7 +12,7 @@ use block2::RcBlock;
 use cranpose_services::{
     DragAndDropBackend, DragAndDropCapabilities, DragAndDropServiceEvent, DragDataKind, DragHover,
     DragOperation, DragPosition, DroppedData, IncomingContent, publish_drag_and_drop_event,
-    publish_incoming_content, set_platform_drag_and_drop,
+    set_platform_drag_and_drop,
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
@@ -276,9 +276,6 @@ fn finish_one_item(batch: &Arc<Mutex<PendingIosDrop>>, proxy: &EventLoopProxy) {
     if dropped.is_empty() {
         emit_event(proxy, DragAndDropServiceEvent::Exited);
     } else {
-        for item in &dropped.items {
-            publish_incoming_content(item.clone());
-        }
         emit_event(proxy, DragAndDropServiceEvent::Dropped(dropped));
     }
 }

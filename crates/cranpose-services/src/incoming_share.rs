@@ -133,7 +133,13 @@ impl IncomingContent {
     }
 }
 
-static INBOX: Inbox<IncomingContent> = Inbox::new("incoming share");
+#[derive(Clone)]
+enum Delivery {
+    Share(IncomingContent),
+    Drop(IncomingContent),
+}
+
+static INBOX: Inbox<Delivery> = Inbox::new("incoming share");
 
 /// Registers `observer` for incoming content, replaying anything that arrived
 /// before there was anywhere to put it.
@@ -143,13 +149,20 @@ static INBOX: Inbox<IncomingContent> = Inbox::new("incoming share");
 pub fn observe_incoming_content(
     observer: impl Fn(IncomingContent) + Send + Sync + 'static,
 ) -> InboxObserver {
-    INBOX.observe(observer)
+    INBOX.observe(move |delivery| {
+        let (Delivery::Share(item) | Delivery::Drop(item)) = delivery;
+        observer(item);
+    })
 }
 
 /// Publishes content shared into the application. Callable from any thread; the
 /// framework moves each item onto the UI thread before a composition sees it.
 pub fn publish_incoming_content(content: IncomingContent) {
-    INBOX.publish(content);
+    INBOX.publish(Delivery::Share(content));
+}
+
+pub(crate) fn publish_drop(content: IncomingContent) {
+    INBOX.publish(Delivery::Drop(content));
 }
 
 /// Discards anything waiting for a collector. Used by tests and host teardown.
@@ -158,7 +171,8 @@ pub fn clear_incoming_content() {
 }
 
 /// Collects content shared into the application for as long as this call stays
-/// in the composition.
+/// in the composition. This includes files dropped on the application.
+/// Applications with dedicated drop targets can use [`rememberIncomingShares`].
 ///
 /// ```rust,no_run
 /// use cranpose_macros::composable;
@@ -177,6 +191,24 @@ pub fn clear_incoming_content() {
 pub fn rememberIncomingContent() -> EventStream<IncomingContent> {
     rememberEventStream((), |sender| {
         observe_incoming_content(move |content| sender.send(content))
+    })
+}
+
+/// Collects shares and opened documents without the file copies from drag and drop.
+///
+/// Pair this stream with [`crate::rememberDragAndDropDrops`] or UI drop targets.
+/// The platform reports the delivery route. Identical files shared and dropped
+/// in either order remain independent. This stream shares the launch backlog
+/// with [`rememberIncomingContent`]. Choose one collector for that backlog.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn rememberIncomingShares() -> EventStream<IncomingContent> {
+    rememberEventStream((), |sender| {
+        INBOX.observe(move |delivery| {
+            if let Delivery::Share(content) = delivery {
+                sender.send(content);
+            }
+        })
     })
 }
 

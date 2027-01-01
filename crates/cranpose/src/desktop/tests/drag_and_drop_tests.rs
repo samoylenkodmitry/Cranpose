@@ -254,7 +254,6 @@ fn dropped_files_publish_to_both_drag_service_and_incoming_inbox() {
     });
 
     let item = IncomingContent::from_file(&PathBuf::from("/drops/dnd-dual-doc.pdf"));
-    publish_incoming_content(item.clone());
     publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(DroppedData {
         position: Some(DragPosition::new(10.0, 20.0)),
         items: vec![item],

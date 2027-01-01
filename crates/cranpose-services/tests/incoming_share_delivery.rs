@@ -145,3 +145,39 @@ fn share_inbox_distinguishes_android_text_extras_from_text_documents() {
     assert_eq!(uri.plain_text(), None);
     assert!(receiver.try_recv().is_err());
 }
+
+#[test]
+fn a_drop_and_a_share_of_the_same_file_arrive_on_distinct_routes() {
+    use cranpose_services::{
+        DragAndDropServiceEvent, DroppedData, publish_drag_and_drop_event, rememberIncomingShares,
+    };
+
+    let _guard = serial();
+    clear_incoming_content();
+    let drop_file = |name| {
+        publish_drag_and_drop_event(DragAndDropServiceEvent::Dropped(DroppedData {
+            items: vec![item(name)],
+            ..Default::default()
+        }));
+    };
+    drop_file("same.png");
+    publish_incoming_content(item("same.png"));
+    let mut composition = Composition::new(MemoryApplier::new());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    composition_support::render_collector(
+        &mut composition,
+        location_key(file!(), line!(), column!()),
+        rememberIncomingShares,
+        IncomingContent::display_name,
+        &seen,
+    );
+    assert!(pump_until(&mut composition, || !seen.borrow().is_empty()));
+    publish_incoming_content(item("again.png"));
+    drop_file("again.png");
+    publish_incoming_content(item("last.png"));
+    assert!(pump_until(&mut composition, || seen
+        .borrow()
+        .last()
+        .is_some_and(|name| name == "last.png")));
+    assert_eq!(*seen.borrow(), ["same.png", "again.png", "last.png"]);
+}
