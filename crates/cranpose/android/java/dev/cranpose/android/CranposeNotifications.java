@@ -90,25 +90,29 @@ final class CranposeNotifications {
         String pkg = context.getPackageName();
         boolean bundled = !quiet && stem.matches("[a-z][a-z0-9_]*")
                 && context.getResources().getIdentifier(stem, "raw", pkg) != 0;
-        Uri uri = bundled ? Uri.parse("android.resource://" + pkg + "/raw/" + stem) : null;
+        String clip = settings.optString("clip");
+        Uri installed = quiet ? null : CranposeShareProvider.soundUri(context, clip);
+        Uri uri = installed != null ? installed
+                : bundled ? Uri.parse("android.resource://" + pkg + "/raw/" + stem) : null;
         if (Build.VERSION.SDK_INT < 26) {
             Notification.Builder builder = new Notification.Builder(context);
-            if (bundled) {
+            if (uri != null) {
                 builder.setSound(uri);
             } else if (!quiet) {
                 builder.setDefaults(Notification.DEFAULT_SOUND);
             }
             return builder;
         }
-        String id = quiet ? CHANNEL + ".silent" : bundled ? CHANNEL + ".sound." + stem : CHANNEL;
+        String id = installed != null ? CHANNEL + ".clip." + clip
+                : quiet ? CHANNEL + ".silent" : bundled ? CHANNEL + ".sound." + stem : CHANNEL;
         if (manager.getNotificationChannel(id) == null) {
-            String label = quiet ? "Silent" : bundled ? name : "App";
+            String label = installed != null ? "Custom sound" : quiet ? "Silent" : bundled ? name : "App";
             NotificationChannel channel = new NotificationChannel(
                     id, label, quiet ? NotificationManager.IMPORTANCE_LOW
                                      : NotificationManager.IMPORTANCE_DEFAULT);
             if (quiet) {
                 channel.setSound(null, null);
-            } else if (bundled) {
+            } else if (uri != null) {
                 channel.setSound(uri, new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
             }

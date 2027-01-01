@@ -39,6 +39,10 @@ impl Decoder {
         Ok((Self::from_media(media, uri)?, cancel))
     }
 
+    pub(crate) fn from_recording(bytes: std::sync::Arc<[u8]>) -> Result<Self, MediaError> {
+        Self::from_media(Box::new(std::io::Cursor::new(bytes)), "notification")
+    }
+
     fn from_media(media: Box<dyn MediaSource>, uri: &str) -> Result<Self, MediaError> {
         let seekable = media.is_seekable();
         let stream = MediaSourceStream::new(media, Default::default());
