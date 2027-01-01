@@ -103,15 +103,17 @@ impl FieldLines {
     pub(crate) fn range_rects(&self, range: Range<usize>, shown: Range<f32>) -> Vec<Rect> {
         let layout = &self.prepared.layout;
         // The font may reach past its line, into the lines beside it.
-        let first = layout.line_for_vertical_position(shown.start);
-        let start = layout.line_start(first.saturating_sub(1));
+        let first = layout
+            .line_for_vertical_position(shown.start)
+            .saturating_sub(1);
+        let start = layout.line_start(first);
         let after = layout.line_for_vertical_position(shown.end) + 2;
         let end = if after < layout.line_count() {
             layout.line_start(after)
         } else {
             range.end
         };
-        let mut rects = Vec::new();
+        let mut rects = Vec::with_capacity(after - first);
         layout.selection_rects(range.start.max(start), range.end.min(end), &mut rects);
         for rect in &mut rects {
             let middle = rect.y + rect.height / 2.0;
