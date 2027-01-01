@@ -1,7 +1,6 @@
 use crate::{
     Applier, ChildPlace, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
-    attach_child_at, child_sync::note_structural_move, cleanup_detached_child,
-    detach_child_from_parent, insert_child_with_reparenting,
+    attach_child_at, cleanup_detached_child, detach_child_from_parent,
 };
 
 pub(crate) type CommandCallback =
