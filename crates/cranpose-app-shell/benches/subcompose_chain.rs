@@ -76,10 +76,11 @@ enum Case {
     SubcomposeWideChildren,
     MeasureSubcomposeToggle,
     LayoutResizeAndSettle,
+    LayoutQuietPasses,
 }
 
 impl Case {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
         Self::WearScalingListScroll,
@@ -89,21 +90,11 @@ impl Case {
         Self::SubcomposeWideChildren,
         Self::MeasureSubcomposeToggle,
         Self::LayoutResizeAndSettle,
+        Self::LayoutQuietPasses,
     ];
 
     fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "subcompose_modifiers" => Some(Self::SubcomposeModifiers),
-            "lazy_rows_bounded" => Some(Self::LazyRowsBounded),
-            "wear_scaling_list_scroll" => Some(Self::WearScalingListScroll),
-            "layout_modifier_chain" => Some(Self::LayoutModifierChain),
-            "layout_growing_children" => Some(Self::LayoutGrowingChildren),
-            "subcompose_kept_children" => Some(Self::SubcomposeKeptChildren),
-            "subcompose_wide_children" => Some(Self::SubcomposeWideChildren),
-            "subcompose_measure_toggle" => Some(Self::MeasureSubcomposeToggle),
-            "layout_resize_and_settle" => Some(Self::LayoutResizeAndSettle),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|case| case.name() == raw)
     }
 
     fn name(self) -> &'static str {
@@ -117,6 +108,7 @@ impl Case {
             Self::SubcomposeWideChildren => "subcompose_wide_children",
             Self::MeasureSubcomposeToggle => "subcompose_measure_toggle",
             Self::LayoutResizeAndSettle => "layout_resize_and_settle",
+            Self::LayoutQuietPasses => "layout_quiet_passes",
         }
     }
 }
@@ -133,6 +125,7 @@ enum ScrollStates {
     // Measure-time subcomposition across active lazy list slots toggling keyed children.
     MeasureToggle(Box<MeasureToggleDriver>),
     ResizeAndSettle,
+    QuietPasses,
 }
 
 struct MeasureToggleDriver {
@@ -472,6 +465,17 @@ fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollState
     let mut width = 360.0 + ((frame % WIDTH_CYCLE) as f32) * 2.0;
     let scrolled = match states {
         ScrollStates::None => false,
+        ScrollStates::QuietPasses => {
+            // A small unchanged panel makes the cost of taking an empty
+            // result visible. Each batch reuses one caller's output.
+            let mut nodes = cranpose_ui::GeometrySceneNodes::default();
+            for _ in 0..256 {
+                measure_once(composition, 360.0);
+                take_geometry_scene_nodes_into(&mut nodes);
+                black_box(&nodes);
+            }
+            return;
+        }
         ScrollStates::ResizeAndSettle => {
             // A frame drains the resized nodes and checks the same layout
             // once more. Its caller drops the empty result between frames.
@@ -617,6 +621,7 @@ fn render_case_scene(
         Case::LayoutModifierChain | Case::LayoutResizeAndSettle => {
             LayoutModifierChainScene(MODIFIER_NODE_COUNT);
         }
+        Case::LayoutQuietPasses => LayoutModifierChainScene(1),
         Case::LayoutGrowingChildren => {
             let count = rememberMutableStateOf(|| GROWING_CHILDREN);
             count_sink.set(Some(count));
@@ -750,6 +755,7 @@ fn frame_states(
         }
         Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
         Case::LayoutResizeAndSettle => ScrollStates::ResizeAndSettle,
+        Case::LayoutQuietPasses => ScrollStates::QuietPasses,
     }
 }
 
