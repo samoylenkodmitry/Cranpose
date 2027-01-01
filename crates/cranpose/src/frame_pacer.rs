@@ -44,14 +44,16 @@
 //! ([`FrameQueue`]).
 //!
 //! Two frames queued hold until no frame came late for a while: none that one
-//! frame queued would have shown a refresh later. One gets frames to the
-//! screen soonest, but leaves nothing to show when a frame runs late, which
-//! the display reports as a vsync no new frame reached. A lost refresh is seen
-//! and a period of latency next to never is, so the first missed vsync moves
-//! the loop from one frame queued up to two. Many of them move it up from two,
-//! which only a loop that cannot keep up misses. After a while without a late
-//! frame the loop tries the level below again, and waits four times as long
-//! before the next try when that try fails soon.
+//! frame queued would have shown a refresh later. The display still shows a
+//! frame whose GPU work ends a little after the compositor took it, so that one
+//! is not late. One frame queued gets frames to the screen soonest, but leaves
+//! nothing to show when a frame runs late, which the display reports as a vsync
+//! no new frame reached. A lost refresh is seen and a period of latency next to
+//! never is, so the first missed vsync moves the loop from one frame queued up to
+//! two. Many of them move it up from two, which only a loop that cannot keep up
+//! misses. After a while without a late frame the loop tries the level below
+//! again, and waits four times as long before the next try when that try fails
+//! soon.
 //!
 //! A paced frame starts on its slot's vsync. A sooner start can bring a frame
 //! to the screen a refresh sooner, but then it takes the time that the frame
@@ -67,14 +69,19 @@
 //! on the vsync and 0.5 with the sooner start. The frame clock ticks with that
 //! start, so such a frame holds the content of its vsync ([`EarlyTick`]).
 //!
-//! With one frame queued the presents behind a shown frame decide when the
-//! queue drains. More than one says that the frame took over two periods from
-//! its present to the screen. The frames then start early in a queue shorter by
-//! one. The same gauntlet keeps 8 to 14 ms on the vsync after its launch and
-//! takes 41 ms to the screen. The shorter queue shows it after 29 ms. Its
-//! margins then lie about zero, or below it: that device still shows such
-//! frames in time. So no margin tells beforehand whether the shorter queue
-//! works. The loop tries it, and the first miss ends the try.
+//! With one frame queued another one may still wait, and then it leaves the
+//! queue. It waits for the compositor where the GPU is done a period before the
+//! latch. It waits for the GPU or for an image where the GPU is done two periods
+//! after the present, the sooner start left out. In some launches of the
+//! gauntlet on the Mi TV Stick the GPU is done after 42 ms. The shorter queue
+//! shows those frames a refresh sooner: no refresh was lost in 17 such tries.
+//!
+//! Nothing waits where the frames keep 10 ms and the GPU is done after 27 ms, as
+//! on a Mate 20 X. A shorter queue takes a whole period from those 10 ms. There
+//! 16 of 16 tries lost a refresh within a second. The same frames on the Stick
+//! could go without that refresh of latency. Neither the time to the screen nor
+//! the presents behind a frame tell the two devices apart, and a lost refresh is
+//! seen, so the queue stays as it is on both.
 //!
 //! An early frame that misses its vsync leaves every later one a period longer
 //! in the queue. So the loop starts frames on the vsync again and holds that,
@@ -329,12 +336,12 @@ impl FramePacer {
         self.record_spare(frame, queued, vsync_period_ns);
     }
 
-    // How many frames the queue held for `frame`. Where two are the aim, one
-    // that kept a period waited behind another. Where one is, a shorter queue
-    // is tried as long as more than one present followed the frame: the frames
-    // may start early there, and the first miss ends the try. While the vsync
-    // is held after such a miss, a frame waited behind another only when it
-    // would keep its room on the vsync without it.
+    // How many frames the queue held for `frame`. One that kept a period waited
+    // behind another. With one frame queued, so did one whose GPU work ended two
+    // periods after its present, the sooner start left out: the GPU takes less
+    // for a frame that it can show in each refresh. While the level is held after
+    // a miss, a frame waited behind another only when it would keep its room on
+    // the vsync without it.
     fn queued(&self, frame: &DisplayedFrame, vsync_period_ns: i64) -> Queued {
         let least_ns = frame.least_spare_ns(vsync_period_ns);
         match self.stage {
@@ -343,7 +350,12 @@ impl FramePacer {
                     Some(until) if frame.shown_ns < until => {
                         queue_depth(least_ns - SHALLOW_ROOM_NS, vsync_period_ns)
                     }
-                    _ => u32::try_from(frame.present.queued_behind).unwrap_or(u32::MAX),
+                    _ => {
+                        let kept = queue_depth(least_ns, vsync_period_ns);
+                        let head_start_ns = stage.level.head_start_ns(vsync_period_ns);
+                        let waited_for_gpu = frame.gpu_ns() - head_start_ns >= 2 * vsync_period_ns;
+                        kept.max(1 + u32::from(waited_for_gpu))
+                    }
                 })
             }
             _ => Queued {
@@ -458,7 +470,7 @@ impl FramePacer {
                 let spare_ns = self.queue.most_spare_ns(most_ns, vsync_period_ns);
                 let at_one_ns = spare_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
-                if early_ns < 0 {
+                if early_ns < -late_but_shown_ns(vsync_period_ns) {
                     let hold_ns = self.holds_ns[0];
                     stage.until_ns = stage.until_ns.map(|_| frame.shown_ns + hold_ns);
                     self.below = Level::Shallow;
@@ -805,6 +817,13 @@ impl FramePacer {
         self.last_shown_ns
             .is_some_and(|shown| now_ns - shown <= vsync_period_ns * SHOWN_FRESH_VSYNCS)
     }
+}
+
+// How long after the compositor took a frame its GPU work may end for the
+// display to show it all the same. The Mi TV Stick and a Mate 20 X show one that
+// ends 10 ms after it. On the Stick the gauntlet's frames end up to 3 ms after it.
+fn late_but_shown_ns(vsync_period_ns: i64) -> i64 {
+    vsync_period_ns / 4
 }
 
 // Whether the last vsync still tells the time of one `after_ns` later.

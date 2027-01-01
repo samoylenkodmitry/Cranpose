@@ -179,10 +179,13 @@ fn it_leaves_after_a_launch_that_lost_refreshes() {
 }
 
 // The shorter queue goes to one queued when the longer one would have. Its
-// frames differ more, as none waits for an image.
+// frames differ more, as none waits for an image. Where a frame waits for one
+// again, it leaves too. Where none does, the frames keep 12 ms and their GPU ends
+// 29 ms after the present. A Mate 20 X whose frames did so lost a refresh in 16 of
+// 16 tries of a queue shorter still, so none is tried.
 #[test]
 fn a_queue_that_a_frame_left_goes_to_one_queued_after_the_hold() {
-    for display in [STICK, STICK_AGAIN] {
+    for (display, age) in [(STICK, 3), (STICK_AGAIN, 2)] {
         for seed in 0..20 {
             let mut launch = behind_at_first(display, seed);
             launch.work_ns = VSYNC * 9 / 20;
@@ -190,7 +193,9 @@ fn a_queue_that_a_frame_left_goes_to_one_queued_after_the_hold() {
             launch.refreshes(60);
             let shown = launch.with_long_ones(40, 3, 300);
             assert_eq!(empty(&shown), 0, "seed {seed}: {shown:?}");
-            assert_eq!(launch.last_age(&shown), Some(2), "seed {seed}: {shown:?}");
+            assert_eq!(launch.last_age(&shown), Some(age), "seed {seed}: {shown:?}");
+            let queued = launch.app.pacer.current_level().and_then(Level::depth);
+            assert_eq!(queued, Some(1), "seed {seed}");
         }
     }
 }
@@ -208,11 +213,19 @@ fn a_late_frame_keeps_the_queue_that_a_frame_left() {
         let shown = launch.refreshes(80);
         assert_eq!(empty(&shown), 0, "seed {seed}: {shown:?}");
         assert_eq!(launch.last_age(&shown), Some(3), "seed {seed}: {shown:?}");
+    }
+}
 
+// The display shows a frame whose GPU work ends a little after the compositor
+// took it. One that takes a period longer now and then is such a frame on the
+// Mate 20 X with one queued, so the hold ends and no refresh is lost to it.
+#[test]
+fn a_frame_that_one_queued_shows_in_time_does_not_prolong_the_hold() {
+    for seed in 0..20 {
         let mut launch = Launch::on(MATE, 5, seed);
-        let shown = launch.with_long_ones(40, 10, 360);
+        let shown = launch.with_long_ones(40, 10, 720);
         assert_eq!(empty(&shown), 0, "seed {seed}: {shown:?}");
-        assert_eq!(launch.last_age(&shown), Some(3), "seed {seed}: {shown:?}");
+        assert_eq!(launch.last_age(&shown), Some(2), "seed {seed}: {shown:?}");
     }
 }
 
