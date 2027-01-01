@@ -27,6 +27,7 @@ use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 #[macro_use]
 #[path = "../../../../coroflow/tests/support/main_thread_test.rs"]
 mod main_thread_test;
+mod font_files;
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -679,6 +680,7 @@ fn scene_rebuilds_stay_within_their_allocation_budgets() {
         drawn_around_content_in_a_clip_in_turn,
         "around content, in a clip in turn",
     );
+    font_files::a_font_that_the_app_may_not_write_stays_in_its_file();
 }
 
 main_thread_test!(scene_rebuilds_stay_within_their_allocation_budgets);

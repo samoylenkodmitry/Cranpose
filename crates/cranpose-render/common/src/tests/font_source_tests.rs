@@ -3,6 +3,7 @@ use std::io::Cursor;
 use cranpose_text::{FontFamilyKey, FontFamilyResolver, FontRequest};
 
 use super::*;
+use crate::font_file::FontContents;
 
 const REGULAR: &[u8] = include_bytes!("../../assets/NotoSansMerged.ttf");
 const BOLD: &[u8] = include_bytes!("../../assets/NotoSansBold.ttf");
@@ -556,12 +557,18 @@ fn loaded_typeface_families_register_their_single_file() {
     );
 }
 
+fn contents_of(path: &Path) -> &'static [u8] {
+    match font_file(path).expect("the font file reads") {
+        FontContents::InMemory(bytes) | FontContents::Mapped(bytes) => bytes,
+    }
+}
+
 #[test]
 fn reads_of_an_unchanged_font_file_share_its_bytes() {
     let directory = ScratchDir::new("read-once");
     let path = directory.write("Face.ttf", REGULAR);
-    let first = read_font_file(&path).expect("the face reads");
-    let again = read_font_file(&path).expect("the face reads again");
+    let first = contents_of(&path);
+    let again = contents_of(&path);
     assert_eq!(first, REGULAR);
     assert_eq!(
         first.as_ptr(),
@@ -569,17 +576,14 @@ fn reads_of_an_unchanged_font_file_share_its_bytes() {
         "every face of one file shares its bytes"
     );
     let rewritten = directory.write("Face.ttf", BOLD);
-    assert_eq!(
-        read_font_file(&rewritten).expect("the new face reads"),
-        BOLD
-    );
+    assert_eq!(contents_of(&rewritten), BOLD);
 }
 
 #[test]
 fn a_font_file_rewritten_at_the_same_length_is_read_again() {
     let directory = ScratchDir::new("same-length");
     let path = directory.write("Face.ttf", REGULAR);
-    assert_eq!(read_font_file(&path).expect("the face reads"), REGULAR);
+    assert_eq!(contents_of(&path), REGULAR);
     let mut changed = REGULAR.to_vec();
     changed[REGULAR.len() - 1] ^= 1;
     let read_at = std::fs::metadata(&path)
@@ -591,5 +595,50 @@ fn a_font_file_rewritten_at_the_same_length_is_read_again() {
         .open(&path)
         .and_then(|file| file.set_modified(read_at + std::time::Duration::from_secs(1)))
         .expect("the change is a second later");
-    assert_eq!(read_font_file(&path).expect("the new face reads"), changed);
+    assert_eq!(contents_of(&path), changed);
+}
+
+// A font package update puts a new file in the place of the old one.
+#[cfg(unix)]
+#[test]
+fn a_system_font_replaced_while_it_is_in_use_draws_old_text_as_before() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = ScratchDir::new("replaced");
+    let write_protected = |name, bytes| {
+        let path = directory.write(name, bytes);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
+            .expect("the file takes its mode");
+        path
+    };
+    let advances = |face: &Typeface| {
+        "Hamburgefons"
+            .chars()
+            .map(|ch| {
+                face.glyph(ch)
+                    .map(|glyph| face.advance(glyph))
+                    .expect("the font has Latin letters")
+            })
+            .collect::<Vec<_>>()
+    };
+    let drawn = |path: &Path| {
+        Typeface::from_bytes(font_file(path).expect("the font file reads")).expect("a font")
+    };
+    let [regular, bold] =
+        [REGULAR, BOLD].map(|bytes| advances(&Typeface::from_bytes(bytes).expect("a font")));
+
+    let path = write_protected("Face.ttf", REGULAR);
+    let old = drawn(&path);
+    assert_eq!(advances(&old), regular);
+    let update = write_protected("Update.ttf", BOLD);
+    std::fs::rename(&update, &path).expect("the update takes the file's place");
+
+    let new = drawn(&path);
+    assert_eq!(advances(&new), bold, "the new file");
+    assert_eq!(
+        advances(&old),
+        regular,
+        "the file that text already draws with"
+    );
+    assert_ne!(new, old);
 }

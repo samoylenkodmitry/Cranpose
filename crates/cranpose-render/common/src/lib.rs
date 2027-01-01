@@ -15,6 +15,7 @@ mod left_nodes;
 pub const FRAME_CLEAR_COLOR: [f32; 4] = [18.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0, 1.0];
 /// CPU sampling of brushes at a point, for the software renderers.
 pub mod brush_sampling;
+mod font_file;
 pub mod font_source;
 /// Blur kernel and rectangle helpers shared by the renderers.
 pub mod geometry;
@@ -37,6 +38,7 @@ pub mod layer_paint;
 pub mod layer_shadow;
 /// Transform math of a graphics layer, re-exported from `cranpose_ui_graphics`.
 pub mod layer_transform;
+mod mapped_file;
 pub mod memory_budget;
 mod node_window_bounds;
 /// Lowering of draw primitives to the shape, image and text draw calls of a renderer.

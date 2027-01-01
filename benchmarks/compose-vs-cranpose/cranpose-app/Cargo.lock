@@ -670,6 +670,7 @@ dependencies = [
  "cranpose-tiny-skia",
  "cranpose-ui",
  "cranpose-ui-graphics",
+ "memmap2",
  "smallvec",
  "thiserror 2.0.27",
  "web-time",

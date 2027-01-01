@@ -1477,6 +1477,7 @@ dependencies = [
  "cranpose-ui",
  "cranpose-ui-graphics",
  "cranpose-ui-layout",
+ "memmap2",
  "read-fonts",
  "smallvec",
  "stats_alloc",
