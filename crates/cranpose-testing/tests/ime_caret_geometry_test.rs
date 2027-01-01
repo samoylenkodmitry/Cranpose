@@ -3,7 +3,8 @@
 
 use cranpose_foundation::text::OutputTransformation;
 use cranpose_ui::{
-    BasicTextFieldOptions, ImeCaretGeometry, Point, Rect, TextFieldLineLimits, TextRange,
+    BasicTextFieldOptions, ImeCaretGeometry, Key, Modifiers, Point, Rect, TextFieldLineLimits,
+    TextRange,
 };
 
 use crate::support_text_field::FocusedField;
@@ -203,4 +204,32 @@ fn the_geometry_follows_an_edit_and_the_pan_of_a_long_text() {
     let panned = laid_out(&mut field).caret_rect(note.len() + 1);
     assert!((panned.y - after.y - 24.0).abs() < 0.01, "{panned:?}");
     assert_eq!(panned.x, after.x);
+}
+
+// How wide the window around the field is.
+const WINDOW: f32 = 320.0;
+
+// A line longer than its field scrolls sideways until the caret shows, which
+// at the end of right-to-left text stands at the line's left.
+#[test]
+fn a_long_line_scrolls_to_its_caret_in_both_directions() {
+    for word in ["word ", "\u{5E9}\u{5DC}\u{5D5}\u{5DD} "] {
+        let text: &'static str = Box::leak(word.repeat(60).into_boxed_str());
+        let mut field = FocusedField::new(
+            text,
+            BasicTextFieldOptions {
+                line_limits: TextFieldLineLimits::SingleLine,
+                ..BasicTextFieldOptions::default()
+            },
+        );
+        for (key, offset) in [(Key::MoveHome, 0), (Key::MoveEnd, text.len())] {
+            field.press(key, Modifiers::NONE);
+            let geometry = laid_out(&mut field);
+            let caret = geometry.caret_rect(offset);
+            assert!(
+                (0.0..=WINDOW).contains(&caret.x),
+                "the caret at {offset} of {word:?} is outside the field: {caret:?}"
+            );
+        }
+    }
 }
