@@ -1248,7 +1248,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         drop_lots(get_float(217u), vec4<f32>(0.13, 0.37, 0.61, 0.89)), drop_lots(get_float(217u), vec4<f32>(0.71, 0.29, 0.97, 0.43)),
         // Slosh (uniforms 19 and 25 where the water ran, 29 and 92 its speed).
         vec4<f32>(get_float(19u), get_float(25u), get_float(29u), get_float(92u)),
-        wave_reach(half_size, optical_scale),
+        wave_reach(half_size, optical_scale, vec4<f32>(get_float(19u), get_float(25u), get_float(29u), get_float(92u))),
         // Lean (uniforms 22-23 the finger on the surface in dp, 7 its strength, 8 its press).
         GlassLean(get_vec2(22u) * optical_scale - (input.position.xy - p),
             1.0 / (LEAN_REACH * LEAN_REACH * optical_scale * optical_scale), get_float(7u), get_float(8u)));
@@ -2094,7 +2094,7 @@ fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
 const LEAN_REACH: f32 = 142.0;
 const WATER_INDEX: f32 = 1.49;
 // The light on the edge of a drop ends this many widths of the edge inside the outline.
-const EDGE_LIGHT_REACH: f32 = 2.2;
+const EDGE_LIGHT_REACH: f32 = 1.4;
 
 struct DropPlace {
     map: RegionMap,
@@ -2144,12 +2144,12 @@ fn drop_edge(under: vec3<f32>, axis: vec2<f32>, depth: f32, width: f32, run: vec
     let light = (long + flare) * (1.0 + 0.6 * near);
     let flares = dot(flare, vec4<f32>(1.0));
 
-    let sky = vec3<f32>(0.10, 0.21, 0.26) * max(exp(-max(depth, 0.0) / (0.62 * width)) - 0.029, 0.0);
+    let sky = vec3<f32>(0.10, 0.21, 0.26) * max(1.1 * exp(-max(depth, 0.0) / (0.62 * width)) - 0.115, 0.0);
     var rgb = under + sky * (1.0 - under);
     let from_line = depth - width * (0.36 + 0.16 * corner + 0.08 * flow + 0.10 * near);
     let thick = 0.44 + 0.46 * max(max(long.x, long.y), max(long.z, long.w)) + 0.55 * flares;
     let line = exp(-from_line * from_line / (thick * thick));
-    let glow = 0.20 * smoothstep(-0.5, 0.5, from_line) * exp(-max(from_line, 0.0) / (0.36 * width));
+    let glow = 0.20 * smoothstep(-0.5, 0.5, from_line) * max(1.08 * exp(-max(from_line, 0.0) / (0.36 * width)) - 0.09, 0.0);
     let amount = max(dot(light, vec4<f32>(1.0)), 0.001);
     // Over bright water the light is white.
     let day = smoothstep(0.45, 0.75, dot(under, vec3<f32>(0.2126, 0.7152, 0.0722)));
@@ -2165,10 +2165,15 @@ fn drop_width(half_size: vec2<f32>, density: f32) -> f32 {
     return max(min(min(half_size.x, half_size.y) * 0.36, select(get_float(34u), 0.0, GLASS_LENS_OFF) * density), 1.0);
 }
 
-// The light of the edge and the deepest wave fit in this many pixels. A glass without a lens has no
-// such end.
-fn wave_reach(half_size: vec2<f32>, density: f32) -> f32 {
-    return select(1.0e6, EDGE_LIGHT_REACH * drop_width(half_size, density) + 2.4 * select(get_float(12u), 0.0, GLASS_RIPPLE_OFF) * density, select(get_float(34u), 0.0, GLASS_LENS_OFF) > 0.0);
+// The light of the edge and the deepest wave fit in this many pixels. Water that runs, `slosh`, draws
+// a side in further. A glass without a lens has no such end.
+fn wave_reach(half_size: vec2<f32>, density: f32, slosh: vec4<f32>) -> f32 {
+    if GLASS_LENS_OFF | (get_float(34u) <= 0.0) {
+        return 1.0e6;
+    }
+    let deepest = 1.15 + min(3.8 * dot(abs(slosh), vec4<f32>(1.0)), 0.75);
+    let waves = select(get_float(12u), 0.0, GLASS_RIPPLE_OFF) * density;
+    return EDGE_LIGHT_REACH * drop_width(half_size, density) + deepest * waves;
 }
 
 // A drop and its shadow. The shadow falls a little below the drop, and its distance follows from the
