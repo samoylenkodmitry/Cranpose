@@ -5,6 +5,9 @@ use std::{
     thread,
 };
 
+#[cfg(feature = "udp-events")]
+mod readiness;
+
 use parking_lot::Mutex;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -72,10 +75,28 @@ impl SocketProvider for StdSocketProvider {
         }))
     }
 
+    fn bind_routed_udp(&self, peer: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
+        let wildcard = match peer {
+            SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+        };
+        let route = StdUdpSocketImpl::bind(SocketAddr::new(wildcard, 0))?;
+        route.connect(peer)?;
+        let mut local = route.local_addr()?;
+        local.set_port(0);
+        self.bind_udp(local)
+    }
+
     fn bind_udp(&self, bind: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
         let socket = StdUdpSocketImpl::bind(bind)?;
         socket.set_nonblocking(true)?;
-        Ok(UdpSocketHandle::new(StdUdpSocket { socket }))
+        #[cfg(feature = "udp-events")]
+        let socket = mio::net::UdpSocket::from_std(socket);
+        Ok(UdpSocketHandle::new(StdUdpSocket {
+            socket,
+            #[cfg(feature = "udp-events")]
+            readiness: None,
+        }))
     }
 }
 
@@ -184,10 +205,27 @@ impl TcpConnection for StdTcpConnection {
 }
 
 struct StdUdpSocket {
+    #[cfg(feature = "udp-events")]
+    readiness: Option<readiness::Subscription>,
+    #[cfg(feature = "udp-events")]
+    socket: mio::net::UdpSocket,
+    #[cfg(not(feature = "udp-events"))]
     socket: StdUdpSocketImpl,
 }
 
 impl UdpSocket for StdUdpSocket {
+    #[cfg(feature = "udp-events")]
+    fn on_readable(&mut self, listener: super::UdpReadListener) -> Result<(), SocketError> {
+        if self.readiness.is_some() {
+            return Err(SocketError::Io("UDP listener already registered".into()));
+        }
+        self.readiness = Some(readiness::Subscription::install(
+            &mut self.socket,
+            listener,
+        )?);
+        Ok(())
+    }
+
     fn try_send_to(&mut self, data: &[u8], addr: SocketAddr) -> Result<usize, SocketError> {
         loop {
             match self.socket.send_to(data, addr) {

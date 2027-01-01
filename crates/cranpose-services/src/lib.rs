@@ -525,8 +525,8 @@ pub use share_sheet::{
 pub use sockets::StdSocketProvider;
 pub use sockets::{
     DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
-    TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
-    sockets,
+    TcpStreamHandle, UdpReadListener, UdpSocket, UdpSocketHandle, clear_platform_sockets,
+    set_platform_sockets, sockets,
 };
 pub use speech::{
     SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,

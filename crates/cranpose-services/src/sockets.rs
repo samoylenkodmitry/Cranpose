@@ -161,8 +161,28 @@ impl TcpStreamHandle {
     }
 }
 
+/// A nonblocking signal for the owner of a UDP socket.
+pub struct UdpReadListener(Box<dyn Fn(Result<(), SocketError>) + Send>);
+
+impl UdpReadListener {
+    /// Wraps a callback that wakes the socket owner.
+    pub fn new(callback: impl Fn(Result<(), SocketError>) + Send + 'static) -> Self {
+        Self(Box::new(callback))
+    }
+
+    /// Signals possible data or a terminal failure of the event source.
+    pub fn notify(&self, event: Result<(), SocketError>) {
+        (self.0)(event);
+    }
+}
+
 /// A non-blocking UDP socket.
 pub trait UdpSocket: Send {
+    /// Registers a listener for the lifetime of this socket.
+    fn on_readable(&mut self, _listener: UdpReadListener) -> Result<(), SocketError> {
+        Err(SocketError::Unsupported)
+    }
+
     /// Sends a datagram to `addr`. Returns `Err(SocketError::WouldBlock)` when
     /// the socket cannot accept the datagram yet.
     fn try_send_to(&mut self, data: &[u8], addr: SocketAddr) -> Result<usize, SocketError>;
@@ -181,6 +201,17 @@ pub struct UdpSocketHandle {
 }
 
 impl UdpSocketHandle {
+    /// Registers one edge-triggered callback. Native sockets need the `udp-events` feature.
+    /// The callback should wake the owner, which must drain the socket until
+    /// [`SocketError::WouldBlock`]. Signals may coalesce or arrive without data.
+    /// Dropping the socket cancels the subscription. An in-flight callback may finish.
+    pub fn on_readable(
+        &mut self,
+        callback: impl Fn(Result<(), SocketError>) + Send + 'static,
+    ) -> Result<(), SocketError> {
+        self.inner.on_readable(UdpReadListener::new(callback))
+    }
+
     /// Wraps a backend [`UdpSocket`] implementation.
     pub fn new(inner: impl UdpSocket + 'static) -> Self {
         Self {
@@ -217,6 +248,12 @@ pub trait SocketProvider: Send + Sync {
 
     /// Binds a non-blocking UDP socket to `bind`.
     fn bind_udp(&self, bind: SocketAddr) -> Result<UdpSocketHandle, SocketError>;
+
+    /// Binds an unconnected socket to a concrete local address for the route to `peer`.
+    /// The provider sends no datagrams during address selection.
+    fn bind_routed_udp(&self, _peer: SocketAddr) -> Result<UdpSocketHandle, SocketError> {
+        Err(SocketError::Unsupported)
+    }
 }
 
 /// Shared handle to a [`SocketProvider`].
