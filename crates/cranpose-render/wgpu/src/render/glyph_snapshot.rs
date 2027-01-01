@@ -105,7 +105,7 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
         &mut self,
         style: &SnapshotStyle,
         _typeface: &Typeface,
-        mut glyphs: PlainRunGlyphs<'_>,
+        glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
     ) -> bool {
@@ -122,7 +122,7 @@ impl DrawAtlasGlyphs for SnapshotGlyphWriter<'_> {
             .table
             .write_cached_prefix(
                 (number, style.color),
-                (&mut glyphs, scale, y),
+                (glyphs, scale, y),
                 self.origin,
                 (self.quads, &mut self.bounds),
                 |index| self.used_slots[index >> 6] |= 1u64 << (index & 63),

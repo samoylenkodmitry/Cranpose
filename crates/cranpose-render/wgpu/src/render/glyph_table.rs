@@ -228,26 +228,25 @@ impl GlyphTable {
         }
     }
 
-    // Emits the cached prefix and returns the first glyph that needs the
-    // atlas or a slow coordinate conversion. The pen already points past it.
+    // Only a miss needs to pass the pen back to the writer.
     #[cfg_attr(not(target_arch = "wasm32"), inline)]
-    pub(super) fn write_cached_prefix(
+    pub(super) fn write_cached_prefix<'a>(
         &self,
         (style, color): (GlyphStyle, GlyphColor),
-        (glyphs, scale, fixed_y): (&mut PlainRunGlyphs<'_>, f32, i32),
+        (mut glyphs, scale, fixed_y): (PlainRunGlyphs<'a>, f32, i32),
         origin: [f32; 2],
         (quads, bounds): (&mut Vec<GlyphInstance>, &mut GlyphRunBounds),
         mut on_slot: impl FnMut(usize),
-    ) -> Option<(GlyphId, f32)> {
+    ) -> Option<((GlyphId, f32), PlainRunGlyphs<'a>)> {
         let Some(slots) = self.slots.as_deref() else {
-            return glyphs.next();
+            return Some((glyphs.next()?, glyphs));
         };
         let mut missing = None;
         let mut min_x = i32::MAX;
         let mut max_x = i32::MIN;
         let mut min_ink_y = i32::MAX;
         let mut max_ink_y = i32::MIN;
-        for (glyph, x_px) in glyphs {
+        for (glyph, x_px) in glyphs.by_ref() {
             let index = Self::slot_of(style, glyph);
             let slot = &slots[index];
             if slot.style != style || slot.glyph != glyph {
@@ -271,7 +270,7 @@ impl GlyphTable {
         if min_x <= max_x {
             bounds.add_box([min_x, fixed_y + min_ink_y], [max_x, fixed_y + max_ink_y]);
         }
-        missing
+        missing.map(|first| (first, glyphs))
     }
 
     // Forgets every style, and with it the places of its glyphs.

@@ -119,21 +119,21 @@ impl DrawAtlasGlyphs for GlyphWriter<'_> {
         &mut self,
         style: &WrittenStyle,
         typeface: &Typeface,
-        mut glyphs: PlainRunGlyphs<'_>,
+        glyphs: PlainRunGlyphs<'_>,
         scale: f32,
         y: i32,
     ) -> bool {
         if style.color.is_transparent() {
             return true;
         }
-        if let Some(first) = self.atlas.table().write_cached_prefix(
+        if let Some((first, rest)) = self.atlas.table().write_cached_prefix(
             (style.number, style.color),
-            (&mut glyphs, scale, y),
+            (glyphs, scale, y),
             self.origin,
             (self.quads, &mut self.bounds),
             |_| {},
         ) {
-            self.draw_tail(style, typeface, first, glyphs, scale, y);
+            self.draw_tail(style, typeface, first, rest, scale, y);
         }
         true
     }
