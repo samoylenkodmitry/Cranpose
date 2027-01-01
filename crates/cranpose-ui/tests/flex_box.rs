@@ -245,13 +245,17 @@ fn a_flex_box_reports_one_line_or_its_widest_child_as_its_intrinsic_width() {
 /// differ on each composition and would update its whole chain. The tagged
 /// child after it shows the room it took.
 fn filling_and_growing(fraction: f32) {
-    Box(
-        Modifier::empty()
-            .fill_max_width_fraction(fraction)
-            .height(20.0),
-        BoxSpec::default(),
-        || {},
-    );
+    // The children start with equal fractions. The first keeps its share
+    // when the second changes its share and later returns to the first.
+    for share in [0.25, fraction] {
+        Box(
+            Modifier::empty()
+                .fill_max_width_fraction(share)
+                .height(20.0),
+            BoxSpec::default(),
+            || {},
+        );
+    }
     tagged_box(
         "growing",
         flex(FlexConfig::new().grow(1.0)).size_points(50.0, 20.0),
@@ -293,7 +297,7 @@ fn a_fill_fraction_that_changes_grows_its_child_as_a_fresh_layout_does() {
             "at {value}"
         );
         let filling =
-            |layout: &LayoutTree| layout.root().children[0].node_data.resolved_modifiers();
+            |layout: &LayoutTree| layout.root().children[1].node_data.resolved_modifiers();
         assert_eq!(filling(&layout), filling(&fresh), "at {value}");
     }
 }

@@ -1,6 +1,7 @@
 mod app_info_integration;
 mod app_services_integration;
 mod audio_haptics_integration;
+mod camera_crop;
 mod capability_state_integration;
 mod clipboard_service;
 mod composition_support;
@@ -25,6 +26,7 @@ mod media_captures_integration;
 mod media_foundation_integration;
 mod media_integration;
 mod media_support;
+mod microphone_permission_events;
 mod network_request_integration;
 mod notification_permission;
 mod opened_links_delivery;

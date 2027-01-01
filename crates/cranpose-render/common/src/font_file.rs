@@ -2,14 +2,23 @@
 
 use std::{
     fs::File,
+    io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
+    thread,
     time::SystemTime,
 };
 
 use cranpose_text::FontBytes;
 
 use crate::{font_source::FontLoadError, mapped_file::map_for_good};
+
+// The sizes of the mapped files that a worker reads through. A smaller one
+// comes in with the first letters, as the system reads what lies around each
+// of them too. Text needs little of a larger one, such as the 191 MB of emoji
+// on macOS.
+const READ_AHEAD: RangeInclusive<usize> = 1 << 20..=32 << 20;
 
 struct FontFile {
     path: PathBuf,
@@ -106,5 +115,18 @@ fn map_system_file(path: &Path) -> Option<&'static [u8]> {
     if File::options().write(true).open(path).is_ok() {
         return None;
     }
-    map_for_good(&File::open(path).ok()?).ok()
+    let file = File::open(path).ok()?;
+    let mapped = map_for_good(&file).ok()?;
+    if READ_AHEAD.contains(&mapped.len()) {
+        read_ahead(file);
+    }
+    Some(mapped)
+}
+
+// Lets a worker read `file` through once and drop what it reads: the system
+// keeps the pages, so the letters of a later frame need not wait for the disk.
+// The letters of one page of Chinese lie all over a font of 20 MB.
+fn read_ahead(mut file: File) {
+    let reader = thread::Builder::new().name("cranpose-font-read".into());
+    drop(reader.spawn(move || io::copy(&mut file, &mut io::sink())));
 }
