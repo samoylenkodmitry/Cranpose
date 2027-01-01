@@ -3,13 +3,14 @@
 //! staged copy instead of a buffer of its own, and a frame's new runs reach
 //! the GPU in as few writes as their spans.
 
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use crate::{
     frame_graph::{
         FrameCommandRecorder, FrameCommandStats, MapRequests, MappedBuffers, MappedPool,
         TEST_READBACK, UploadMode, write_mapped,
     },
+    idle_pool::FrameScratch,
     owned::Owned,
     render::GlyphInstance,
 };
@@ -105,22 +106,9 @@ struct RetiredSpan {
     quads: Range<u32>,
 }
 
-/// Spans whose runs were dropped, returned to their chunks when the next
-/// frame opens: a draw recorded this frame may still read them.
-#[derive(Default)]
-struct RetiredSpans(Cell<Vec<RetiredSpan>>);
-
-impl RetiredSpans {
-    fn push(&self, span: RetiredSpan) {
-        let mut spans = self.0.take();
-        spans.push(span);
-        self.0.set(spans);
-    }
-
-    fn take(&self) -> Vec<RetiredSpan> {
-        self.0.take()
-    }
-}
+// A draw recorded this frame can still read a dropped run. The arena
+// reclaims its quads on the next frame and reuses the list for later drops.
+type RetiredSpans = RefCell<FrameScratch<RetiredSpan>>;
 
 /// One run's quads in a chunk of the arena. Dropping it frees the quads
 /// from the next frame on.
@@ -149,7 +137,7 @@ impl GlyphRunSpan {
 
 impl Drop for GlyphRunSpan {
     fn drop(&mut self) {
-        self.retired.push(RetiredSpan {
+        self.retired.borrow_mut().push(RetiredSpan {
             chunk: self.chunk,
             quads: self.quads.clone(),
         });
@@ -281,22 +269,29 @@ impl GlyphRunArena {
         })
     }
 
-    /// Opens a frame: spans dropped by now are free again. A copied arena
-    /// releases chunks left empty, except one to hold the next runs; a
-    /// mapped arena asks its empty chunks back and picks the sparse ones
-    /// whose runs move out.
-    pub(crate) fn begin_frame(&mut self) {
-        let mapped = self.upload.is_mapped();
-        for span in self.retired.take() {
+    fn release_retired(&mut self) {
+        let mut retired = self.retired.borrow_mut();
+        let len = retired.len();
+        retired.note_len(len);
+        for span in retired.drain(..) {
             if let Some(chunk) = self.chunks.iter_mut().find(|chunk| chunk.id == span.chunk) {
-                if mapped {
+                if self.upload.is_mapped() {
                     chunk.live -= span.quads.end - span.quads.start;
                 } else {
                     chunk.spans.release(span.quads);
                 }
             }
         }
-        if mapped {
+        retired.end_frame();
+    }
+
+    /// Opens a frame: spans dropped by now are free again. A copied arena
+    /// releases chunks left empty, except one to hold the next runs; a
+    /// mapped arena asks its empty chunks back and picks the sparse ones
+    /// whose runs move out.
+    pub(crate) fn begin_frame(&mut self) {
+        self.release_retired();
+        if self.upload.is_mapped() {
             self.recycle_mapped();
             return;
         }

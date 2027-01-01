@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use super::super::{GlyphLane, ShapeLane};
 use crate::{
+    idle_pool::FrameScratch,
     render::{GlyphDrawCmd, TargetRect},
     scissor::{target_rect_union, target_rects_overlap},
 };
@@ -188,7 +189,7 @@ impl SpanHeldDraws {
     }
 
     #[inline]
-    pub(super) fn hold(&mut self, glyph_cmds: &mut Vec<GlyphDrawCmd>, cmds: Range<usize>) {
+    pub(super) fn hold(&mut self, glyph_cmds: &mut FrameScratch<GlyphDrawCmd>, cmds: Range<usize>) {
         let mut added_non_plain = false;
         for cmd in &glyph_cmds[cmds.clone()] {
             self.front.mark(cmd.bounds());

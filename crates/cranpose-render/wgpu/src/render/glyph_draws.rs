@@ -675,7 +675,7 @@ impl GlyphDrawCmd {
     // Merges adjacent compatible shared commands appended at `added_start..`
     // into the preceding slice starting at `merge_floor`.
     pub(crate) fn coalesce_shared_tail(
-        cmds: &mut Vec<Self>,
+        cmds: &mut FrameScratch<Self>,
         merge_floor: usize,
         added_start: usize,
     ) {
@@ -692,6 +692,8 @@ impl GlyphDrawCmd {
             }
             write += 1;
         }
+        // The next batch needs room for the commands before they merge.
+        cmds.note_len(cmds.len());
         cmds.truncate(write);
     }
 
