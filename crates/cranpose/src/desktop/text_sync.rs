@@ -29,6 +29,14 @@ use crate::desktop::{
     x11_window_client::NativeWindowPlatformProbe,
 };
 
+// The input method and the edit menu of the main window, once it stands.
+#[derive(Default)]
+pub(super) struct PrimaryText {
+    pub(super) ime: Option<Rc<DesktopImeTracker>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) menu: Option<DesktopTextMenuBridge>,
+}
+
 pub(super) struct SurfaceTextContext<'a> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) window: &'a dyn Window,
@@ -265,9 +273,9 @@ impl App {
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !self.settings.headless && !self.robot.drives() {
-            self.text_menu = Some(DesktopTextMenuBridge::install(&mut app.primary()));
+            self.primary_text.menu = Some(DesktopTextMenuBridge::install(&mut app.primary()));
         }
-        self.primary_ime = Some(DesktopTextInput::install(&mut app.primary(), window));
+        self.primary_text.ime = Some(DesktopTextInput::install(&mut app.primary(), window));
     }
 
     pub(super) fn deliver_native_surface_event(
@@ -298,7 +306,7 @@ impl App {
                 native,
                 (button, *state),
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                self.text_menu.as_ref(),
+                self.primary_text.menu.as_ref(),
             );
             return None;
         }
@@ -312,7 +320,7 @@ impl App {
                     window: native.window.as_ref(),
                     cursor_position: native.last_cursor_position,
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    text_menu: self.text_menu.as_ref(),
+                    text_menu: self.primary_text.menu.as_ref(),
                     ime: Some(&native.ime),
                 };
                 if handle_surface_keyboard_input(
@@ -349,9 +357,9 @@ impl App {
                 if drain_pending_text_menu(
                     &mut app.primary(),
                     window.as_ref(),
-                    self.text_menu.as_ref(),
+                    self.primary_text.menu.as_ref(),
                 ) {
-                    if let Some(tracker) = &self.primary_ime {
+                    if let Some(tracker) = &self.primary_text.ime {
                         tracker.mark_dirty();
                     }
                     self.last_frame_start_time = None;
@@ -367,7 +375,7 @@ impl App {
                     && drain_pending_text_menu(
                         &mut surface,
                         native.window.as_ref(),
-                        self.text_menu.as_ref(),
+                        self.primary_text.menu.as_ref(),
                     )
                 {
                     native.ime.mark_dirty();
@@ -383,7 +391,7 @@ impl App {
             return;
         };
         if let (Some(window), Some(platform), Some(tracker)) =
-            (&self.window, &self.platform, &self.primary_ime)
+            (&self.window, &self.platform, &self.primary_text.ime)
         {
             let scale = WindowScale::new(platform.scale_factor());
             sync_surface_ime(&mut app.primary(), (window.as_ref(), scale), tracker);
@@ -434,7 +442,7 @@ impl App {
         if changed {
             match active_root {
                 RootId::Primary => {
-                    if let Some(tracker) = &self.primary_ime {
+                    if let Some(tracker) = &self.primary_text.ime {
                         tracker.mark_dirty();
                     }
                     if let Some(window) = self.window.as_ref() {

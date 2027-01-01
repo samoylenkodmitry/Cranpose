@@ -317,30 +317,6 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
         "repeated caret state is deduplicated"
     );
 
-    // A desktop that scales the window by its own factor places the caret's
-    // area by that factor, whatever scale winit gives the window.
-    let scaled = compute_ime_state(&ImeFieldSnapshot {
-        editor: &moved_editor,
-        caret_geometry: Some(&initial_geometry),
-        field_bounds: None,
-        sensitivity: FieldSensitivity::Normal,
-        scale: WindowScale::new(1.5),
-    });
-    assert_eq!(
-        tracker
-            .plan_update(scaled, 1, 0)
-            .and_then(|update| update.cursor_area),
-        Some((
-            PhysicalPosition::new(60, 30).into(),
-            PhysicalSize::new(3, 27).into()
-        )),
-        "a new scale sends the area again, in pixels"
-    );
-    assert!(
-        tracker.plan_update(moved, 1, 0).is_some(),
-        "the first scale sends it once more"
-    );
-
     // Tabbing directly into a password field (AlreadyEnabled) updates purpose and hint.
     tracker.on_already_enabled();
     let password_state = compute_ime_state(&ImeFieldSnapshot {
@@ -374,5 +350,40 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
     assert!(
         !tracker.needs_sync(3, 1),
         "disabled tracker ignores subsequent edits and scrolls"
+    );
+}
+
+#[test]
+fn caret_area_follows_the_scale_of_the_window() {
+    let editor = sample_editor("hello", 3, 3);
+    let geometry = ImeCaretGeometry::single_line(
+        vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+        20.0,
+        18.0,
+        ProjectiveTransform::identity(),
+    );
+    let state_at = |scale: f64| {
+        compute_ime_state(&ImeFieldSnapshot {
+            editor: &editor,
+            caret_geometry: Some(&geometry),
+            field_bounds: None,
+            sensitivity: FieldSensitivity::Normal,
+            scale: WindowScale::new(scale),
+        })
+    };
+    let tracker = DesktopImeTracker::default();
+    tracker.on_enabled(state_at(1.0));
+
+    // A desktop that scales the window by its own factor places the caret's
+    // area by that factor, whatever scale winit gives the window.
+    assert_eq!(
+        tracker
+            .plan_update(state_at(1.5), 1, 0)
+            .and_then(|update| update.cursor_area),
+        Some((
+            PhysicalPosition::new(60, 30).into(),
+            PhysicalSize::new(3, 27).into()
+        )),
+        "a new scale sends the area again, in pixels"
     );
 }

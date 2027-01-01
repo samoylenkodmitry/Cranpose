@@ -566,9 +566,7 @@ struct App {
     last_redraw_empty: bool,
     primary_redraw_pending: bool,
     primary_surface_dirty: bool,
-    primary_ime: Option<Rc<DesktopImeTracker>>,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    text_menu: Option<super::text_edit_menu::DesktopTextMenuBridge>,
+    primary_text: text_sync::PrimaryText,
     #[cfg(target_os = "macos")]
     application_menu: super::macos_menu::ApplicationMenu,
     integration: super::integration::Integration,
@@ -676,9 +674,7 @@ impl App {
             last_redraw_empty: false,
             primary_redraw_pending: false,
             primary_surface_dirty: false,
-            primary_ime: None,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            text_menu: None,
+            primary_text: text_sync::PrimaryText::default(),
             #[cfg(target_os = "macos")]
             application_menu: super::macos_menu::ApplicationMenu::new(event_proxy.clone()),
             integration,
@@ -4364,8 +4360,8 @@ impl ApplicationHandler for App {
                 last_frame_start_time: &mut self.last_frame_start_time,
                 redraw_pending: &mut self.primary_redraw_pending,
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                text_menu: self.text_menu.as_ref(),
-                ime: self.primary_ime.as_deref(),
+                text_menu: self.primary_text.menu.as_ref(),
+                ime: self.primary_text.ime.as_deref(),
             },
             event,
         ) else {
@@ -4532,7 +4528,10 @@ impl ApplicationHandler for App {
                 let primary_surface_dirty_before_update = self.primary_surface_dirty;
                 app.set_density(platform.scale_factor() as f32);
                 let update_result = update_primary_app(app, &registry, primary_update_mode);
-                text_sync::note_primary_layout_update(self.primary_ime.as_deref(), update_result);
+                text_sync::note_primary_layout_update(
+                    self.primary_text.ime.as_deref(),
+                    update_result,
+                );
                 let content = wrapped_content(&self.settings, app);
                 wrap_primary_window_for_frame(
                     app,
