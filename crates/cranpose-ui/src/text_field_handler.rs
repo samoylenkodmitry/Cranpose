@@ -7,20 +7,18 @@ use cranpose_core::MutableState;
 use cranpose_foundation::text::{
     InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState,
 };
-use cranpose_text::CaretReader;
 use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 
 use crate::{
     clipboard_session::clipboard_can_paste,
-    text::{AnnotatedString, TextStyle, measure_text},
-    text_field_focus::{FieldTextStamp, ImeCaretGeometry, ImeLineGeometry},
+    ime_caret_geometry::ImeCaretGeometry,
+    text::TextStyle,
+    text_field_focus::FieldTextStamp,
     text_field_input::{KeyInput, handle_key_event_impl, is_context_menu_key},
     text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
-    text_field_pan::CURSOR_WIDTH,
     text_field_pointer::FieldTouch,
     text_menu_session::{TextMenuAction, TextMenuActions, TextMenuPrivacy, dismiss_text_menu},
-    text_selection::LineAffinity,
 };
 
 pub(crate) struct InputRefs {
@@ -32,23 +30,6 @@ pub(crate) struct InputRefs {
     pub menu_open: Rc<Cell<bool>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct CaretGeometryCacheKey {
-    state: TextFieldState,
-    text_revision: u64,
-    presentation_generation: u64,
-    text_layout_stamp: u32,
-    style_hash: u64,
-    wrap_width_bits: Option<u32>,
-    base_x_bits: u32,
-    base_y_bits: u32,
-}
-
-pub(crate) struct CachedCaretGeometry {
-    key: CaretGeometryCacheKey,
-    geometry: ImeCaretGeometry,
-}
-
 #[derive(Clone)]
 pub(crate) struct CaretGeometryRefs {
     pub window: Rc<Cell<WindowCoordinates>>,
@@ -56,7 +37,6 @@ pub(crate) struct CaretGeometryRefs {
     pub pan: Rc<crate::text_field_pan::FieldPan>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
     pub presentation: Rc<crate::text_field_presentation::PresentationCache>,
-    pub caret_geometry_cache: Rc<RefCell<Option<CachedCaretGeometry>>>,
     pub style: TextStyle,
 }
 
@@ -98,41 +78,25 @@ pub(crate) fn field_menu_actions(
     actions
 }
 
-fn field_window_anchor_rect(state: TextFieldState, geometry: &CaretGeometryRefs) -> Rect {
-    let presentation = geometry.presentation.get(state);
-    let selection = state.selection();
-    let lines = FieldLines::of(
-        &presentation.shown,
-        &geometry.style,
-        geometry.wrap_width.get(),
-    );
-    let content = geometry.content_origin.borrow().origin();
-    let pan = geometry.pan.offset();
-    let dx = content.x - pan.x;
-    let dy = content.y - pan.y;
-    let local_rect = if !selection.collapsed() {
-        let (start, end) = presentation.range_to_shown(selection);
-        lines
-            .range_rects(start..end)
-            .first()
-            .copied()
-            .map(|rect| rect.translate(dx, dy))
-    } else {
-        None
-    }
-    .unwrap_or_else(|| {
-        let at = presentation.to_shown(geometry.pan.moved_end(selection));
-        let caret = lines.caret(at, LineAffinity::Upstream).translate(dx, dy);
-        Rect {
-            width: CURSOR_WIDTH,
-            ..caret
+impl CaretGeometryRefs {
+    // The lines of the text of `state` as laid out now, and where they stand.
+    fn caret_geometry(&self, state: TextFieldState) -> ImeCaretGeometry {
+        let presentation = self.presentation.get(state);
+        let (content, pan) = (self.content_origin.borrow().origin(), self.pan.offset());
+        ImeCaretGeometry {
+            lines: FieldLines::of(&presentation.shown, &self.style, self.wrap_width.get()),
+            presentation,
+            origin: Point::new(content.x - pan.x, content.y - pan.y),
+            local_to_window: self.window.get().local_to_window,
         }
-    });
-    geometry
-        .window
-        .get()
-        .local_to_window
-        .bounds_for_rect(local_rect)
+    }
+}
+
+fn field_window_anchor_rect(state: TextFieldState, geometry: &CaretGeometryRefs) -> Rect {
+    let selection = state.selection();
+    let lines = geometry.caret_geometry(state);
+    let first = lines.line_rects(selection).next();
+    first.unwrap_or_else(|| lines.caret_rect(geometry.pan.moved_end(selection)))
 }
 
 impl TextFieldHandler {
@@ -162,7 +126,6 @@ impl TextFieldHandler {
                 pan: Rc::clone(&refs.pan),
                 wrap_width: Rc::clone(&refs.wrap_width),
                 presentation: Rc::clone(&refs.presentation),
-                caret_geometry_cache: Rc::clone(&refs.caret_geometry_cache),
                 style: style.clone(),
             },
         )
@@ -468,172 +431,22 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
     }
 
     fn caret_geometry(&self) -> Option<ImeCaretGeometry> {
-        let g = &self.geometry;
-        let content = g.content_origin.borrow().origin();
-        let pan = g.pan.offset();
-        let base_x = content.x - pan.x;
-        let base_y = content.y - pan.y;
-        let wrap_width = g.wrap_width.get();
-        let local_to_window = g.window.get().local_to_window;
-        let key = CaretGeometryCacheKey {
-            state: self.state,
-            text_revision: self.state.text_revision(),
-            presentation_generation: g.presentation.generation(),
-            text_layout_stamp: crate::render_state::text_layout_stamp(),
-            style_hash: g.style.render_hash(),
-            wrap_width_bits: wrap_width.map(f32::to_bits),
-            base_x_bits: base_x.to_bits(),
-            base_y_bits: base_y.to_bits(),
-        };
-        if let Some(cached) = g.caret_geometry_cache.borrow().as_ref()
-            && cached.key == key
-        {
-            let mut geometry = cached.geometry.clone();
-            geometry.local_to_window = local_to_window;
-            return Some(geometry);
-        }
-
-        let presentation = g.presentation.get(self.state);
-        let geometry = build_caret_geometry(
-            self.state,
-            &presentation,
-            &g.style,
-            wrap_width,
-            (base_x, base_y),
-            local_to_window,
-        );
-        *g.caret_geometry_cache.borrow_mut() = Some(CachedCaretGeometry {
-            key,
-            geometry: geometry.clone(),
-        });
-        Some(geometry)
+        Some(self.geometry.caret_geometry(self.state))
     }
 
     fn caret_rect(&self) -> Option<Rect> {
-        let g = &self.geometry;
-        let presentation = g.presentation.get(self.state);
-        let at = presentation.to_shown(g.pan.moved_end(self.state.selection()));
-        let lines = FieldLines::of(&presentation.shown, &g.style, g.wrap_width.get());
-        let content = g.content_origin.borrow().origin();
-        let pan = g.pan.offset();
-        let caret = lines
-            .caret(at, LineAffinity::Upstream)
-            .translate(content.x - pan.x, content.y - pan.y);
-        Some(Rect {
-            width: CURSOR_WIDTH,
-            ..caret
-        })
+        let moved_end = self.geometry.pan.moved_end(self.state.selection());
+        Some(
+            self.geometry
+                .caret_geometry(self.state)
+                .caret_in_field(moved_end),
+        )
     }
 
     fn window_bounds(&self) -> Option<Rect> {
         let window = self.geometry.window.get();
         (window.size.width > 0.0 && window.size.height > 0.0).then(|| window.bounds())
     }
-}
-
-fn build_caret_geometry(
-    state: TextFieldState,
-    presentation: &crate::text_field_presentation::FieldPresentation,
-    style: &TextStyle,
-    wrap_width: Option<f32>,
-    (base_x, base_y): (f32, f32),
-    local_to_window: cranpose_ui_graphics::ProjectiveTransform,
-) -> ImeCaretGeometry {
-    let field_lines = FieldLines::of(&presentation.shown, style, wrap_width);
-    let layout = field_lines.layout();
-    let line_count = field_lines.line_count();
-    if line_count == 0 {
-        let fallback_height = measure_text(&AnnotatedString::from("Ag"), style).line_height;
-        return ImeCaretGeometry::single_line(
-            vec![base_x],
-            base_y,
-            fallback_height,
-            local_to_window,
-        );
-    }
-
-    let mut line_ranges = Vec::with_capacity(line_count);
-    let mut lines = Vec::with_capacity(line_count);
-    for line_index in 0..line_count {
-        let range = field_lines.line_range(line_index);
-        let (covered_top, covered_height) = field_lines.covered(line_index);
-        line_ranges.push((range.start, range.end));
-        lines.push(ImeLineGeometry {
-            char_start: usize::MAX,
-            char_end: 0,
-            top: base_y + covered_top,
-            height: covered_height.max(1.0),
-            left: base_x + layout.line_left(line_index),
-            right: base_x + layout.line_right(line_index),
-        });
-    }
-
-    let (caret_xs, caret_lines, start_line, end_line, last_char) = state.with_text(|text| {
-        let estimated = text.len() + 1;
-        let mut caret_xs = Vec::with_capacity(estimated);
-        let mut caret_lines = Vec::with_capacity(estimated);
-        let mut caret_line = 0usize;
-        let mut start_line = 0usize;
-        let mut end_line = 0usize;
-        let mut char_idx = 0usize;
-        let mut carets = CaretReader::new(layout);
-
-        let mut visit = |source_offset: usize| {
-            let shown_offset = presentation.to_shown(source_offset);
-            while caret_line + 1 < line_count {
-                let next_start = layout.line_start(caret_line + 1);
-                let cur_end = line_ranges[caret_line].1;
-                if shown_offset < next_start
-                    || (shown_offset == next_start && cur_end == shown_offset)
-                {
-                    break;
-                }
-                caret_line += 1;
-            }
-            caret_xs.push(base_x + carets.horizontal_position_on_line(caret_line, shown_offset));
-            caret_lines.push(caret_line);
-
-            while start_line < line_count && shown_offset >= line_ranges[start_line].0 {
-                lines[start_line].char_start = char_idx;
-                start_line += 1;
-            }
-            while end_line < line_count && shown_offset > line_ranges[end_line].1 {
-                lines[end_line].char_end =
-                    char_idx.saturating_sub(1).max(lines[end_line].char_start);
-                end_line += 1;
-            }
-            char_idx += 1;
-        };
-
-        visit(0);
-        for (index, ch) in text.char_indices() {
-            visit(index + ch.len_utf8());
-        }
-        (
-            caret_xs,
-            caret_lines,
-            start_line,
-            end_line,
-            char_idx.saturating_sub(1),
-        )
-    });
-
-    for line in &mut lines[start_line..] {
-        line.char_start = last_char;
-    }
-    for line in &mut lines[end_line..] {
-        line.char_end = last_char.max(line.char_start);
-    }
-
-    let first = lines[0];
-    ImeCaretGeometry::multi_line(
-        caret_xs,
-        lines,
-        caret_lines,
-        first.top,
-        first.height,
-        local_to_window,
-    )
 }
 
 #[cfg(test)]

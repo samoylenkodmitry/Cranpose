@@ -1060,9 +1060,7 @@ where
     /// Window-space caret geometry of the focused field for coordinate-based
     /// platform text input (iOS trackpad cursor + tap-to-position), or `None`
     /// when this surface has no focused text field.
-    pub fn ime_caret_geometry(
-        &mut self,
-    ) -> Option<cranpose_ui::text_field_focus::ImeCaretGeometry> {
+    pub fn ime_caret_geometry(&mut self) -> Option<cranpose_ui::ImeCaretGeometry> {
         let _app_context = self.shell.app.app_context.enter_scope();
         self.receives_focused_input()
             .then(cranpose_ui::text_field_focus::focused_caret_geometry)

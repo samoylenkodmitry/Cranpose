@@ -1,18 +1,24 @@
 use cranpose_app_shell::ImeEditorState;
-use cranpose_ui::{
-    KeyboardCapitalization, KeyboardOptions, KeyboardType, Rect,
-    text_field_focus::{ImeCaretGeometry, ImeLineGeometry},
-};
-use cranpose_ui_graphics::ProjectiveTransform;
+use cranpose_foundation::text::TextRange;
+use cranpose_ui::{KeyboardCapitalization, KeyboardOptions, KeyboardType, Rect};
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     window::{ImeEnableRequest, ImeHint, ImePurpose},
 };
 
 use super::{
-    DesktopImeRect, DesktopImeState, DesktopImeTracker, FieldSensitivity, ImeFieldSnapshot,
-    WindowScale, compute_ime_state, ime_capabilities, ime_cursor_area, ime_hint, ime_purpose,
+    DesktopImeState, DesktopImeTracker, FieldSensitivity, ImeFieldSnapshot, WindowScale,
+    compute_ime_state, edited_range, ime_capabilities, ime_hint, ime_purpose,
 };
+
+fn caret_at(x: f32) -> Rect {
+    Rect {
+        x,
+        y: 20.0,
+        width: 2.0,
+        height: 18.0,
+    }
+}
 
 fn sample_editor(text: &str, start: usize, end: usize) -> ImeEditorState {
     ImeEditorState {
@@ -127,132 +133,11 @@ fn ime_hint_marks_passwords_sensitive_and_normal_fields_appropriately() {
 }
 
 #[test]
-fn ime_cursor_area_converts_utf8_byte_offsets_and_prefers_composition() {
-    // "éa" is 3 UTF-8 bytes ('é' = 2 bytes, 'a' = 1 byte) and 2 Unicode scalars.
+fn an_input_method_keeps_clear_of_the_composed_text_or_of_the_selection() {
     let mut editor = sample_editor("éa", 2, 3);
-    let geometry = ImeCaretGeometry::single_line(
-        vec![100.0, 112.0, 122.0],
-        54.0,
-        18.0,
-        ProjectiveTransform::identity(),
-    );
-    assert_eq!(
-        geometry.caret_xs().len(),
-        3,
-        "single-line geometry stores caret x for each character boundary"
-    );
-    let area = ime_cursor_area(&ImeFieldSnapshot {
-        editor: &editor,
-        caret_geometry: Some(&geometry),
-        field_bounds: None,
-        sensitivity: FieldSensitivity::Normal,
-        scale: WindowScale::new(1.0),
-    });
-    assert_eq!(area.x().to_bits(), 112.0_f32.to_bits(), "x after 'é'");
-    assert_eq!(area.y().to_bits(), 54.0_f32.to_bits(), "y with translation");
-    assert_eq!(area.width().to_bits(), 10.0_f32.to_bits(), "width of 'a'");
-    assert_eq!(area.height().to_bits(), 18.0_f32.to_bits(), "line height");
-
-    // When composition is active, cursor area covers the preedit range.
+    assert_eq!(edited_range(&editor), TextRange::new(2, 3));
     editor.composition = Some((0, 2));
-    let comp_area = ime_cursor_area(&ImeFieldSnapshot {
-        editor: &editor,
-        caret_geometry: Some(&geometry),
-        field_bounds: None,
-        sensitivity: FieldSensitivity::Normal,
-        scale: WindowScale::new(1.0),
-    });
-    assert_eq!(
-        comp_area.x().to_bits(),
-        100.0_f32.to_bits(),
-        "composition starts at char 0"
-    );
-    assert_eq!(
-        comp_area.width().to_bits(),
-        12.0_f32.to_bits(),
-        "composition covers 'é'"
-    );
-}
-
-#[test]
-fn ime_cursor_area_tracks_multiline_caret_geometry_and_falls_back_to_field_bounds() {
-    // "ab\ncd": char 0='a', 1='b', 2='\n', 3='c', 4='d', 5=end.
-    let editor = sample_editor("ab\ncd", 4, 4);
-    let geometry = ImeCaretGeometry::multi_line(
-        vec![10.0, 20.0, 30.0, 10.0, 22.0, 34.0],
-        vec![
-            ImeLineGeometry {
-                char_start: 0,
-                char_end: 2,
-                top: 20.0,
-                height: 18.0,
-                left: 10.0,
-                right: 30.0,
-            },
-            ImeLineGeometry {
-                char_start: 3,
-                char_end: 5,
-                top: 40.0,
-                height: 18.0,
-                left: 10.0,
-                right: 34.0,
-            },
-        ],
-        vec![0, 0, 0, 1, 1, 1],
-        20.0,
-        18.0,
-        ProjectiveTransform::identity(),
-    );
-    assert_eq!(geometry.lines().len(), 2, "two visual lines recorded");
-    assert_eq!(geometry.caret_lines()[4], 1, "char 4 sits on line 1");
-    assert_eq!(
-        geometry.selection_rects(0, 5).len(),
-        2,
-        "cross-line selection yields one rect per visual line"
-    );
-
-    let bounds = Rect {
-        x: 10.0,
-        y: 20.0,
-        width: 200.0,
-        height: 120.0,
-    };
-
-    let from_multiline = ime_cursor_area(&ImeFieldSnapshot {
-        editor: &editor,
-        caret_geometry: Some(&geometry),
-        field_bounds: Some(bounds),
-        sensitivity: FieldSensitivity::Normal,
-        scale: WindowScale::new(1.0),
-    });
-    assert_eq!(
-        from_multiline.x().to_bits(),
-        22.0_f32.to_bits(),
-        "multiline caret uses line 1 x"
-    );
-    assert_eq!(
-        from_multiline.y().to_bits(),
-        40.0_f32.to_bits(),
-        "multiline caret uses line 1 top"
-    );
-    assert_eq!(
-        from_multiline.height().to_bits(),
-        18.0_f32.to_bits(),
-        "multiline caret uses line 1 height"
-    );
-
-    let from_bounds = ime_cursor_area(&ImeFieldSnapshot {
-        editor: &editor,
-        caret_geometry: None,
-        field_bounds: Some(bounds),
-        sensitivity: FieldSensitivity::Normal,
-        scale: WindowScale::new(1.0),
-    });
-    assert_eq!(
-        from_bounds,
-        DesktopImeRect::from_rect(bounds).expect("valid field bounds"),
-        "field bounds used when caret geometry is unavailable"
-    );
+    assert_eq!(edited_range(&editor), TextRange::new(0, 2));
 }
 
 #[test]
@@ -264,16 +149,9 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
     );
 
     let editor = sample_editor("hello", 0, 0);
-    let initial_geometry = ImeCaretGeometry::single_line(
-        vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
-        20.0,
-        18.0,
-        ProjectiveTransform::identity(),
-    );
     let initial = compute_ime_state(&ImeFieldSnapshot {
         editor: &editor,
-        caret_geometry: Some(&initial_geometry),
-        field_bounds: None,
+        area: Some(caret_at(10.0)),
         sensitivity: FieldSensitivity::Normal,
         scale: WindowScale::new(1.0),
     });
@@ -295,8 +173,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
     let moved_editor = sample_editor("hello", 3, 3);
     let moved = compute_ime_state(&ImeFieldSnapshot {
         editor: &moved_editor,
-        caret_geometry: Some(&initial_geometry),
-        field_bounds: None,
+        area: Some(caret_at(40.0)),
         sensitivity: FieldSensitivity::Normal,
         scale: WindowScale::new(1.0),
     });
@@ -321,8 +198,7 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
     tracker.on_already_enabled();
     let password_state = compute_ime_state(&ImeFieldSnapshot {
         editor: &moved_editor,
-        caret_geometry: Some(&initial_geometry),
-        field_bounds: None,
+        area: Some(caret_at(40.0)),
         sensitivity: FieldSensitivity::Password,
         scale: WindowScale::new(1.0),
     });
@@ -356,17 +232,10 @@ fn tracker_deduplicates_unchanged_updates_and_sends_minimal_diffs() {
 #[test]
 fn caret_area_follows_the_scale_of_the_window() {
     let editor = sample_editor("hello", 3, 3);
-    let geometry = ImeCaretGeometry::single_line(
-        vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
-        20.0,
-        18.0,
-        ProjectiveTransform::identity(),
-    );
     let state_at = |scale: f64| {
         compute_ime_state(&ImeFieldSnapshot {
             editor: &editor,
-            caret_geometry: Some(&geometry),
-            field_bounds: None,
+            area: Some(caret_at(40.0)),
             sensitivity: FieldSensitivity::Normal,
             scale: WindowScale::new(scale),
         })

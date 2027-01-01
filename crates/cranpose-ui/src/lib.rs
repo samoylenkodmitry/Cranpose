@@ -64,6 +64,7 @@ mod focus_within;
 pub mod font_scale;
 mod gesture_velocity;
 mod held_scroll;
+mod ime_caret_geometry;
 mod indication;
 mod input_activity;
 mod interaction;
@@ -203,6 +204,7 @@ pub use focus_order::{
 };
 pub use focus_within::FocusWithin;
 pub use font_scale::{FontScaleCurve, MAX_FONT_SCALE_KNOTS};
+pub use ime_caret_geometry::ImeCaretGeometry;
 pub use indication::{Indication, IndicationState, local_indication};
 pub use interaction::{
     HoverInteraction, HoverInteractionEnter, HoverInteractionExit, Interaction,
@@ -346,7 +348,7 @@ pub use text::{
     get_cursor_x_for_offset, get_offset_for_position, layout_text, measure_text,
     measure_text_with_options, prepare_text_layout, set_text_fonts,
 };
-pub use text_field_focus::{ImeCaretGeometry, ImeEditorState, ImeLineGeometry, has_focused_field};
+pub use text_field_focus::{ImeEditorState, has_focused_field};
 pub use text_field_input::TextEditingPlatform;
 pub use text_field_modifier_node::{TextFieldElement, TextFieldModifierNode};
 pub use text_field_pan::TextPanResolver;

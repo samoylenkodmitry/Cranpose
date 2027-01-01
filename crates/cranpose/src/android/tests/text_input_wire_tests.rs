@@ -1,15 +1,14 @@
 use cranpose_app_shell::ImeEditorState;
 use cranpose_ui::{
     KeyboardOptions, Rect, TextMenuAction, TextMenuActions, TextMenuMutability, TextMenuPrivacy,
-    TextMenuRequest, text_field_focus::ImeCaretGeometry,
+    TextMenuRequest,
 };
-use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
     AndroidActionMenuOptions, CursorAnchorSnapshot, TEXT_ACTION_COPY, TEXT_ACTION_CUT,
-    TEXT_ACTION_PASTE, TEXT_ACTION_SELECT_ALL, commit_cursor_byte_offset,
-    cursor_anchor_from_geometry, delete_surrounding_code_points_bytes,
-    resolve_composing_cursor_bytes, text_action_from_wire, utf16_offset,
+    TEXT_ACTION_PASTE, TEXT_ACTION_SELECT_ALL, commit_cursor_byte_offset, cursor_anchor,
+    delete_surrounding_code_points_bytes, resolve_composing_cursor_bytes, text_action_from_wire,
+    utf16_offset,
 };
 
 fn editor_state(
@@ -29,46 +28,34 @@ fn editor_state(
 
 #[test]
 fn cursor_anchor_computes_physical_marker_and_composing_span() {
-    let geom = ImeCaretGeometry::single_line(
-        vec![10.0, 22.0, 34.0],
-        100.0,
-        20.0,
-        ProjectiveTransform::identity(),
-    );
-    let state = editor_state("a😀", (5, 5), Some((1, 5)));
-    let snapshot = cursor_anchor_from_geometry(&state, Some(&geom), None, 2.0, (4.0, 8.0))
-        .expect("cursor anchor");
-
-    // Caret after "a😀" (2 chars): x = 34 * 2 - 4 = 64, top = 100 * 2 - 8 = 192, bottom = 232.
+    let caret = Rect {
+        x: 34.0,
+        y: 100.0,
+        width: 2.0,
+        height: 20.0,
+    };
+    let anchor = |composition| {
+        let state = editor_state("a😀", (5, 5), composition);
+        cursor_anchor(&state, caret, 2.0, (4.0, 8.0)).expect("cursor anchor")
+    };
+    // x = 34 * 2 - 4 = 64, top = 100 * 2 - 8 = 192, bottom = 232.
+    let composing = CursorAnchorSnapshot {
+        insertion_x: 64.0,
+        insertion_top: 192.0,
+        insertion_baseline: 192.0 + 40.0 * 0.8,
+        insertion_bottom: 232.0,
+        comp_start_utf16: 1,
+        comp_end_utf16: 3,
+    };
+    assert_eq!(anchor(Some((1, 5))), composing);
     assert_eq!(
-        snapshot,
+        anchor(None),
         CursorAnchorSnapshot {
-            insertion_x: 64.0,
-            insertion_top: 192.0,
-            insertion_baseline: 192.0 + 40.0 * 0.8,
-            insertion_bottom: 232.0,
-            comp_start_utf16: 1,
-            comp_end_utf16: 3,
+            comp_start_utf16: -1,
+            comp_end_utf16: -1,
+            ..composing
         }
     );
-}
-
-#[test]
-fn cursor_anchor_falls_back_to_field_bounds_when_caret_geometry_missing() {
-    let state = editor_state("line1\nline2", (2, 2), None);
-    let bounds = Rect {
-        x: 12.0,
-        y: 40.0,
-        width: 200.0,
-        height: 80.0,
-    };
-    let snapshot = cursor_anchor_from_geometry(&state, None, Some(bounds), 1.5, (0.0, 0.0))
-        .expect("fallback cursor anchor");
-    assert_eq!(snapshot.insertion_x, 18.0);
-    assert_eq!(snapshot.insertion_top, 60.0);
-    assert_eq!(snapshot.insertion_bottom, 180.0);
-    assert_eq!(snapshot.comp_start_utf16, -1);
-    assert_eq!(snapshot.comp_end_utf16, -1);
 }
 
 #[test]

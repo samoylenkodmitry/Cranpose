@@ -7,9 +7,11 @@ use cranpose_ui_graphics::{Point, Rect};
 
 use crate::{
     text::{AnnotatedString, PreparedTextLayout, TextLayoutOptions, TextStyle},
+    text_field_pan::CURSOR_WIDTH,
     text_selection::LineAffinity,
 };
 
+#[derive(Clone)]
 pub(crate) struct FieldLines {
     prepared: Rc<PreparedTextLayout>,
     // The height of a line in the font of the field's style, and the part of
@@ -101,6 +103,46 @@ impl FieldLines {
             (rect.y, rect.height) = self.covered(layout.line_for_vertical_position(middle));
         }
         rects
+    }
+
+    // The part of each line that `range` covers, without its line break: an
+    // empty line as narrow as a caret, and none for a line break alone.
+    pub(crate) fn line_rects(&self, range: Range<usize>) -> impl Iterator<Item = Rect> + '_ {
+        let lines = if range.is_empty() {
+            0..0
+        } else {
+            self.line_at(range.start, LineAffinity::Downstream)
+                ..self.line_at(range.end, LineAffinity::Upstream) + 1
+        };
+        lines.filter_map(move |line| {
+            let layout = self.layout();
+            let held = self.line_range(line);
+            let (starts, ends) = (range.start <= held.start, range.end >= held.end);
+            if range.end <= held.start || (range.start >= held.end && !starts) {
+                return None;
+            }
+            let (from, to) = if starts && ends {
+                (layout.line_left(line), layout.line_right(line))
+            } else {
+                let caret = |at| layout.horizontal_position_on_line(line, at);
+                (
+                    caret(range.start.max(held.start)),
+                    caret(range.end.min(held.end)),
+                )
+            };
+            let (y, height) = self.covered(line);
+            Some(Rect {
+                x: from.min(to),
+                y,
+                width: (to - from).abs().max(CURSOR_WIDTH),
+                height,
+            })
+        })
+    }
+
+    // The offset of the caret nearest to `at`, on the line nearest to it.
+    pub(crate) fn closest_offset(&self, at: Point) -> usize {
+        self.offset_at(self.layout().line_for_vertical_position(at.y), at.x)
     }
 
     // The offset nearest to `x` on `line`.

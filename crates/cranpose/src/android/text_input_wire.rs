@@ -1,8 +1,5 @@
 use cranpose_app_shell::ImeEditorState;
-use cranpose_ui::{
-    Rect, TextMenuAction, TextMenuMutability, TextMenuPrivacy, TextMenuRequest,
-    text_field_focus::ImeCaretGeometry,
-};
+use cranpose_ui::{Rect, TextMenuAction, TextMenuMutability, TextMenuPrivacy, TextMenuRequest};
 
 pub(crate) const TEXT_ACTION_CUT: i32 = 1;
 pub(crate) const TEXT_ACTION_COPY: i32 = 2;
@@ -71,31 +68,20 @@ fn to_f32(value: f64) -> f32 {
     value as f32
 }
 
-pub(crate) fn cursor_anchor_from_geometry(
+// Where `caret` stands on the screen, and the composed part of the text.
+pub(crate) fn cursor_anchor(
     state: &ImeEditorState,
-    geometry: Option<&ImeCaretGeometry>,
-    field_bounds: Option<Rect>,
+    caret: Rect,
     scale: f32,
     offset_px: (f64, f64),
 ) -> Option<CursorAnchorSnapshot> {
     if !scale.is_finite() || scale <= 0.0 || !offset_px.0.is_finite() || !offset_px.1.is_finite() {
         return None;
     }
-    let rect = if let Some(geom) = geometry.filter(|g| !g.caret_xs().is_empty()) {
-        let target = state.selection_end.min(state.text.len());
-        let char_index = state
-            .text
-            .char_indices()
-            .take_while(|(byte, _)| *byte < target)
-            .count();
-        geom.caret_rect(char_index)
-    } else {
-        field_bounds?
-    };
     let scale = f64::from(scale);
-    let insertion_x = to_f32(f64::from(rect.x) * scale - offset_px.0);
-    let insertion_top = to_f32(f64::from(rect.y) * scale - offset_px.1);
-    let insertion_bottom = to_f32(f64::from(rect.y + rect.height) * scale - offset_px.1);
+    let insertion_x = to_f32(f64::from(caret.x) * scale - offset_px.0);
+    let insertion_top = to_f32(f64::from(caret.y) * scale - offset_px.1);
+    let insertion_bottom = to_f32(f64::from(caret.y + caret.height) * scale - offset_px.1);
     let insertion_baseline = insertion_top + (insertion_bottom - insertion_top) * 0.8;
     if ![
         insertion_x,

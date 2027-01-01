@@ -6,7 +6,7 @@ use std::{
 };
 
 use cranpose_ui::{
-    ContentType, ImeEditorState, TextMenuAction, TextMenuActions,
+    ContentType, ImeEditorState, Point, TextMenuAction, TextMenuActions,
     text_input_session::{PlatformTextInputHandler, set_platform_text_input_handler},
     text_menu_session::set_platform_text_menu_handler,
 };
@@ -33,9 +33,9 @@ use super::{
     edit_menu::{EditMenuPolicy, IosTextMenu, native_rect},
     hardware_keys::HardwareKeysView,
     ime_mirror::{
-        DelegateChange, ImeMirrorState, byte_for_point, caret_window_rect, mutate_mirror,
-        range_window_rect, read_caret_geom, read_field_bounds, selection_window_rects,
-        set_keyboard_hiding, shift_utf16, sync_mirror_state, utf16_offset, with_mirror,
+        DelegateChange, ImeMirrorState, byte_for_point, mutate_mirror, range_window_rect,
+        selection_window_rects, set_keyboard_hiding, shift_utf16, sync_mirror_state, utf16_offset,
+        with_mirror,
     },
     input_method_uikit::{ios_capitalization, ios_keyboard_type, ios_return_key},
     scene::{install_keyboard_frame_observer, root_view},
@@ -615,18 +615,14 @@ define_class!(
         #[unsafe(method(firstRectForRange:))]
         fn first_rect_for_range(&self, range: &UITextRange) -> CGRect {
             let (s, e) = TextRange::bounds(range);
-            let geom = read_caret_geom();
-            let bounds = read_field_bounds();
-            with_mirror(|m| range_window_rect(geom.as_ref(), bounds, &m.text, s, e))
+            range_window_rect(s, e)
                 .map_or(CGRect::ZERO, |r| self.view_rect_from_window(native_rect(r)))
         }
 
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect_for_position(&self, position: &UITextPosition) -> CGRect {
-            let geom = read_caret_geom();
-            let bounds = read_field_bounds();
             let byte = TextPosition::offset(position);
-            with_mirror(|m| caret_window_rect(geom.as_ref(), bounds, &m.text, byte))
+            range_window_rect(byte, byte)
                 .map_or(CGRect::ZERO, |r| self.view_rect_from_window(native_rect(r)))
         }
 
@@ -737,14 +733,8 @@ impl KeyInputView {
 
     fn byte_at_view_point(&self, view_point: CGPoint) -> Option<usize> {
         let window_point = self.window_point_from_view(view_point);
-        let geom = read_caret_geom()?;
-        Some(with_mirror(|m| {
-            byte_for_point(
-                &geom,
-                &m.text,
-                (window_point.x as f32, window_point.y as f32),
-            )
-        }))
+        let point = Point::new(window_point.x as f32, window_point.y as f32);
+        with_mirror(|m| byte_for_point(&m.text, point))
     }
 
     fn selection_rects_impl(&self, range: &UITextRange) -> Retained<NSArray<UITextSelectionRect>> {
@@ -752,10 +742,7 @@ impl KeyInputView {
         if s >= e {
             return NSArray::new();
         }
-        let geom = read_caret_geom();
-        let bounds = read_field_bounds();
-        let window_rects =
-            with_mirror(|m| selection_window_rects(geom.as_ref(), bounds, &m.text, s, e));
+        let window_rects = selection_window_rects(s, e);
         let count = window_rects.len();
         if count == 0 {
             return NSArray::new();

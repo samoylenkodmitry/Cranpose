@@ -21,6 +21,7 @@ mod frame_clock_test;
 mod handle_grab_test;
 mod handle_of_left_field_test;
 mod headless_clipboard_test;
+mod ime_caret_geometry_test;
 mod independent_pointer_test;
 mod integration_modifier_tests;
 mod intrinsics_test;
