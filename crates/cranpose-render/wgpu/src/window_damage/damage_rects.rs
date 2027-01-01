@@ -617,16 +617,13 @@ impl Merge<'_> {
     // nearest, or two held rects.
     #[inline(never)]
     fn add(&mut self, rect: DeviceRect) {
-        let rect = rect.snap_out();
-        if self.held.holds(rect) {
-            return;
-        }
         let mut pending = PendingRects::default();
-        self.place(rect, &mut pending);
-        while let Some(piece) = pending.pieces.pop() {
+        let mut next = Some(rect.snap_out());
+        while let Some(piece) = next {
             if !self.held.holds(piece) {
                 self.place(piece, &mut pending);
             }
+            next = pending.pieces.pop();
         }
     }
 
@@ -720,12 +717,14 @@ impl Merge<'_> {
         let part = self.held.rects[usize::from(at)];
         let overlap = overlap_box(part, rect);
         let union = rect.union(part);
-        let uncovered =
-            added_pixels(part, rect) + (overlap.2 - overlap.0) * (overlap.3 - overlap.1);
-        if uncovered < RECT_COST.max(union.width * union.height * OVERLAP_MERGE_SHARE)
+        let area = union.width * union.height;
+        let uncovered = area - part.width * part.height - rect.width * rect.height
+            + (overlap.2 - overlap.0) * (overlap.3 - overlap.1);
+        if uncovered < RECT_COST.max(area * OVERLAP_MERGE_SHARE)
             || pending.splits >= MAX_OVERLAP_SPLITS
         {
-            return OverlapStep::Continue(rect.union(self.take(at, added)));
+            self.take(at, added);
+            return OverlapStep::Continue(union);
         }
         let from_rect = subtract_rect(rect, overlap);
         if from_rect.len == 0 {
@@ -743,16 +742,19 @@ impl Merge<'_> {
         } else {
             (true, from_rect)
         };
-        let extra = &pieces.rects[usize::from(trim_rect)..pieces.len];
         let max_pieces = 1 + usize::from(usize::from(self.held.len) + 1 < MAX_DAMAGE_RECTS);
-        if pieces.len <= max_pieces && pending.pieces.try_extend_from_slice(extra).is_ok() {
+        if pieces.len <= max_pieces
+            && let Some(extra) = pieces.rects.get(usize::from(trim_rect)..pieces.len)
+            && pending.pieces.try_extend_from_slice(extra).is_ok()
+        {
             pending.splits += 1;
             if !trim_rect {
                 self.take(at, added);
             }
             return OverlapStep::Continue(if trim_rect { pieces.rects[0] } else { rect });
         }
-        OverlapStep::Continue(rect.union(self.take(at, added)))
+        self.take(at, added);
+        OverlapStep::Continue(union)
     }
 
     // The two held rects whose bounds add the fewest pixels to theirs, and
