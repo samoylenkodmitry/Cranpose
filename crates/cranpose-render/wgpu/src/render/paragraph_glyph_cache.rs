@@ -252,9 +252,12 @@ impl ParagraphGlyphCache {
             return ParagraphEmitOutcome::Emitted;
         };
         // Resetting the atlas before a retry clears all the slots.
-        let idx = input.slot.filter(|_| self.active > 0);
+        let previous = input.slot.and_then(|i| {
+            let entry = self.entries.get_mut(i)?.as_mut()?;
+            Some((i, entry))
+        });
         let paint_hash = input.keys.paint;
-        if idx.is_none()
+        if previous.is_none()
             && !probe_admits(
                 stage.seen,
                 node_id,
@@ -267,9 +270,7 @@ impl ParagraphGlyphCache {
         }
         let text = (text_draw, input.raster_rect, input.text_scale);
         let draw = (input.kind, scissor, input.viewport);
-        if let Some(i) = idx
-            && let Some(entry) = self.entries[i].as_mut()
-        {
+        let idx = if let Some((i, entry)) = previous {
             entry.run.last_frame.set(stage.frame);
             if entry.paint_hash == paint_hash {
                 let (matched, suffix) =
@@ -294,7 +295,10 @@ impl ParagraphGlyphCache {
                 seen_put(stage.seen, cooldown_tag(node_id, epoch.wrapping_add(1)));
                 return ParagraphEmitOutcome::Fallback;
             }
-        }
+            Some(i)
+        } else {
+            None
+        };
         self.replace_entry(
             (idx, paint_hash, input.keys.run),
             text,

@@ -138,7 +138,7 @@ impl StagedWrites {
         // A small upload still needs one whole chunk. Only larger
         // workloads can give back storage while writes continue.
         if written.max(self.retained_workload) <= STAGING_CHUNK_BYTES {
-            if written == 0 {
+            if written == 0 && self.belt.is_some() {
                 self.belt = None;
             }
             return;
