@@ -108,15 +108,13 @@ fn plain_srgb8_extra(
     layer: &GraphicsLayer,
     spread: InkSpread,
     exact_color: Option<Color>,
-    snap_step: f32,
-) -> Option<Box<TextDrawExtra>> {
-    Some(Box::new(TextDrawExtra {
+) -> Box<TextDrawExtra> {
+    Box::new(TextDrawExtra {
         layer_paint: LayerPaint::of(layer),
         spread,
         exact_color,
         scale: 1.0,
-        snap_step,
-    }))
+    })
 }
 
 #[derive(Clone)]
@@ -125,17 +123,6 @@ struct TextDrawExtra {
     spread: InkSpread,
     exact_color: Option<Color>,
     scale: f32,
-    snap_step: f32,
-}
-
-impl TextDrawExtra {
-    fn is_default(&self) -> bool {
-        self.layer_paint == LayerPaint::NONE
-            && self.spread == InkSpread::default()
-            && self.exact_color.is_none()
-            && self.scale.to_bits() == 1.0f32.to_bits()
-            && self.snap_step.to_bits() == 1.0f32.to_bits()
-    }
 }
 
 pub(crate) struct TextDrawInit {
@@ -198,12 +185,12 @@ impl TextDraw {
             }
             None => Rect::default(),
         };
-        let (snap_origin, snap_step) = match snap_anchor {
+        let snap_origin = match snap_anchor {
             Some(anchor) => {
                 flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
-                (anchor.origin, anchor.device_pixel_step)
+                anchor.origin
             }
-            None => (Point::default(), 1.0),
+            None => Point::default(),
         };
         let (color_rgba8, exact_color) = match paint.color_rgba8() {
             Some(rgba) => (rgba, None),
@@ -211,15 +198,12 @@ impl TextDraw {
         };
         let painted_layer = !std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
             && (layer.alpha.to_bits() != 1.0_f32.to_bits() || layer.color_filter.is_some());
-        let extra = if !painted_layer
-            && paint.spread == InkSpread::default()
-            && exact_color.is_none()
-            && snap_step.to_bits() == 1.0f32.to_bits()
-        {
-            None
-        } else {
-            plain_srgb8_extra(layer, paint.spread, exact_color, snap_step)
-        };
+        let extra =
+            if !painted_layer && paint.spread == InkSpread::default() && exact_color.is_none() {
+                None
+            } else {
+                Some(plain_srgb8_extra(layer, paint.spread, exact_color))
+            };
         Self {
             node_id: node.node_id(),
             string,
@@ -253,12 +237,12 @@ impl TextDraw {
             }
             None => Rect::default(),
         };
-        let (snap_origin, snap_step) = match init.snap_anchor {
+        let snap_origin = match init.snap_anchor {
             Some(anchor) => {
                 flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
-                (anchor.origin, anchor.device_pixel_step)
+                anchor.origin
             }
-            None => (Point::default(), 1.0),
+            None => Point::default(),
         };
         let (color_rgba8, exact_color) = match pack_srgb8_color(init.color) {
             Some(rgba) => (rgba, None),
@@ -268,7 +252,6 @@ impl TextDraw {
             && init.text.spread == InkSpread::default()
             && exact_color.is_none()
             && init.scale.to_bits() == 1.0f32.to_bits()
-            && snap_step.to_bits() == 1.0f32.to_bits()
         {
             None
         } else {
@@ -277,7 +260,6 @@ impl TextDraw {
                 spread: init.text.spread,
                 exact_color,
                 scale: init.scale,
-                snap_step,
             }))
         };
         Self {
@@ -294,24 +276,6 @@ impl TextDraw {
             font_size: init.font_size,
             color_rgba8,
             flags,
-        }
-    }
-
-    fn extra_mut(&mut self) -> &mut TextDrawExtra {
-        self.extra.get_or_insert_with(|| {
-            Box::new(TextDrawExtra {
-                layer_paint: LayerPaint::NONE,
-                spread: InkSpread::default(),
-                exact_color: None,
-                scale: 1.0,
-                snap_step: 1.0,
-            })
-        })
-    }
-
-    fn prune_default_extra(&mut self) {
-        if self.extra.as_deref().is_some_and(TextDrawExtra::is_default) {
-            self.extra = None;
         }
     }
 
@@ -370,10 +334,7 @@ impl TextDraw {
 
     #[inline]
     pub(crate) fn snap_anchor(&self) -> Option<SnapAnchor> {
-        self.has_snap_anchor().then(|| SnapAnchor {
-            origin: self.snap_origin,
-            device_pixel_step: self.extra.as_deref().map_or(1.0, |e| e.snap_step),
-        })
+        self.snap_origin().map(SnapAnchor::rigid)
     }
 
     pub(crate) fn set_snap_anchor(&mut self, anchor: Option<SnapAnchor>) {
@@ -381,20 +342,10 @@ impl TextDraw {
             Some(anchor) => {
                 self.flags |= TEXT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = anchor.origin;
-                if anchor.device_pixel_step.to_bits() != 1.0f32.to_bits() {
-                    self.extra_mut().snap_step = anchor.device_pixel_step;
-                } else if let Some(extra) = self.extra.as_deref_mut() {
-                    extra.snap_step = 1.0;
-                    self.prune_default_extra();
-                }
             }
             None => {
                 self.flags &= !TEXT_FLAG_HAS_SNAP_ANCHOR;
                 self.snap_origin = Point::default();
-                if let Some(extra) = self.extra.as_deref_mut() {
-                    extra.snap_step = 1.0;
-                    self.prune_default_extra();
-                }
             }
         }
     }
@@ -451,12 +402,8 @@ impl TextDraw {
 
     #[cfg(test)]
     pub(crate) fn set_scale(&mut self, scale: f32) {
-        if scale.to_bits() != 1.0f32.to_bits() {
-            self.extra_mut().scale = scale;
-        } else if let Some(extra) = self.extra.as_deref_mut() {
-            extra.scale = 1.0;
-            self.prune_default_extra();
-        }
+        let plain = || plain_srgb8_extra(&GraphicsLayer::DEFAULT, InkSpread::default(), None);
+        self.extra.get_or_insert_with(plain).scale = scale;
     }
 
     // The text laid out in `rect` at `scale` device pixels per logical pixel.
