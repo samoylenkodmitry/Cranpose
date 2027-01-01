@@ -95,6 +95,8 @@ file-picker-web = [
 video-web = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 # Pure-Rust QR code encoding and live camera frame scanning (`qr` module).
 qr = ["dep:rqrr"]
+# Edge-triggered datagram notifications for native socket providers.
+udp-events = ["dep:mio"]
 # Android (SAF) and iOS (UIDocumentPicker) pickers are provided by the cranpose
 # crate's platform backends, which register into `set_platform_file_picker`.
 
@@ -229,6 +231,7 @@ windows = { version = "0.62", features = [
 
 [target."cfg(any(unix, windows))".dependencies]
 directories = "6.0.0"
+mio = { version = "1.2.6", features = ["os-poll", "net"], optional = true }
 socket2 = "0.6"
 
 [dev-dependencies]

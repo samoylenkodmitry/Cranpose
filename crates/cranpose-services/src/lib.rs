@@ -420,6 +420,13 @@ pub use notification_actions::{
     set_notification_categories,
 };
 pub use notification_clip::NotificationClip;
+#[cfg(all(
+    feature = "notifier-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+pub use notifier::desktop_notifier;
 pub use notifier::{
     Notifier, NotifierRef, NotifyRequest, ProvideNotifier, clear_platform_notifier,
     default_notifier, local_notifier, publish_notification_permission,
@@ -518,8 +525,8 @@ pub use share_sheet::{
 pub use sockets::StdSocketProvider;
 pub use sockets::{
     DnsLookup, DnsLookupHandle, SocketError, SocketProvider, SocketProviderRef, TcpConnection,
-    TcpStreamHandle, UdpSocket, UdpSocketHandle, clear_platform_sockets, set_platform_sockets,
-    sockets,
+    TcpStreamHandle, UdpReadListener, UdpSocket, UdpSocketHandle, clear_platform_sockets,
+    set_platform_sockets, sockets,
 };
 pub use speech::{
     SpeechAvailability, SpeechBackend, SpeechBackendRef, SpeechError, SpeechEvent, SpeechObserver,

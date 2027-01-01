@@ -24,6 +24,8 @@ pub(crate) mod incoming;
 pub(crate) mod input;
 pub(crate) mod integration;
 pub(crate) mod lifecycle;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
 #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
 mod linux_screen_capture;
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
