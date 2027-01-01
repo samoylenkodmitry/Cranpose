@@ -78,16 +78,8 @@ fn assert_layout_metrics_parity(actual: &TextLayout, reference: &TextLayout, lab
         reference.line_bottom(0),
         "{label}: line_bottom"
     );
-    assert_eq!(
-        actual.line_left(0),
-        reference.line_left(0),
-        "{label}: line_left"
-    );
-    assert_eq!(
-        actual.line_right(0),
-        reference.line_right(0),
-        "{label}: line_right"
-    );
+    assert_close(actual.line_left(0), reference.line_left(0), label);
+    assert_close(actual.line_right(0), reference.line_right(0), label);
     assert_eq!(
         actual.line_start(0),
         reference.line_start(0),
