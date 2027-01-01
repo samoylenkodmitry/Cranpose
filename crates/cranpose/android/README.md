@@ -147,6 +147,23 @@ playback) and writes `FOREGROUND_SERVICE` with the matching
 `FOREGROUND_SERVICE_*` permission.
 
 Hardware features implied by permissions remain optional in the manifest.
+
+### Permission prompt dismissal
+
+Android can return a negative result for Back. The host records a refusal when
+Android offers a rationale. A later grant clears that history. A first result
+without a rationale leaves the action available for an explicit retry unless
+device policy blocks it. Old refusal flags include dismissals, so the host
+ignores them. A previously blocked permission can therefore need a manual
+visit to Settings after an upgrade.
+
+A device regression uses an app that declares microphone access. Open its
+microphone action before any grant or denial. Dismiss the prompt with Back.
+The action should stop waiting. Reopen the screen. The next tap should show
+the prompt again. The [Android permission flags](https://developer.android.com/about/versions/11/privacy/permissions#dialog-visibility)
+should still omit `USER_SET` and `USER_FIXED`. A separate test installation
+can check two explicit denials on Android 11 or later. The same action should
+then open Settings. A grant must restore the action without relaunching the app.
 Declare mandatory hardware through `Demand`, or add an Android feature name to
 `requiredFeatures`. The plugin checks the final manifest against these choices.
 
