@@ -88,7 +88,6 @@ pub(super) fn create<F: FnMut() + 'static>(
             )
         },
     );
-    shell.set_semantics_enabled(super::accessibility::bridge_enabled());
     shell
         .renderer()
         .set_fresh_fill_limit(ANDROID_FRESH_FILL_LIMIT);

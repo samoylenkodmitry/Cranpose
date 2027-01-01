@@ -527,7 +527,7 @@ composed again when it changes.
 | Platform | Says a reader is on when |
 | --- | --- |
 | iOS | `UIAccessibilityIsVoiceOverRunning()` answers yes, checked on every frame the bridge publishes |
-| Android | touch exploration is on, as TalkBack turns it on; any other enabled service still receives the node tree, but a password manager or an automation service is not a reader |
+| Android | touch exploration is on, as TalkBack turns it on; any other enabled service gets the node tree when it reads, but a password manager or an automation service is not a reader |
 | accesskit | a reader asked for the tree, until it lets go |
 | Web | never: a browser gives a page no such signal |
 
@@ -897,6 +897,14 @@ size of the set.
 
 The shared projection keeps names and control boundaries consistent. Each
 platform still needs its own behavioral checks.
+
+**Android builds the tree for the first read.** An enabled service that never
+reads, such as an automation service, gets the focused control and an event
+for a changed screen. The app builds no tree for it. The first read of a
+service asks the app for the tree and waits for it, for 500 ms at most. The
+app's loop answers between two frames, also while its activity is paused.
+From then on the tree follows the screen. Touch exploration brings the tree
+at once. `crates/cranpose/src/android/reader_tree.rs` holds these rules.
 
 ## Check a screen without a hand
 
