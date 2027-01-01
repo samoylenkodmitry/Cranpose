@@ -80,6 +80,7 @@ where
             run_in_mutable_snapshot(|| self.rotary_scrolled_inner(event)).unwrap_or(false)
         };
         if result {
+            self.shell.app.app_context.notify_input_activity();
             self.mark_dirty();
         }
         log::trace!(

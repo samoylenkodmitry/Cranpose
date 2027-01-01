@@ -31,7 +31,7 @@ where
             };
             if let Some(mut surface) = self.surface(root) {
                 surface.set_pointer_source(PointerSource::Mouse);
-                surface.set_cursor_at_event_time(
+                surface.move_cursor_at_event_time(
                     request.position.x,
                     request.position.y,
                     PointerEventTime {

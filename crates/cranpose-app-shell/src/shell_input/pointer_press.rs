@@ -29,6 +29,7 @@ where
 
     /// Dispatch primary-button down with an already resolved event timestamp.
     pub fn pointer_pressed_at_event_time(&mut self, event_time: PointerEventTime) -> bool {
+        self.shell.app.app_context.notify_input_activity();
         let (cursor_x, cursor_y) = self.surface().cursor;
         if self.inspector_press(cursor_x, cursor_y) {
             return true;

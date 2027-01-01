@@ -65,7 +65,9 @@ pub mod font_scale;
 mod gesture_velocity;
 mod held_scroll;
 mod indication;
+mod input_activity;
 mod interaction;
+pub use input_activity::{InputActivityObserver, observe_input_activity};
 mod key_event;
 mod keyboard_options;
 /// Layout tree, measurement and placement of nodes.
