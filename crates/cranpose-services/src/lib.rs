@@ -491,8 +491,9 @@ pub use purchases::{
 };
 pub use push::{
     PushPayload, PushPlatform, PushProvider, PushProviderRef, PushToken,
-    clear_platform_push_provider, clear_push_payloads, observe_push_payloads, publish_push_payload,
-    push_provider, push_token, request_push_registration, set_platform_push_provider,
+    clear_platform_push_provider, clear_push_payloads, observe_push_payloads,
+    observe_push_token_changes, publish_push_payload, publish_push_token_change, push_provider,
+    push_token, request_push_registration, set_platform_push_provider,
 };
 #[cfg(feature = "qr")]
 pub use qr::{

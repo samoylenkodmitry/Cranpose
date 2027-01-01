@@ -3,7 +3,8 @@
 //! Platform hosts install a [`PushProvider`] with [`set_platform_push_provider`]
 //! and forward received push messages through [`publish_push_payload`]. Payloads
 //! delivered before any observer attaches wait in an inbox and replay to the
-//! first subscriber.
+//! first subscriber. Hosts call [`publish_push_token_change`] when registration
+//! completes or the system replaces or revokes a token.
 
 use std::sync::Arc;
 
@@ -28,12 +29,20 @@ pub enum PushPlatform {
 }
 
 /// Device registration token issued by a remote push transport.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushToken {
     /// Transport that issued this token.
     pub platform: PushPlatform,
     /// Opaque device token string for sending to an application backend.
     pub token: String,
+}
+
+impl std::fmt::Debug for PushToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushToken")
+            .field("platform", &self.platform)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Incoming remote push notification payload delivered by the platform host.
@@ -64,15 +73,18 @@ pub type PushProviderRef = Arc<dyn PushProvider>;
 
 static PLATFORM_PUSH: ServiceRegistry<dyn PushProvider> = ServiceRegistry::new();
 static PUSH_PAYLOADS: Inbox<PushPayload> = Inbox::new("push payload");
+static TOKEN_CHANGES: Inbox<()> = Inbox::new("push registration change");
 
 /// Installs the platform push provider, replacing any previous one.
 pub fn set_platform_push_provider(provider: PushProviderRef) {
     PLATFORM_PUSH.set(provider);
+    publish_push_token_change();
 }
 
 /// Removes any installed platform push provider (tests and teardown).
 pub fn clear_platform_push_provider() {
     PLATFORM_PUSH.clear();
+    publish_push_token_change();
 }
 
 /// Returns the installed platform push provider, if any.
@@ -83,6 +95,21 @@ pub fn push_provider() -> Option<PushProviderRef> {
 /// Returns the current device push token from the installed provider, if any.
 pub fn push_token() -> Option<PushToken> {
     push_provider().and_then(|provider| provider.current_token())
+}
+
+/// Tells live subscribers to read [`push_token`] again. A host calls this after
+/// updating [`PushProvider::current_token`] and releasing any provider lock.
+/// Installing or removing a provider sends this signal automatically.
+pub fn publish_push_token_change() {
+    TOKEN_CHANGES.notify_observers(());
+}
+
+/// Watches for registration changes independently of message delivery.
+/// Subscribe before the initial read of [`push_token`] to cover a change
+/// during startup. No token or old event is queued for a future subscriber.
+/// Drop the returned handle to stop observing.
+pub fn observe_push_token_changes(observer: impl Fn() + Send + Sync + 'static) -> InboxObserver {
+    TOKEN_CHANGES.observe(move |()| observer())
 }
 
 /// Asks the installed platform push provider to register for push delivery.
