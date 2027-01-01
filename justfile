@@ -1162,6 +1162,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/esp32/hot_code_test.py
     python3 scripts/esp32/nightly_test.py
     python3 scripts/esp32/qemu_run_test.py
+    python3 scripts/esp32/release_ab_test.py
     python3 scripts/esp32/sdk_locked_test.py
     python3 benchmarks/compose-vs-cranpose/tests/test_display_state.py
     python3 benchmarks/compose-vs-cranpose/tests/test_adb_recovery.py
@@ -2119,6 +2120,12 @@ liquid-reference-device-run device run results suite architecture="arm64":
 perf-esp32 board output:
     . "$HOME/export-{{esp32_toolchain}}.sh" && scripts/ci/with_host_lock.sh --shared python3 scripts/esp32/nightly.py build --board {{quote(board)}} --output {{quote(output)}}
     python3 scripts/esp32/nightly.py measure --board {{quote(board)}} --output {{quote(output)}}
+
+# Compares main with the last release on a physical ESP32 board, on every
+# screen of the demo. Takes the host lock for the builds alone, as perf-esp32.
+perf-esp32-release board output:
+    . "$HOME/export-{{esp32_toolchain}}.sh" && scripts/ci/with_host_lock.sh --shared python3 scripts/esp32/release_ab.py build --board {{quote(board)}} --output {{quote(output)}}
+    python3 scripts/esp32/release_ab.py measure --board {{quote(board)}} --output {{quote(output)}}
 
 perf-mi-tv output apks:
     scripts/android/mi_tv.sh just perf-measure-frameworks-at {{quote(output)}} {{quote(apks)}} 3
