@@ -125,7 +125,10 @@ fn segmented_lens_base_size(segment_width: f32, height: f32, progress: f32) -> S
 
 enum LiquidSegment {
     /// A label the control draws in its style.
-    Label(SharedText),
+    Label {
+        label: SharedText,
+        modifier: Modifier,
+    },
     /// Content the caller draws, and what accessibility announces for it.
     Content {
         description: String,
@@ -134,9 +137,16 @@ enum LiquidSegment {
 }
 
 impl LiquidSegment {
+    fn modifier(&self) -> Modifier {
+        match self {
+            Self::Label { modifier, .. } => modifier.clone(),
+            Self::Content { .. } => Modifier::empty(),
+        }
+    }
+
     fn description(&self) -> String {
         match self {
-            Self::Label(label) => label.to_string(),
+            Self::Label { label, .. } => label.to_string(),
             Self::Content { description, .. } => description.clone(),
         }
     }
@@ -155,8 +165,16 @@ impl LiquidSegmentedControlScope {
     /// [`LiquidSegmentedStyle`]: the selected one is told apart by weight
     /// and by the selected label color, never by dimming the rest.
     pub fn segment(&self, label: impl Into<String>) {
-        self.segments
-            .push(LiquidSegment::Label(SharedText::from(label.into())));
+        self.segment_with(Modifier::empty(), label);
+    }
+
+    /// A [`segment`](Self::segment) whose cell takes `modifier`, such as a
+    /// test tag.
+    pub fn segment_with(&self, modifier: Modifier, label: impl Into<String>) {
+        self.segments.push(LiquidSegment::Label {
+            label: SharedText::from(label.into()),
+            modifier,
+        });
     }
 
     /// A segment the caller draws.
@@ -579,7 +597,8 @@ fn SegmentCells(row: &SegmentRow) {
     let material_progress = row.material_progress;
     for (index, segment) in row.segments.iter().enumerate() {
         let is_selected = index == row.visual_index;
-        let cell = Modifier::empty()
+        let cell = segment
+            .modifier()
             .size(row.cell)
             .stable_semantics(super::selection::selection_semantics(
                 segment.description(),
@@ -594,7 +613,7 @@ fn SegmentCells(row: &SegmentRow) {
             cell,
             BoxSpec::default().content_alignment(Alignment::CENTER),
             move || match &drawn[index] {
-                LiquidSegment::Label(label) => {
+                LiquidSegment::Label { label, .. } => {
                     labels.show(label, index, is_selected, material_progress);
                 }
                 LiquidSegment::Content { content, .. } => content(is_selected),
