@@ -65,9 +65,14 @@ options through `cargo ndk` and `cargo rustc`:
 - `--icf=all` folds identical functions.
 - `--pack-dyn-relocs=android` packs relocations when the app's `minSdk` is at
   least 23.
-- `--no-eh-frame-hdr` and the release linker script remove unwind sections.
-  Panic hooks retain the panic message and location; native crash stack detail
-  depends on the retained unwind data.
+- `--no-eh-frame-hdr` and a linker script leave out the unwind sections of a
+  library whose profile sets `panic = "abort"`. Panic hooks retain the panic
+  message and location; native crash stack detail depends on the unwind data.
+  A library with C++ code that handles exceptions needs the sections: the
+  plugin finds such code after the link and links once more with them.
+
+[cranpose-build](https://github.com/samoylenkodmitry/cranpose-build) applies the
+same options to a Linux x64 release whose profile also sets `strip = true`.
 
 The application can select size optimization for shader setup crates:
 
