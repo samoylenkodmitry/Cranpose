@@ -634,7 +634,8 @@ windows = { version = "0.62", optional = true, features = [
     "Foundation_Collections",
     "Data_Xml_Dom",
     "UI_Notifications",
-    "Storage",
+    # ApplicationData::LocalFolder returns StorageFolder under this feature.
+    "Storage_Search",
     "System_Power",
     # The playing item in the system media controls (`media_controls`).
     "Media",
