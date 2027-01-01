@@ -77,10 +77,14 @@ impl BrowserViews {
             return;
         }
         let container_slot = &mut self.container;
-        self.views
-            .sync(host, shell.layout_tree(), |id, url, _, bounds, events| {
+        self.views.sync(
+            host,
+            shell.layout_tree(),
+            cranpose_ui::Point::ZERO,
+            |id, url, _, bounds, events| {
                 create_browser_frame(container_slot, canvas, wake, id, url, bounds, events)
-            });
+            },
+        );
         if self.views.is_empty() {
             self.container = None;
         } else if let Some(container) = &mut self.container {

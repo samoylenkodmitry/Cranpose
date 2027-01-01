@@ -13,7 +13,10 @@ use cranpose_ui::{
 use web_time::Instant;
 
 use super::{Due, HostNews, Reach, Reader, ReaderTree};
-use crate::accessibility::{AccessibilitySnapshot, snapshot_if_changed};
+use crate::{
+    accessibility::{AccessibilitySnapshot, snapshot_if_changed},
+    android::accessibility_wire::WindowPixels,
+};
 
 const FIELD_TEXT: &str = "blue";
 
@@ -89,8 +92,13 @@ impl Host {
 
     // What the app sends to its host now.
     fn due(&mut self, reader: Reader, news: HostNews) -> Due {
+        let window = WindowPixels {
+            density: 1.0,
+            left: 0.0,
+            top: 0.0,
+        };
         self.tree
-            .due(&mut self.shell, 1.0, self.now, reader, news)
+            .due(&mut self.shell, window, self.now, reader, news)
             .expect("each control has one identity")
     }
 
