@@ -773,7 +773,7 @@ impl KeyInputView {
             .map(|(index, window_rect)| {
                 let rect = self.view_rect_from_window(native_rect(window_rect));
                 let sel_rect = SelectionRect::make(rect, index == 0, index + 1 == count, mtm);
-                unsafe { Retained::cast_unchecked(sel_rect) }
+                Retained::into_super(sel_rect)
             })
             .collect();
         NSArray::from_retained_slice(&native_rects)
