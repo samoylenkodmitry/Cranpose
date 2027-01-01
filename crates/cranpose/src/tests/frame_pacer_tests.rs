@@ -516,30 +516,33 @@ fn a_launch_whose_frames_grew_longer_holds_two_queued_and_keeps_the_pace_of_its_
 }
 
 // The gauntlet at tier 12 on a Galaxy Tab S7+: once its clocks fall, its frames
-// keep little to spare with one of them queued. No refresh is lost until one
-// frame takes much longer, and then again now and then.
+// keep little to spare with one of them queued. Now and then one takes much
+// longer. One of 36 ms lets the hold of two queued end. One of 38 ms would end
+// more than a quarter of a period after the compositor took it from a queue of
+// one, so it prolongs the hold.
 #[test]
 fn a_launch_whose_frames_keep_little_to_spare_loses_no_refresh_to_a_late_one() {
-    for report in REPORTS {
-        let mut app = AnimatedApp::launch(report);
-        app.refresh();
-        app.work = 8_000_000;
-        app.refreshes(40);
-        app.work = 22_000_000;
-        let mut shown = app.refreshes(16);
-        for _ in 0..HOLD_REFRESHES / 20 {
-            app.work = 36_000_000;
-            shown.push(app.refresh());
+    for (longest, level) in [(36_000_000, Level::Early), (38_000_000, Level::Buffered)] {
+        for report in REPORTS {
+            let mut app = AnimatedApp::launch(report);
+            app.refresh();
+            app.work = 8_000_000;
+            app.refreshes(40);
             app.work = 22_000_000;
-            shown.extend(app.refreshes(39));
+            let mut shown = app.refreshes(16);
+            for _ in 0..HOLD_REFRESHES / 5 {
+                app.work = longest;
+                shown.push(app.refresh());
+                app.work = 22_000_000;
+                shown.extend(app.refreshes(39));
+            }
+            let steps = steps(&shown);
+            assert!(
+                steps.iter().all(|step| *step == 1),
+                "{longest} ns: {steps:?}"
+            );
+            assert_eq!(app.pacer.current_level(), Some(level), "{longest} ns");
         }
-        let steps = steps(&shown);
-        assert!(steps.iter().all(|step| *step == 1), "{steps:?}");
-        assert_eq!(
-            app.pacer.current_level(),
-            Some(Level::Buffered),
-            "late frames keep two queued"
-        );
     }
 }
 
@@ -729,8 +732,10 @@ fn frames_at_two_queued_go_to_one_once_none_came_late_for_a_hold() {
     ] {
         let mut pacer = buffered();
         let hold = LAUNCH_HOLD_NS / VSYNC;
-        let late = margin_run(&mut pacer, STUFFED, hold / 2, margin);
-        let now = margin_run(&mut pacer, late, 1, kept(early - 1));
+        let shown = late_but_shown_ns(VSYNC);
+        let now = margin_run(&mut pacer, STUFFED, 1, kept(early - shown));
+        let late = margin_run(&mut pacer, now, hold / 2, margin);
+        let now = margin_run(&mut pacer, late, 1, kept(early - shown - 1));
         let now = margin_run(&mut pacer, now, hold - 1, margin);
         assert!(now > STUFFED + LAUNCH_HOLD_NS);
         assert_eq!(
@@ -755,15 +760,16 @@ fn frames_that_the_compositor_holds_count_as_queued() {
     for (margin, held, below) in [
         (-9_000_000, 2, Level::Shallow),
         (9_000_000, 1, Level::Shallow),
-        (-9_000_000, 1, Level::Buffered),
+        (-12_000_000, 1, Level::Buffered),
     ] {
         let mut pacer = buffered();
-        for frame in 0..=FIRST_HOLD_NS / VSYNC + 1 {
+        let after_the_hold = (0..=FIRST_HOLD_NS / VSYNC + 1).find_map(|frame| {
             let vsync = STUFFED + frame * VSYNC;
             pacer.record_displayed(&held_by_the_compositor(vsync, margin, held), VSYNC);
-            level(&mut pacer, vsync);
-        }
-        assert_eq!(pacer.current_level(), Some(below), "{margin} {held}");
+            level(&mut pacer, vsync).filter(|level| *level != Level::Buffered)
+        });
+        let level = after_the_hold.unwrap_or(Level::Buffered);
+        assert_eq!(level, below, "{margin} {held}");
     }
 }
 
@@ -982,11 +988,14 @@ fn a_margin_near_the_bound_keeps_the_start_it_has() {
     assert_eq!(level(&mut pacer, vsync), Some(Level::Shallow));
 }
 
-// The same frames with two more presents behind each of them.
+// The same frames, each two and a half periods from its present to the screen.
 fn waiting_run(pacer: &mut FramePacer, start: i64, count: i64, margin_ns: i64) -> i64 {
     for frame in 0..count {
         let mut shown = displayed(start + frame * VSYNC, margin_ns);
-        shown.present.queued_behind = 2;
+        shown.present = ShownPresent {
+            queued_behind: 2,
+            present_returned_ns: shown.shown_ns - VSYNC * 5 / 2,
+        };
         pacer.record_displayed(&shown, VSYNC);
     }
     start + count * VSYNC
@@ -1008,6 +1017,50 @@ fn frames_that_take_two_periods_to_the_screen_start_early_in_a_shorter_queue() {
     let vsync = one_queued_run(&mut pacer, vsync, 2 * ROOM_FRAMES, -4_000_000);
     assert_eq!(pacer.current_level(), Some(Level::Early));
     assert_eq!(slot_opens_before(&pacer, vsync + VSYNC), 6);
+}
+
+// Shows frames that start early with one queued. Each takes `way_ns` from its
+// present to the screen and keeps `margin_ns`. Returns whether every slot got
+// its frame.
+fn early_run(way_ns: i64, margin_ns: i64) -> (bool, FramePacer) {
+    let mut pacer = shallow();
+    let mut vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, ROOM_FRAMES, -4_000_000);
+    assert_eq!(pacer.current_level(), Some(Level::Early));
+    let mut all_started = true;
+    for _ in 0..4 * DRAIN_FRAMES {
+        let mut shown = displayed(vsync, margin_ns);
+        shown.present = ShownPresent {
+            queued_behind: usize::try_from(way_ns / VSYNC).expect("a few presents"),
+            present_returned_ns: vsync - way_ns,
+        };
+        pacer.record_displayed(&shown, VSYNC);
+        vsync += VSYNC;
+        all_started &= begin_at(&mut pacer, vsync);
+    }
+    (all_started, pacer)
+}
+
+// The gauntlet with one frame queued that starts early. On the Mi TV Stick its
+// GPU ends 35 ms after the present, and 5 ms less without the sooner start. On a
+// Mate 20 X it ends after 27 ms. A slot given up there lost a refresh 16 times of
+// 16, and on the Stick 6 times of 6.
+#[test]
+fn early_frames_that_wait_for_nothing_give_up_no_slot() {
+    for (way, margin) in [(35_000_000, -300_000), (37_000_000, 10_000_000)] {
+        let (all_started, pacer) = early_run(way, margin);
+        assert!(all_started, "{way} ns to the screen");
+        assert_eq!(pacer.current_level(), Some(Level::Early));
+    }
+}
+
+// Some launches of it on the Stick leave a frame more in the queue, for which the
+// GPU has no time yet. None of 17 slots given up there lost a refresh.
+#[test]
+fn an_early_frame_that_waits_for_the_gpu_or_for_the_compositor_leaves_the_queue() {
+    for (way, margin) in [(42_300_000, -700_000), (52_000_000, VSYNC)] {
+        let (all_started, _) = early_run(way, margin);
+        assert!(!all_started, "{way} ns to the screen");
+    }
 }
 
 #[test]

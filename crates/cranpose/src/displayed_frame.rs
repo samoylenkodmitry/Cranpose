@@ -68,13 +68,17 @@ pub(crate) struct DisplayedFrame {
 }
 
 impl DisplayedFrame {
+    // How long after the present returned the GPU was done with the frame.
+    pub(crate) fn gpu_ns(&self) -> i64 {
+        self.shown_ns - self.margin_ns - self.present.present_returned_ns
+    }
+
     // How much later the frame could have been without a refresh lost: its
     // margin, and a period for each frame that the compositor holds between
     // its latch and the display. The time from the present to the display less
     // the margin tells those from `held_from_ns` on.
     fn spare_ns(&self, held_from_ns: i64, vsync_period_ns: i64) -> i64 {
-        let passed_ns = self.shown_ns - self.present.present_returned_ns - self.margin_ns;
-        let over_ns = (passed_ns - held_from_ns).max(0);
+        let over_ns = (self.gpu_ns() - held_from_ns).max(0);
         let held = (over_ns + vsync_period_ns - 1)
             .checked_div(vsync_period_ns)
             .unwrap_or(0);
