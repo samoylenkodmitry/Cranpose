@@ -646,13 +646,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let layout = self.renderer.scene_uniform_layout();
         let shaded = match &surface.material {
             Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
-                let values = shaded_uniforms((&surface.transform, shaded), (view.eye, space))?;
+                let values = shaded_uniforms((&surface.transform, shaded), (view.eye, space));
                 Some(self.recorder.upload_uniform(
                     UploadAllocatorId::SceneShaded,
                     scene_shaded_uniform_spec(),
                     &self.renderer.device,
                     layout,
-                    bytemuck::bytes_of(&values),
+                    bytemuck::bytes_of(values.as_ref()?),
                 ))
             }
             _ => None,
@@ -698,13 +698,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         source_region(&held.surface, held.mesh().content),
                     ),
                     (view.page, view.eye, space),
-                )?;
+                );
                 self.recorder.upload_uniform(
                     UploadAllocatorId::SceneVolume,
                     scene_volume_uniform_spec(),
                     &self.renderer.device,
                     layout,
-                    bytemuck::bytes_of(&uniforms),
+                    bytemuck::bytes_of(uniforms.as_ref()?),
                 )
             }
             material => {
@@ -718,7 +718,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     backdrop_region: view.backdrop_region,
                     space,
                 };
-                let uniforms = surface_uniforms(scene, &shading, (view.page, view.eye))?;
+                let uniforms = surface_uniforms(scene, &shading, (view.page, view.eye));
+                let uniforms = uniforms.as_ref()?;
                 if let Some(mp) = mask_page {
                     let mask_u = uniforms.for_page(scene, &surface.transform, mp);
                     mask_uniform = Some(self.recorder.upload_uniform(
@@ -734,7 +735,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     scene_surface_uniform_spec(),
                     &self.renderer.device,
                     layout,
-                    bytemuck::bytes_of(&uniforms),
+                    bytemuck::bytes_of(uniforms),
                 )
             }
         };
