@@ -47,7 +47,7 @@ fn selection_rects_follow_wrapped_visual_lines() {
     let line_height = crate::text::measure_text(&text, &style).line_height;
     let lines = FieldLines::of(&text, &style, Some(30.0));
 
-    let rects = lines.range_rects(6..8);
+    let rects = lines.range_rects(6..8, 0.0..300.0);
     assert_eq!(rects.len(), 1, "one visual line touched, got {rects:?}");
     assert_eq!(
         rects[0].y,
@@ -56,7 +56,7 @@ fn selection_rects_follow_wrapped_visual_lines() {
     );
     assert!(rects[0].width > 0.0);
 
-    let spanning = lines.range_rects(0..5);
+    let spanning = lines.range_rects(0..5, 0.0..300.0);
     assert_eq!(spanning.len(), 2, "wrapped line spans two visual rows");
     assert_eq!(spanning[0].y, 0.0);
     assert_eq!(spanning[1].y, line_height);

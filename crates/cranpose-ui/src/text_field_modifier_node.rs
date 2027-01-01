@@ -706,7 +706,9 @@ impl DrawModifierNode for TextFieldModifierNode {
 
                     let lines =
                         FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
-                    for line_rect in lines.range_rects(comp_start..comp_end) {
+                    for line_rect in
+                        lines.range_rects(comp_start..comp_end, pan.y..pan.y + viewport.height)
+                    {
                         let underline_rect = Rect {
                             x: line_rect.x - pan.x,
                             y: line_rect.y - pan.y + line_rect.height - underline_height,
@@ -768,7 +770,10 @@ impl DrawModifierNode for TextFieldModifierNode {
             let clip_bounds = Rect::from_size(viewport);
 
             let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
-            for sel_rect in lines.range_rects(selection_start..selection_end) {
+            for sel_rect in lines.range_rects(
+                selection_start..selection_end,
+                pan.y..pan.y + viewport.height,
+            ) {
                 let sel_rect = Rect {
                     x: sel_rect.x - pan.x,
                     y: sel_rect.y - pan.y,

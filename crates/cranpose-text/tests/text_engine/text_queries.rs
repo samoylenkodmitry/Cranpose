@@ -193,6 +193,84 @@ fn a_selection_takes_a_rectangle_per_line_and_per_direction() {
     assert_eq!(rects.len(), 2, "{rects:?}");
 }
 
+// The width of each line of a selection is the sum of its characters'.
+#[test]
+fn a_selection_is_as_wide_as_its_characters() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(ARABIC_VF)]);
+    let family = FontFamily::Default;
+    for (text, align, width, letter_spacing) in [
+        (TEXT, TextAlign::Start, 150.0, None),
+        (TEXT, TextAlign::Justify, 150.0, None),
+        (TEXT, TextAlign::Justify, 150.0, Some(1.5)),
+        ("one\n\ntwo three", TextAlign::Center, 80.0, None),
+        (
+            "abc مرحبا def مرحبا",
+            TextAlign::Start,
+            f32::INFINITY,
+            Some(0.7),
+        ),
+        ("مرحبا abc مرحبا بالعالم 123", TextAlign::End, 90.0, None),
+    ] {
+        let spaced = ShapingSpan {
+            letter_spacing,
+            ..span(0..text.len(), &family, 400)
+        };
+        let laid = layout(&resolver, text, &[spaced], align, width);
+        let offsets: Vec<usize> = (0..=text.len())
+            .filter(|at| text.is_char_boundary(*at))
+            .collect();
+        let covered = |start: usize, end: usize| {
+            let mut rects: Vec<Rect> = Vec::new();
+            laid.selection_rects(start, end, &mut rects);
+            let mut lines = vec![0.0; laid.line_count()];
+            for rect in rects {
+                lines[laid.line_for_vertical_position(rect.y + 1.0)] += rect.width;
+            }
+            lines
+        };
+        for (first, &start) in offsets.iter().enumerate() {
+            let mut sum = vec![0.0; laid.line_count()];
+            for pair in offsets[first..].windows(2) {
+                for (line, width) in sum.iter_mut().zip(covered(pair[0], pair[1])) {
+                    *line += width;
+                }
+                let whole = covered(start, pair[1]);
+                assert!(
+                    whole.iter().zip(&sum).all(|(a, b)| close(*a, *b)),
+                    "{start}..{} of {text:?}: {whole:?} against {sum:?}",
+                    pair[1]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_caret_stands_at_the_edges_of_the_characters_beside_it() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(ARABIC_VF)]);
+    for (text, align, width, right_to_left) in [
+        (TEXT, TextAlign::Start, 150.0, false),
+        (TEXT, TextAlign::Justify, 150.0, false),
+        ("مرحبا بالعالم", TextAlign::Start, 400.0, true),
+    ] {
+        let laid = plain(&resolver, text, align, width);
+        for (offset, character) in text.char_indices() {
+            let line = laid.line_for_offset(offset);
+            let glyph = laid.bounding_box(offset);
+            let (left, right) = (glyph.x, glyph.x + glyph.width);
+            let (before, after) = if right_to_left {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let caret = |at| laid.horizontal_position_on_line(line, at);
+            let end = offset + character.len_utf8();
+            assert!(close(caret(offset), before), "before {offset} of {text:?}");
+            assert!(close(caret(end), after), "after {offset} of {text:?}");
+        }
+    }
+}
+
 #[test]
 fn the_word_around_an_offset_runs_between_word_boundaries() {
     let text = "Hello, wide world";

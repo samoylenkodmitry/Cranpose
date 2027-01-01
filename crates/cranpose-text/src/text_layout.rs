@@ -167,6 +167,17 @@ impl LineRun {
         self.left() + self.width + self.word_spacing * f32::from(self.spaces)
     }
 
+    // Whether the text from `start` to `end` holds all of the run, whose first
+    // and last cluster then reach from `left` to `right`.
+    fn is_whole_in(&self, start: usize, end: usize) -> bool {
+        let (first, last) = (self.text.start(), self.text.end());
+        start <= first
+            && last <= end
+            && start < last
+            && first < end
+            && self.glyphs.start() < self.glyphs.end()
+    }
+
     // Pixels per design unit of `face`, the run's typeface.
     fn scale(&self, face: &Typeface) -> f32 {
         self.size / f32::from(face.units_per_em())
@@ -833,14 +844,22 @@ impl TextLayout {
     /// there.
     pub fn selection_rects(&self, start: usize, end: usize, rects: &mut Vec<Rect>) {
         let width = self.width;
-        for line_index in 0..self.body.lines.len() {
+        for line_index in self.line_for_offset(start)..self.body.lines.len() {
             let line = self.body.line(line_index);
-            if line.text.end() <= start || line.text.start() >= end {
+            if line.text.start() >= end {
+                break;
+            }
+            if line.text.end() <= start {
                 continue;
             }
             let mut open: Option<(f32, f32)> = None;
             let runs = self.body.line_runs(line_index);
             for run in runs.iter() {
+                if run.is_whole_in(start, end) {
+                    let from = open.map_or_else(|| run.left(), |(from, _)| from);
+                    open = Some((from, run.right()));
+                    continue;
+                }
                 for (left, cluster, cluster_end) in run.cluster_spans(self.body.run_glyphs(run)) {
                     let x = run.left() + left;
                     let covered = cluster.offset < end && cluster_end > start;
@@ -887,16 +906,22 @@ impl TextLayout {
 
     // The caret x of `offset` inside `run`, from the line's left edge.
     fn caret_in_run(&self, run: &LineRun, offset: usize) -> f32 {
+        if run.is_whole_in(0, offset) {
+            return if run.level.is_rtl() {
+                run.left()
+            } else {
+                run.right()
+            };
+        }
         let (glyphs, face) = self.body.run_glyphs(run);
-        let before: f32 = run
-            .clusters(glyphs, face)
-            .filter(|cluster| cluster.offset < offset)
-            .map(|cluster| cluster.width)
-            .sum();
+        let clusters = run.clusters(glyphs, face);
+        let width = |cluster: Cluster| cluster.width;
         if run.level.is_rtl() {
-            run.right() - before
+            let before = clusters.skip_while(|cluster| cluster.offset >= offset);
+            run.right() - before.map(width).sum::<f32>()
         } else {
-            run.left() + before
+            let before = clusters.take_while(|cluster| cluster.offset < offset);
+            run.left() + before.map(width).sum::<f32>()
         }
     }
 

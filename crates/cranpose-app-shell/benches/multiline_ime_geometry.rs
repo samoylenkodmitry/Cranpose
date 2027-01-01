@@ -8,7 +8,7 @@ use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, remember, rememberMutableStateOf};
-use cranpose_foundation::text::{TextFieldLineLimits, TextFieldState};
+use cranpose_foundation::text::{TextFieldBuffer, TextFieldLineLimits, TextFieldState};
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, Box, BoxSpec, Column, ColumnSpec,
     FocusRequester, Modifier, Size,
@@ -30,6 +30,8 @@ enum BenchMode {
     Edit,
     // The wheel moves the text of the field up and down.
     Pan,
+    // The same with all of the text selected.
+    PanSelected,
 }
 
 struct BenchArgs {
@@ -57,6 +59,8 @@ impl BenchArgs {
                 out.mode = BenchMode::Edit;
             } else if arg == "--case=pan" {
                 out.mode = BenchMode::Pan;
+            } else if arg == "--case=pan_selected" {
+                out.mode = BenchMode::PanSelected;
             } else if arg == "--one-line" {
                 out.one_line = true;
             } else if let Some(n) = arg.strip_prefix("--warmup=") {
@@ -129,8 +133,15 @@ fn step_once(
     mode: BenchMode,
     step: usize,
 ) {
-    if mode == BenchMode::Pan {
-        let lines = if step % 32 < 16 { 24.0 } else { -24.0 };
+    // The caret shows before the first step: at the end of the text, and at its
+    // start once all of it is selected.
+    let away = match mode {
+        BenchMode::Pan => 24.0,
+        BenchMode::PanSelected => -24.0,
+        BenchMode::Redraw | BenchMode::Edit => 0.0,
+    };
+    if away != 0.0 {
+        let lines = if step % 32 < 16 { away } else { -away };
         assert!(
             shell.pointer_scrolled(0.0, lines),
             "the field takes the wheel"
@@ -138,7 +149,7 @@ fn step_once(
     }
     shell.app_context().enter(|| match mode {
         BenchMode::Redraw => tick.set(step),
-        BenchMode::Pan => {}
+        BenchMode::Pan | BenchMode::PanSelected => {}
         BenchMode::Edit => {
             field.edit(|buffer| {
                 let len = buffer.len();
@@ -194,6 +205,12 @@ fn main() {
     let _hovered: bool = shell.set_cursor(200.0, 300.0);
     let tick = tick_slot.get().expect("tick state captured");
     let field = state_slot.get().expect("field state captured");
+    if args.mode == BenchMode::PanSelected {
+        shell.app_context().enter(|| {
+            field.edit(TextFieldBuffer::select_all);
+        });
+        shell.update();
+    }
     let PhaseCalls {
         stats: started,
         realloc_kept: start_kept,
@@ -236,6 +253,7 @@ fn main() {
             BenchMode::Redraw => "redraw",
             BenchMode::Edit => "edit",
             BenchMode::Pan => "pan",
+            BenchMode::PanSelected => "pan_selected",
         };
         println!(
             "{{\"benchmark\":\"multiline_ime_geometry\",\"case\":\"{mode}\",\"lines\":{},\"frames\":{},\"allocations\":{},\"reallocations\":{},\"deallocations\":{},\"elapsed_ns\":{elapsed},\"ns_per_frame\":{}}}",
