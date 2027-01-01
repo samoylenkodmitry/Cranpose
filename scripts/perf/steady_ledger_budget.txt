@@ -14,6 +14,7 @@
 # `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
 # its wall of tiles on six ring meshes that turn and grow every frame,
 # `plain_fills` 240 bars without round corners whose heights change every frame,
+# `disc_edges` a piece of the edge of each of four discs 80,000 pixels wide,
 # `wall` a clock above 96 tiles that hold still.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
@@ -291,6 +292,9 @@
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
+# The disc_edges rows come from one hosted A/B (run 53075324944) at the
+# commit that adds them on main 90a39b36a; the spreads are those of
+# plain_fills, a row of the same binary.
 # The plain_fills rows come from one hosted A/B (run 51556884004) on
 # main cadd325f0, with the same spreads.
 # The wall rows come from one hosted A/B (run 51609029911) at the commit that
@@ -739,6 +743,13 @@ plain_fills      copied                      57196          0
 plain_fills      realloc_bytes                   0          0
 plain_fills      instructions           3763052.00       9.65
 plain_fills-rgba instructions           4435164.00       9.65
+disc_edges       malloc                       0.00       0.00
+disc_edges       realloc                      0.00       0.00
+disc_edges       live                         0.00       0.00
+disc_edges       copied                        616          0
+disc_edges       realloc_bytes                   0          0
+disc_edges       instructions            602137.00       9.65
+disc_edges-rgba  instructions            601731.00       9.65
 wall             malloc                       2.02       0.00
 wall             realloc                      1.00       0.00
 wall             live                         0.00       0.00

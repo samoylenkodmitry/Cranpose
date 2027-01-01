@@ -6,10 +6,7 @@ use cranpose_ui::text::{AnnotatedString, TextStyle, font::FontWeight};
 use cranpose_ui_graphics::{CornerRadii, Size};
 
 use super::*;
-use crate::{
-    scene::TextDraw,
-    shadow::{RoundedBox, ShadowDraw},
-};
+use crate::{rounded_box::RoundedBox, scene::TextDraw, shadow::ShadowDraw};
 
 fn text_draw() -> TextDraw {
     TextDraw {
@@ -47,11 +44,11 @@ fn shadow_draw() -> ShadowDraw {
 }
 
 fn text_key(draw: TextDraw) -> u64 {
-    Canonical::Text(draw).key()
+    Canonical::Text(draw).key(&[])
 }
 
 fn shadow_key(draw: ShadowDraw) -> u64 {
-    Canonical::Shadow(draw).key()
+    Canonical::Shadow(draw).key(&[])
 }
 
 // Asserts every key differs from every other.

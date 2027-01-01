@@ -175,7 +175,7 @@ readonly LAYOUTS=(
     "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
 )
 # The screens of the framebuffer_frame bench that get a row.
-readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
+readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills disc_edges wall)
 # The layouts whose start gets a row of its own, a layout node.
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
