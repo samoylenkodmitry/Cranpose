@@ -483,15 +483,13 @@ class CranposeAndroidPlugin : Plugin<Project> {
                 }
                 stagedDeclarations.mkdirs()
                 val api = cranpose.androidApiLevel.orNull
-                val linkArguments = REQUIRED_LINK_ARGUMENTS + if (debug) {
-                    emptyList()
-                } else {
-                    val unwindTableDiscard = File(temporaryDir, "discard-unwind-tables.ld")
-                    unwindTableDiscard.writeText(DISCARD_UNWIND_TABLES)
-                    releaseLinkArguments(api, unwindTableDiscard)
-                }
+                val linkArguments = REQUIRED_LINK_ARGUMENTS + if (debug) emptyList() else releaseLinkArguments(api)
                 val defaultFeatures = cranpose.defaultFeatures.get()
                 val environment = cranpose.environment.get().filterKeys { it != CAPABILITIES_DIR_VARIABLE }
+                val cargoSettings = listOf(".cargo/config.toml", "Cargo.toml")
+                    .map { File(workspace, it) }.filter { it.isFile }.map { it.readText() }
+                val abortsOnPanic = !debug &&
+                    panicAborts(profile, cargoSettings) { environment[it] ?: System.getenv(it) }
                 for (pass in groups) {
                     for (abi in pass.abis) {
                         val configuration = listOf(
@@ -518,10 +516,8 @@ class CranposeAndroidPlugin : Plugin<Project> {
                         if (pass.features.isNotEmpty()) {
                             arguments += listOf("--features", pass.features.joinToString(","))
                         }
-                        if (linkArguments.isNotEmpty()) {
-                            arguments += "--"
-                            arguments += linkArguments.flatMap { listOf("-C", "link-arg=$it") }
-                        }
+                        arguments += "--"
+                        arguments += linkArguments.flatMap { listOf("-C", "link-arg=$it") }
                         logger.lifecycle(
                             "cranpose: building $cargoPackage for $abi " +
                                 "with the $profile profile and ${pass.features.joinToString(",")}"
@@ -536,15 +532,37 @@ class CranposeAndroidPlugin : Plugin<Project> {
                         } else {
                             null
                         }
-                        execOperations.exec {
-                            workingDir = workspace
-                            commandLine(listOf("cargo") + arguments)
-                            environment(environment)
-                            if (resolvedNdk != null) {
-                                environment("ANDROID_NDK_HOME", resolvedNdk.absolutePath)
+                        val tables = UnwindTables(
+                            discardScript = File(temporaryDir, "discard-unwind-tables.ld"),
+                            needed = File(declarations, "needs-unwind-tables"),
+                            abortsOnPanic = abortsOnPanic,
+                        )
+                        do {
+                            val discarded = tables.discarded
+                            val errors = Overheard(System.err)
+                            val result = execOperations.exec {
+                                workingDir = workspace
+                                commandLine(
+                                    listOf("cargo") + arguments +
+                                        tables.linkArguments().flatMap { listOf("-C", "link-arg=$it") }
+                                )
+                                environment(environment)
+                                if (resolvedNdk != null) {
+                                    environment("ANDROID_NDK_HOME", resolvedNdk.absolutePath)
+                                }
+                                environment(CAPABILITIES_DIR_VARIABLE, declarations.absolutePath)
+                                errorOutput = errors
+                                isIgnoreExitValue = true
                             }
-                            environment(CAPABILITIES_DIR_VARIABLE, declarations.absolutePath)
-                        }
+                            val libraries = File(nativeOutput, abi).listFiles().orEmpty()
+                                .filter { it.extension == "so" && it.name != CPP_RUNTIME }
+                            val again = discarded && tables.wereNeeded(errors.toString(), libraries)
+                            if (again) {
+                                logger.lifecycle("cranpose: linking again with unwind tables, for C++ exceptions")
+                            } else {
+                                result.assertNormalExitValue()
+                            }
+                        } while (again)
                         val declaration = File(declarations, "$cargoPackage-capabilities.json")
                         if (declaration.isFile) {
                             declaration.copyTo(File(stagedDeclarations, "$abi.json"), overwrite = true)
@@ -593,13 +611,12 @@ class CranposeAndroidPlugin : Plugin<Project> {
     /**
      * What a release library is linked with, passed to the final crate alone
      * so an application's own rustflags still apply: identical functions
-     * folded into one (Rust promises no function a unique address), no unwind
-     * tables (release builds abort on panic, so nothing unwinds), and, on
+     * folded into one (Rust promises no function a unique address), and, on
      * Android 6.0 and later, which read them, relocations in Android's packed
-     * format.
+     * format. [UnwindTables] adds what leaves the unwind tables out.
      */
-    private fun releaseLinkArguments(api: Int?, unwindTableDiscard: File): List<String> =
-        listOf("-Wl,--icf=all", "-Wl,--no-eh-frame-hdr", "-T${unwindTableDiscard.absolutePath}") +
+    private fun releaseLinkArguments(api: Int?): List<String> =
+        listOf("-Wl,--icf=all") +
             listOfNotNull("-Wl,--pack-dyn-relocs=android".takeIf { api != null && api >= PACKED_RELOCATIONS_MIN_API })
 
     private companion object {
@@ -612,18 +629,8 @@ class CranposeAndroidPlugin : Plugin<Project> {
          */
         val REQUIRED_LINK_ARGUMENTS = listOf("-Wl,-z,defs")
 
-        /**
-         * Linker script dropping every unwind table, the prebuilt standard
-         * library's included, which a codegen flag on the final crate cannot
-         * reach. `INSERT` keeps the default layout.
-         */
-        const val DISCARD_UNWIND_TABLES = """SECTIONS {
-  /DISCARD/ : {
-    *(.eh_frame) *(.gcc_except_table .gcc_except_table.*)
-    *(.ARM.exidx .ARM.exidx.*) *(.ARM.extab .ARM.extab.*)
-  }
-} INSERT AFTER .text;
-"""
+        /** The NDK's C++ runtime, which `cargo ndk` puts beside the libraries that load it. */
+        const val CPP_RUNTIME = "libc++_shared.so"
 
         /** The first Android release whose loader reads packed relocations. */
         const val PACKED_RELOCATIONS_MIN_API = 23
