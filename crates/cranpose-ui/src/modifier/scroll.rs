@@ -29,6 +29,7 @@ use crate::{
     draggable::ScrollableState,
     fling_animation::{FlingAnimation, MIN_FLING_VELOCITY, SettleAnimation, fling_rest_position},
     gesture_velocity::GestureVelocity,
+    layout_direction::composed_right_to_left,
     scroll::{
         ScrollElement, ScrollMotionContext, ScrollMotionContextKey, ScrollState,
         scroll_motion_context_for_key,
@@ -444,10 +445,12 @@ impl Modifier {
     ///
     /// # Arguments
     /// * `state` - The ScrollState to control scroll position
-    /// * `reverse_scrolling` - If true, reverses the scroll direction in layout.
-    ///   Note: This affects how scroll offset is applied to content (via `ScrollNode`),
-    ///   NOT the drag direction. Drag gestures always follow natural touch semantics:
-    ///   drag right = scroll left (content moves right under finger).
+    /// * `reverse_scrolling` - If true, position 0 shows the end of the content
+    ///   and the position grows toward its start.
+    ///
+    /// In a right-to-left layout position 0 shows the right edge of the
+    /// content, where a row starts. The content follows the finger and the
+    /// wheel in each case.
     ///
     /// # Example
     /// ```text
@@ -471,10 +474,9 @@ impl Modifier {
     ///
     /// # Arguments
     /// * `state` - The ScrollState to control scroll position
-    /// * `reverse_scrolling` - If true, reverses the scroll direction in layout.
-    ///   Note: This affects how scroll offset is applied to content (via `ScrollNode`),
-    ///   NOT the drag direction. Drag gestures always follow natural touch semantics:
-    ///   drag down = scroll up (content moves down under finger).
+    /// * `reverse_scrolling` - If true, position 0 shows the end of the content
+    ///   and the position grows toward its start. The content follows the
+    ///   finger and the wheel in both cases.
     pub fn vertical_scroll(self, state: ScrollState, reverse_scrolling: bool) -> Self {
         self.then(scroll_impl(
             state,
@@ -644,10 +646,13 @@ fn scroll_impl(
     gestures: ScrollGestures,
     content_padding: (f32, f32),
 ) -> Modifier {
+    // Whether position 0 is at the right or the bottom edge, as a row of a
+    // right-to-left layout has it.
+    let from_far_edge = reverse_scrolling ^ (!axis.is_vertical() && composed_right_to_left());
     let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::ScrollState {
         state_id: state.id(),
         axis,
-        reverse_scrolling,
+        reverse_scrolling: from_far_edge,
     });
     motion_context
         .observe_activity(|| Box::new(move |active| state.set_scroll_in_progress(active)));
@@ -657,18 +662,18 @@ fn scroll_impl(
         ScrollGestures::Disabled => Some(Rc::new(|| false)),
     };
     let pointer_input = nested_drag_gesture_input(
-        (state.id(), axis),
+        (state.id(), axis, from_far_edge),
         DragGesture {
             target: state,
             axis,
-            reverse_input: false,
+            reverse_input: from_far_edge,
             motion_context: motion_context.clone(),
             guard,
         },
     );
 
     let overscroll = motion_context.overscroll();
-    let element = ScrollElement::new(state, overscroll.clone(), axis, reverse_scrolling);
+    let element = ScrollElement::new(state, overscroll.clone(), axis, from_far_edge);
     let layout_modifier =
         Modifier::with_element(element).with_inspector_metadata(inspector_metadata(
             if axis.is_vertical() {
@@ -702,7 +707,7 @@ fn scroll_impl(
         .semantics(scroll_semantics(
             state,
             axis,
-            reverse_scrolling,
+            from_far_edge,
             content_padding,
         ))
 }

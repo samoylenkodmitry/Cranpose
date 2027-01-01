@@ -23,7 +23,7 @@ use crate::{
     composable,
     modifier::Modifier,
     scroll::{ScrollMetrics, ScrollState},
-    scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag, thumb_geometry},
+    scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag},
     widgets::{Box, BoxSpec, Canvas},
 };
 
@@ -52,7 +52,6 @@ const LAZY_DIRECT_DRAG_LIMIT: f32 = 1500.0;
 
 struct LazyScrollSnapshot {
     metrics: ScrollMetrics,
-    reverse_layout: bool,
     total_items: usize,
     pitch: f32,
 }
@@ -73,8 +72,8 @@ fn lazy_scroll_snapshot(info: &LazyListLayoutInfo) -> LazyScrollSnapshot {
                 offset: 0.0,
                 max_offset: 0.0,
                 viewport_extent: viewport,
+                reverse_scrolling: info.reverse_scrolling,
             },
-            reverse_layout: info.reverse_layout,
             total_items: info.total_items_count,
             pitch: 1.0,
         };
@@ -110,8 +109,8 @@ fn lazy_scroll_snapshot(info: &LazyListLayoutInfo) -> LazyScrollSnapshot {
             offset,
             max_offset,
             viewport_extent: viewport,
+            reverse_scrolling: info.reverse_scrolling,
         },
-        reverse_layout: info.reverse_layout,
         total_items: info.total_items_count,
         pitch,
     }
@@ -121,33 +120,19 @@ fn adapter_thumb(
     adapter: &ScrollbarAdapter,
     bounds: ThumbBounds,
     reactive: bool,
-) -> Option<(ThumbGeometry, ScrollMetrics, bool)> {
-    match adapter {
-        ScrollbarAdapter::Scroll(state) => {
-            let metrics = state.metrics();
-            let geometry = metrics.thumb(bounds)?;
-            Some((geometry, metrics, false))
-        }
+) -> Option<(ThumbGeometry, ScrollMetrics)> {
+    let metrics = match adapter {
+        ScrollbarAdapter::Scroll(state) => state.metrics(),
         ScrollbarAdapter::LazyList(state) => {
             let snap = if reactive {
                 state.with_layout_info(lazy_scroll_snapshot)?
             } else {
                 state.with_layout_info_non_reactive(lazy_scroll_snapshot)?
             };
-            let visual_offset = if snap.reverse_layout {
-                snap.metrics.max_offset - snap.metrics.offset
-            } else {
-                snap.metrics.offset
-            };
-            let geometry = thumb_geometry(
-                snap.metrics.content_extent(),
-                snap.metrics.viewport_extent,
-                visual_offset,
-                bounds,
-            )?;
-            Some((geometry, snap.metrics, snap.reverse_layout))
+            snap.metrics
         }
-    }
+    };
+    Some((metrics.thumb(bounds)?, metrics))
 }
 
 fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
@@ -156,11 +141,18 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
     } else {
         0.0
     };
+    let forward = |metrics: ScrollMetrics| {
+        if metrics.reverse_scrolling {
+            1.0 - visual_progress
+        } else {
+            visual_progress
+        }
+    };
     match adapter {
         ScrollbarAdapter::Scroll(state) => {
             let metrics = state.metrics();
             if metrics.max_offset > 0.0 {
-                state.scroll_to(visual_progress * metrics.max_offset);
+                state.scroll_to(forward(metrics) * metrics.max_offset);
             }
         }
         ScrollbarAdapter::LazyList(state) => {
@@ -170,11 +162,7 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
             if snap.total_items == 0 || snap.metrics.max_offset <= 0.0 {
                 return;
             }
-            let forward_progress = if snap.reverse_layout {
-                1.0 - visual_progress
-            } else {
-                visual_progress
-            };
+            let forward_progress = forward(snap.metrics);
             if forward_progress <= 0.001 {
                 state.scroll_to_item(0, 0.0);
                 return;
@@ -196,7 +184,7 @@ fn scroll_to_visual_progress(adapter: &ScrollbarAdapter, visual_progress: f32) {
 // track. The next move of the drag takes that part back first, so the pointer
 // finds the thumb where it held it.
 fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: ThumbBounds) -> f32 {
-    let Some((geometry, metrics, reverse_layout)) = adapter_thumb(adapter, bounds, false) else {
+    let Some((geometry, metrics)) = adapter_thumb(adapter, bounds, false) else {
         return 0.0;
     };
     let travel = (track * (1.0 - geometry.length)).max(0.0);
@@ -207,16 +195,20 @@ fn drag_adapter_by(adapter: &ScrollbarAdapter, delta: f32, track: f32, bounds: T
     if scroll == 0.0 {
         return past_end;
     }
+    let forward = if metrics.reverse_scrolling {
+        -scroll
+    } else {
+        scroll
+    };
     match adapter {
         ScrollbarAdapter::Scroll(state) => {
-            state.dispatch_raw_delta(scroll);
+            state.dispatch_raw_delta(forward);
         }
         ScrollbarAdapter::LazyList(state) => {
             if scroll.abs() > LAZY_DIRECT_DRAG_LIMIT {
                 scroll_to_visual_progress(adapter, target / travel);
             } else {
-                let lazy_delta = if reverse_layout { scroll } else { -scroll };
-                state.dispatch_scroll_delta(lazy_delta);
+                state.dispatch_scroll_delta(-forward);
             }
         }
     }
@@ -406,7 +398,7 @@ pub fn Scrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
                                     PointerEventKind::Down if active_pointer.is_none() => {
                                         let current = current_adapter.value();
                                         let bounds = current_spec.value().thumb_bounds(track);
-                                        let Some((geometry, _, _)) =
+                                        let Some((geometry, _)) =
                                             adapter_thumb(&current, bounds, false)
                                         else {
                                             continue;
@@ -488,7 +480,7 @@ pub fn draw_scrollbar<S: Into<ScrollbarAdapter>>(
     }
 
     let adapter = state.into();
-    let geometry = adapter_thumb(&adapter, spec.thumb_bounds(track), true).map(|(g, _, _)| g);
+    let geometry = adapter_thumb(&adapter, spec.thumb_bounds(track), true).map(|(g, _)| g);
     if geometry.is_none() && spec.hide_when_content_fits {
         return;
     }

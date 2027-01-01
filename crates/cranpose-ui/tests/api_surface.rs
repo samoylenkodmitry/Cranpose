@@ -10,6 +10,7 @@ fn scroll_metrics_add_the_viewport_to_what_is_left_to_travel() {
         offset: 10.0,
         max_offset: 90.0,
         viewport_extent: 100.0,
+        reverse_scrolling: false,
     };
     assert_eq!(metrics.content_extent(), 190.0);
 
@@ -17,6 +18,7 @@ fn scroll_metrics_add_the_viewport_to_what_is_left_to_travel() {
         offset: 0.0,
         max_offset: 0.0,
         viewport_extent: 100.0,
+        reverse_scrolling: false,
     };
     assert_eq!(fits.content_extent(), 100.0);
 }

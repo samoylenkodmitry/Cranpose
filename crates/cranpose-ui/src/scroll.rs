@@ -87,6 +87,7 @@ pub struct ScrollState {
 struct ScrollExtents {
     max_offset: f32,
     viewport: f32,
+    reverse_scrolling: bool,
 }
 
 pub(crate) struct ScrollStateInner {
@@ -110,6 +111,9 @@ pub struct ScrollMetrics {
     pub max_offset: f32,
     /// How much of the content is on screen.
     pub viewport_extent: f32,
+    /// Whether the content starts at the bottom or the right edge, as in a
+    /// reversed container and in a row of a right-to-left layout.
+    pub reverse_scrolling: bool,
 }
 
 impl ScrollMetrics {
@@ -133,10 +137,15 @@ impl ScrollMetrics {
         self,
         bounds: crate::scrollbar::ThumbBounds,
     ) -> Option<crate::scrollbar::ThumbGeometry> {
+        let before = if self.reverse_scrolling {
+            self.max_offset - self.offset
+        } else {
+            self.offset
+        };
         crate::scrollbar::thumb_geometry(
             self.content_extent(),
             self.viewport_extent,
-            self.offset,
+            before,
             bounds,
         )
     }
@@ -317,6 +326,7 @@ impl ScrollState {
             offset: self.value(),
             max_offset: extents.max_offset,
             viewport_extent: extents.viewport,
+            reverse_scrolling: extents.reverse_scrolling,
         }
     }
 
@@ -782,6 +792,16 @@ impl ScrollNode {
     pub fn state(&self) -> &ScrollState {
         &self.state
     }
+
+    // The room along `axis` that the content measures in: no end along the
+    // scroll, `extent` across it.
+    fn along_scroll(&self, axis: Axis, extent: f32) -> f32 {
+        if axis == self.axis {
+            f32::INFINITY
+        } else {
+            extent
+        }
+    }
 }
 
 impl DelegatableNode for ScrollNode {
@@ -878,6 +898,7 @@ impl LayoutModifierNode for ScrollNode {
             self.state.set_extents(ScrollExtents {
                 max_offset: max_scroll,
                 viewport: viewport_extent,
+                reverse_scrolling: self.reverse_scrolling,
             });
             self.overscroll.set_dimension(viewport_extent);
         }
@@ -888,12 +909,12 @@ impl LayoutModifierNode for ScrollNode {
             .unwrap_or(0.0)
             .clamp(0.0, max_scroll);
 
+        let bounce = self.overscroll.offset();
         let abs_scroll = if self.reverse_scrolling {
-            scroll - max_scroll
+            scroll - max_scroll - bounce
         } else {
-            -scroll
+            bounce - scroll
         };
-        let abs_scroll = abs_scroll + self.overscroll.offset();
 
         let (x_offset, y_offset) = if self.axis.is_vertical() {
             (0.0, abs_scroll)
@@ -905,19 +926,19 @@ impl LayoutModifierNode for ScrollNode {
     }
 
     fn min_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, _density: f32) -> f32 {
-        measurable.min_intrinsic_width(height)
+        measurable.min_intrinsic_width(self.along_scroll(Axis::Vertical, height))
     }
 
     fn max_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, _density: f32) -> f32 {
-        measurable.max_intrinsic_width(height)
+        measurable.max_intrinsic_width(self.along_scroll(Axis::Vertical, height))
     }
 
     fn min_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        measurable.min_intrinsic_height(width)
+        measurable.min_intrinsic_height(self.along_scroll(Axis::Horizontal, width))
     }
 
     fn max_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        measurable.max_intrinsic_height(width)
+        measurable.max_intrinsic_height(self.along_scroll(Axis::Horizontal, width))
     }
 }
 
