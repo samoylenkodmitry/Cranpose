@@ -165,8 +165,7 @@ impl Composer {
         let scope = RecomposeScope::new(self.runtime_handle());
         match owner {
             Some(owner) => scope.set_parent_scope(Some(owner)),
-            None => scope
-                .set_lifetime_owner_scope(self.core.subcomposition_owner_scope.borrow().as_ref()),
+            None => scope.set_lifetime_owner_scope(self.core.subcomposition_owner_scope.as_ref()),
         }
         // The scope learns its slot host when its group closes: a body may
         // read a state while the host's table is open for a write.
@@ -222,9 +221,8 @@ impl Composer {
             }
             match stack.iter().rev().find_map(ScopeFrame::scope) {
                 Some(parent_scope) => scope_ref.set_parent_scope(Some(parent_scope)),
-                None => scope_ref.set_lifetime_owner_scope(
-                    self.core.subcomposition_owner_scope.borrow().as_ref(),
-                ),
+                None => scope_ref
+                    .set_lifetime_owner_scope(self.core.subcomposition_owner_scope.as_ref()),
             }
             stack.push(ScopeFrame::Made(scope_ref.clone()));
         }

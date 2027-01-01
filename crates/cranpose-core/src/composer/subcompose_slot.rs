@@ -29,15 +29,17 @@ impl SubcomposeSite<'_> {
         slots: &Rc<SlotsHost>,
         root: Option<NodeId>,
         locals: LocalStackSnapshot,
+        subcomposition_owner_scope: Option<RecomposeScope>,
     ) -> Rc<ComposerCore> {
-        let core = Rc::new(ComposerCore::new(ComposerParts {
+        let core = ComposerCore::shared(ComposerParts {
             shared_state,
             slots: Rc::clone(slots),
             applier: Rc::clone(self.applier),
             runtime: self.runtime.clone(),
             root,
             initial_parent_frame: InitialParentFrame::RealParent,
-        }));
+            subcomposition_owner_scope,
+        });
         core.phase.set(self.phase);
         core.locals_changed.set(self.locals_changed);
         let _prev = core.set_local_stack(locals);
@@ -104,9 +106,13 @@ fn prepare_subcompose_core(
         fallback_state,
         "Composer::subcompose_slot",
     )?;
-    let core = site.spin_up_core(shared_state, slots, root, context.locals.clone());
-    *core.subcomposition_owner_scope.borrow_mut() = owner_scope;
-    Ok(core)
+    Ok(site.spin_up_core(
+        shared_state,
+        slots,
+        root,
+        context.locals.clone(),
+        owner_scope,
+    ))
 }
 
 pub(super) fn subcompose_slot_at<R>(

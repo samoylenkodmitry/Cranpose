@@ -195,22 +195,13 @@ pub(crate) struct GroupStart<G> {
     pub(crate) kind: GroupStartKind,
 }
 
+// Only a new generation of the same id replaces a record. The writer
+// inserts a different id and leaves the old record for the end of the pass.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NodeSlotUpdate {
-    Reused {
-        id: NodeId,
-        generation: u32,
-    },
-    Inserted {
-        id: NodeId,
-        generation: u32,
-    },
-    Replaced {
-        old_id: NodeId,
-        old_generation: u32,
-        new_id: NodeId,
-        new_generation: u32,
-    },
+    Inserted,
+    Reused,
+    Replaced { old_generation: u32 },
 }
 
 const PAYLOAD_KIND_SHIFT: u32 = 29;

@@ -121,6 +121,69 @@ fn canceled_read_reports_an_error_and_allows_the_next_read() {
 }
 
 #[test]
+fn a_canceled_batch_waits_for_its_other_reads_and_can_be_reused() {
+    let (device, _queue, lost) = noop_device();
+    let first = patterned(&device);
+    let second = patterned(&device);
+    let mut batch = wgpu::BufferMapBatch::default();
+    for target in [&first, &second] {
+        target.slice(..).map_async_batched(wgpu::MapMode::Read, batch.clone());
+    }
+    first.unmap();
+    assert!(batch.take_result().is_none());
+    let mut duplicate = wgpu::BufferMapBatch::default();
+    second.slice(..).map_async_batched(wgpu::MapMode::Read, duplicate.clone());
+    assert!(duplicate.take_result().unwrap().is_err());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(batch.take_result().unwrap().is_err());
+    assert_eq!(&*second.slice(..).get_mapped_range().unwrap(), &[PATTERN; SIZE as usize]);
+    second.unmap();
+    first.slice(..).map_async_batched(wgpu::MapMode::Read, batch.clone());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    batch.take_result().unwrap().unwrap();
+    assert_eq!(&*first.slice(..).get_mapped_range().unwrap(), &[PATTERN; SIZE as usize]);
+    first.unmap();
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
+fn interleaved_reads_keep_the_bytes_of_each_submission_and_idle_buffer() {
+    let (device, queue, lost) = noop_device();
+    let targets: Vec<_> = (0..24).map(|_| patterned(&device)).collect();
+    for round in 0..3_u8 {
+        for batch in [0, 1] {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for index in (batch..targets.len()).step_by(3) {
+                let source = filled(&device, round + index as u8);
+                encoder.copy_buffer_to_buffer(&source, 0, &targets[index], 0, SIZE);
+            }
+            queue.submit([encoder.finish()]);
+        }
+        for target in targets.iter().rev() {
+            target
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("read"));
+        }
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("both batches finish");
+        for (index, target) in targets.iter().enumerate() {
+            let expected = if index % 3 == 2 {
+                PATTERN
+            } else {
+                round + index as u8
+            };
+            assert_eq!(
+                &*target.slice(..).get_mapped_range().expect("mapped"),
+                &[expected; SIZE as usize]
+            );
+            target.unmap();
+        }
+    }
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
 fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
     let (device, queue, lost) = noop_device();
     let target = patterned(&device);
@@ -333,15 +396,19 @@ fn submission_validates_replaced_bind_groups_after_repeated_bindings() {
     assert_fails_without_running(&noop, &target, [clearing(device, &target), commands], DESTROYED);
     assert_the_queue_goes_on(&noop, &target);
 
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_bind_group(0, &repeated, &[0]);
-        pass.set_bind_group(0, &repeated, &[1]);
+    let other = group(&buffer(device, wgpu::BufferUsages::UNIFORM));
+    for middle in [&repeated, &other] {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &repeated, &[0]);
+            pass.set_bind_group(0, middle, &[0]);
+            pass.set_bind_group(0, &repeated, &[1]);
+        }
+        drop(encoder.finish());
+        assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
     }
-    drop(encoder.finish());
-    assert!(ready(scope.pop()).is_some(), "the repeated offset is misaligned");
 }
 
 #[test]

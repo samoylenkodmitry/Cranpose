@@ -18,9 +18,9 @@
 //!   is known to be in some undefined state. Any transition away from UNINITIALIZED
 //!   will treat the contents as junk.
 
-use super::{range::RangedStates, PendingTransition, PendingTransitionList};
+use super::{range::RangedStates, PendingTransition};
 use crate::{
-    resource::{RawResourceAccess, Texture, TextureInner, TextureView, Trackable},
+    resource::{RawResourceAccess, Texture, TextureView, Trackable},
     short_sort::sort_short,
     snatch::SnatchGuard,
     track::{
@@ -464,6 +464,19 @@ pub(crate) struct TextureTracker {
     ordered_uses_mask: TextureUses,
 }
 
+impl ResourceMetadata<Arc<Texture>> {
+    fn drain_barriers<'a>(
+        &'a self,
+        pending: &'a mut Vec<PendingTransition<TextureUses>>,
+        snatch_guard: &'a SnatchGuard<'a>,
+    ) -> impl Iterator<Item = TextureBarrier<'a, dyn hal::DynTexture>> {
+        pending.drain(..).map(|transition| {
+            let texture = self.resource(transition.id as usize);
+            transition.into_hal(texture.try_raw(snatch_guard).unwrap())
+        })
+    }
+}
+
 impl TextureTracker {
     pub fn new(ordered_uses_mask: TextureUses) -> Self {
         Self {
@@ -515,21 +528,12 @@ impl TextureTracker {
     pub fn used_resources(&self) -> impl Iterator<Item = &Arc<Texture>> + '_ {
         self.metadata.owned_resources()
     }
-    /// Drain all currently pending transitions.
+    // Dropping the drain discards the transitions on backends without barriers.
     pub fn drain_transitions<'a>(
         &'a mut self,
         snatch_guard: &'a SnatchGuard<'a>,
-    ) -> (PendingTransitionList, Vec<Option<&'a TextureInner>>) {
-        let mut textures = Vec::new();
-        let transitions = self
-            .temp
-            .drain(..)
-            .inspect(|pending| {
-                let tex = unsafe { self.metadata.get_resource_unchecked(pending.id as _) };
-                textures.push(tex.try_inner(snatch_guard).ok());
-            })
-            .collect();
-        (transitions, textures)
+    ) -> impl Iterator<Item = TextureBarrier<'a, dyn hal::DynTexture>> {
+        self.metadata.drain_barriers(&mut self.temp, snatch_guard)
     }
 
     /// Sets the state of a single texture.
@@ -862,11 +866,7 @@ impl DeviceTextureTracker {
             }
         }
 
-        self.temp.drain(..).map(|pending| {
-            let tex = unsafe { tracker.metadata.get_resource_unchecked(pending.id as _) };
-            let tex = tex.try_raw(snatch_guard).unwrap();
-            pending.into_hal(tex)
-        })
+        tracker.metadata.drain_barriers(&mut self.temp, snatch_guard)
     }
 
     /// Sets the given state for all textures in the given UsageScope.
@@ -901,11 +901,7 @@ impl DeviceTextureTracker {
             }
         }
 
-        self.temp.drain(..).map(|pending| {
-            let tex = unsafe { scope.metadata.get_resource_unchecked(pending.id as _) };
-            let tex = tex.try_raw(snatch_guard).unwrap();
-            pending.into_hal(tex)
-        })
+        scope.metadata.drain_barriers(&mut self.temp, snatch_guard)
     }
 }
 

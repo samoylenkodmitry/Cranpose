@@ -99,7 +99,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             };
             let lifted =
                 Mat4::translation(Vec3::new(0.0, 0.0, -WINDOW_LIFT * door.away)).then(&door.quad);
-            let Some(uniforms) = surface_uniforms(
+            let Some(ref uniforms) = surface_uniforms(
                 scene,
                 &SurfaceShading {
                     transform: lifted,
@@ -118,11 +118,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             ) else {
                 continue;
             };
-            let near = reaches_near(&uniforms).then(|| self.upload_window(&near_part(uniforms)));
+            let near = reaches_near(uniforms).then(|| self.upload_window(&near_part(*uniforms)));
             windows.push(PreparedWindow {
                 seen: index,
                 through,
-                uniform: self.upload_window(&uniforms),
+                uniform: self.upload_window(uniforms),
                 near,
                 scissor,
             });

@@ -178,7 +178,7 @@ pub(crate) struct ComposerCore {
     pub(crate) root: Cell<Option<NodeId>>,
     pub(crate) commands: RefCell<PassCommands>,
     pub(crate) scope_stack: RefCell<Vec<ScopeFrame>>,
-    subcomposition_owner_scope: RefCell<Option<RecomposeScope>>,
+    subcomposition_owner_scope: Option<RecomposeScope>,
     pub(crate) local_stack: RefCell<LocalStackSnapshot>,
     pub(crate) local_stack_id: Cell<u64>,
     pub(crate) side_effects: RefCell<Vec<Box<dyn FnOnce()>>>,
@@ -254,7 +254,7 @@ impl Drop for ComposerCore {
 }
 
 impl ComposerCore {
-    pub(super) fn new(parts: ComposerParts) -> Self {
+    fn shared(parts: ComposerParts) -> Rc<Self> {
         let ComposerParts {
             shared_state,
             slots,
@@ -262,6 +262,7 @@ impl ComposerCore {
             runtime,
             root,
             initial_parent_frame,
+            subcomposition_owner_scope,
         } = parts;
         let ComposerStacks {
             slot_hosts,
@@ -271,7 +272,7 @@ impl ComposerCore {
         parent_stack.restart(root, initial_parent_frame);
         let memory_applier = Rc::clone(&applier).memory_applier_host();
         let slot_hosts = value_slots::SlotHostStack::new(slot_hosts, &slots);
-        Self {
+        Rc::new(Self {
             branch_folds: Rc::clone(&shared_state.branch_folds),
             shared_state,
             slots,
@@ -285,7 +286,7 @@ impl ComposerCore {
             root: Cell::new(root),
             commands: RefCell::default(),
             scope_stack: RefCell::new(scope_stack),
-            subcomposition_owner_scope: RefCell::new(None),
+            subcomposition_owner_scope,
             local_stack: RefCell::new(None),
             local_stack_id: Cell::new(0),
             side_effects: RefCell::new(Vec::new()),
@@ -301,7 +302,7 @@ impl ComposerCore {
             has_latched_error: Cell::new(false),
             flush_due: Cell::new(false),
             _not_send: PhantomData,
-        }
+        })
     }
 
     /// The stacks, emptied, with their storage.
@@ -317,9 +318,7 @@ impl ComposerCore {
         stacks
     }
 
-    /// Becomes the core of a new pass, in place, as [`Self::new`] builds
-    /// one: the allocation and the stacks' storage stay. Every field is
-    /// named, so a new field cannot be left out.
+    // Naming each field keeps a new field from carrying state between passes.
     fn restart(&mut self, parts: ComposerParts) {
         let Self {
             shared_state,
@@ -374,7 +373,7 @@ impl ComposerCore {
             std::mem::take(commands).release(None);
         }
         scope_stack.get_mut().clear();
-        *subcomposition_owner_scope.get_mut() = None;
+        *subcomposition_owner_scope = parts.subcomposition_owner_scope;
         *local_stack.get_mut() = None;
         local_stack_id.set(0);
         side_effects.get_mut().clear();
@@ -399,7 +398,7 @@ impl ComposerCore {
         self.made_parent.set(None);
         self.scope_stack.get_mut().clear();
         self.subcompose_stack.get_mut().clear();
-        *self.subcomposition_owner_scope.get_mut() = None;
+        self.subcomposition_owner_scope = None;
         *self.local_stack.get_mut() = None;
         self.local_stack_id.set(0);
         self.side_effects.get_mut().clear();
@@ -416,6 +415,7 @@ pub(super) struct ComposerParts {
     pub(super) runtime: RuntimeHandle,
     pub(super) root: Option<NodeId>,
     pub(super) initial_parent_frame: InitialParentFrame,
+    subcomposition_owner_scope: Option<RecomposeScope>,
 }
 
 /// The state of one composition pass. It writes the slot table and queues node changes for the
@@ -538,14 +538,15 @@ impl Composer {
     ) -> Self {
         let (shared_state, slots) =
             detach::resolve_infallible_slot_binding(shared_state, slots, &applier);
-        let core = Rc::new(ComposerCore::new(ComposerParts {
+        let core = ComposerCore::shared(ComposerParts {
             shared_state,
             slots,
             applier,
             runtime,
             root,
             initial_parent_frame,
-        }));
+            subcomposition_owner_scope: None,
+        });
         Self { core }
     }
 
@@ -575,6 +576,7 @@ impl Composer {
             runtime,
             root,
             initial_parent_frame: InitialParentFrame::SyntheticRoot,
+            subcomposition_owner_scope: None,
         });
         composer
     }
@@ -1020,7 +1022,7 @@ impl Composer {
             || Rc::clone(&self.core.shared_state),
             "Composer::subcompose_in",
         )?;
-        let core = site.spin_up_core(shared_state, slots, root, self.current_local_stack());
+        let core = site.spin_up_core(shared_state, slots, root, self.current_local_stack(), None);
         let composer = Self::from_core(core);
         let (result, commands, side_effects, outcome) = composer.install(|composer| {
             let (output, outcome) = composer.try_with_slot_host_pass(

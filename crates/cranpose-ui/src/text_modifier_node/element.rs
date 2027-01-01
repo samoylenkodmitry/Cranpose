@@ -179,13 +179,10 @@ impl RecentTextStyles {
     #[inline(never)]
     fn lookup_or_insert(&mut self, settings: u32, style: &TextStyle) -> SharedTextStyle {
         let bucket = Self::bucket(settings);
-        let slot = self.hint[bucket];
-        if let Some(kept) = self.recent.get(slot)
-            && kept.matches(settings, style)
+        if let Some(slot) = self
+            .recent
+            .find_after_hint_miss(|kept| kept.matches(settings, style))
         {
-            return kept.style.clone();
-        }
-        if let Some(slot) = self.recent.find_slot(|kept| kept.matches(settings, style)) {
             self.hint[bucket] = slot;
             if let Some(kept) = self.recent.get(slot) {
                 return kept.style.clone();

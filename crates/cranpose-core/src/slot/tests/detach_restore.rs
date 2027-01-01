@@ -490,13 +490,7 @@ fn middle_subtree_detach_and_retained_restore_preserve_payloads_nodes_and_scopes
                 None,
                 crate::slot::BRANCH_PATH_ROOT,
             );
-            assert_eq!(
-                recorded,
-                NodeSlotUpdate::Reused {
-                    id: CHILD_B_NODE,
-                    generation: 1,
-                },
-            );
+            assert_eq!(recorded, NodeSlotUpdate::Reused,);
             let child_b_result = session.finish_group_body();
             assert!(child_b_result.detached_children.is_empty());
             session.end_group();

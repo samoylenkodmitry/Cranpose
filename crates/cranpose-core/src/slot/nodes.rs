@@ -85,7 +85,7 @@ impl SlotTable {
             log::error!(
                 "slot table ignored node record for stale owner anchor {owner:?}; node id={id}"
             );
-            return NodeSlotUpdate::Inserted { id, generation };
+            return NodeSlotUpdate::Inserted;
         };
         self.record_node_at(
             group_index,
@@ -131,14 +131,9 @@ impl SlotTable {
                 .set_node_side(&mut record, source, child_groups_before);
             let old_generation = std::mem::replace(existing, record).generation;
             let update = if old_generation == generation {
-                NodeSlotUpdate::Reused { id, generation }
+                NodeSlotUpdate::Reused
             } else {
-                NodeSlotUpdate::Replaced {
-                    old_id: id,
-                    old_generation,
-                    new_id: id,
-                    new_generation: generation,
-                }
+                NodeSlotUpdate::Replaced { old_generation }
             };
             return (update, false);
         }
@@ -164,7 +159,7 @@ impl SlotTable {
             let owner = group.anchor;
             self.adjust_ancestor_group_spans(owner, 0, 1);
         }
-        (NodeSlotUpdate::Inserted { id, generation }, deferred)
+        (NodeSlotUpdate::Inserted, deferred)
     }
 
     pub(super) fn peek_node_for_emit_at(

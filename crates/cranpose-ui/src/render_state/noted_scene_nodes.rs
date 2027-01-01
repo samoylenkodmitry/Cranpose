@@ -55,16 +55,30 @@ impl<T: NotedNode> NotedSceneNodes<T> {
         self.noted.trim(self.take);
     }
 
-    // Moves the nodes into `output`, dropping what `output` held: the two
-    // storages take turns.
+    // Moves the nodes into `output`, dropping what `output` held.
     pub(super) fn take_into(&mut self, output: &mut Vec<T>) {
-        if !self.nodes.is_empty() {
-            self.take += 1;
-        }
         output.clear();
-        if output.capacity() > 4096 && self.nodes.len().saturating_mul(8) < output.capacity() {
-            output.shrink_to(self.nodes.len().max(64));
+        if self.nodes.is_empty() {
+            trim_spare(&mut self.nodes, 0);
+            return;
         }
+        self.take += 1;
+        trim_spare(output, self.nodes.len());
         std::mem::swap(&mut self.nodes, output);
+    }
+
+    pub(super) fn recycle(&mut self, nodes: &mut Vec<T>) {
+        let count = nodes.len();
+        nodes.clear();
+        if self.nodes.is_empty() && self.nodes.capacity() < nodes.capacity() {
+            trim_spare(nodes, count);
+            std::mem::swap(&mut self.nodes, nodes);
+        }
+    }
+}
+
+fn trim_spare<T>(nodes: &mut Vec<T>, count: usize) {
+    if nodes.capacity() > 4096 && count.saturating_mul(8) < nodes.capacity() {
+        nodes.shrink_to(count.max(64));
     }
 }

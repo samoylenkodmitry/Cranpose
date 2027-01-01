@@ -99,6 +99,7 @@ readonly LAYOUTS=(
     "wall-t20 steady_frames steady_frames::steady_frames --scenario=wall --tier=20"
     "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
     "wall-t20-present steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --present-images=3"
+    "wall-burst-present steady_frames steady_frames::steady_frames --scenario=wall --tier=8 --present-images=6 --force-full-repaint"
     "wall-large-text-present steady_frames steady_frames::steady_frames --scenario=wall --tier=12 --font-scale=1.6 --present-images=3"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "patchwork-t11-present steady_frames steady_frames::steady_frames --scenario=patchwork --tier=11 --chat=inline --present-images=3"
@@ -107,7 +108,9 @@ readonly LAYOUTS=(
     "gauntlet-t12-a11y steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --semantics-every=60"
     "gauntlet-t12-present steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12 --present-images=3"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
+    "feed-dense-present steady_frames steady_frames::steady_frames --scenario=feed --speed=16000 --fcols=8 --ui=0.15 --present-images=3"
     "ticker steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72"
+    "ticker-wide steady_frames steady_frames::steady_frames --scenario=ticker --quotes=1184 --density=2.625"
     "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
     "layers steady_frames steady_frames::steady_frames --scenario=layers --tcols=12 --trows=22"
@@ -123,6 +126,7 @@ readonly LAYOUTS=(
     "backdrop-hit-64-present steady_frames steady_frames::steady_frames --scenario=backdrop_hit --tcols=8 --trows=8 --present-images=3"
     "backdrop-miss-64-present steady_frames steady_frames::steady_frames --scenario=backdrop_miss --tcols=8 --trows=8 --present-images=3"
     "shadows-64-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=8 --trows=8 --present-images=3"
+    "shadows-grid-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=8 --trows=12 --density=1 --present-images=3"
     "grid steady_frames steady_frames::steady_frames --scenario=grid --rows=30 --cols=12"
     "grid-layer steady_frames steady_frames::steady_frames --scenario=grid_layer --rows=30 --cols=12"
     "grid-wide steady_frames steady_frames::steady_frames --scenario=grid --rows=150 --cols=12"
@@ -133,9 +137,14 @@ readonly LAYOUTS=(
     "article-present steady_frames steady_frames::steady_frames --scenario=article --present-images=3"
     "paragraphs-present steady_frames steady_frames::steady_frames --scenario=article --glyphs=200 --rows=60 --present-images=3"
     "paragraph-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=1800 --present-images=3"
+    # Six images let more uploads wait for the GPU between buffer maps.
+    "paragraph-burst-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=1800 --present-images=6"
+    # A short text keeps the map requests while it cuts the work of shaping.
+    "paragraph-short-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=4 --present-images=3"
     "labels-present steady_frames steady_frames::steady_frames --scenario=labels --rows=60 --cols=20 --present-images=3"
     # The same dense text changes without offscreen layers isolate layout work.
     "labels-dense-present steady_frames steady_frames::steady_frames --scenario=labels --rows=95 --cols=40 --present-images=3"
+    "labels-pressure-present steady_frames steady_frames::steady_frames --scenario=labels --rows=129 --cols=64 --present-images=3"
     # Six full batches and a short tail expose growth hidden by the last batch.
     "atlas-labels-present steady_frames steady_frames::steady_frames --scenario=atlas-labels --rows=49 --cols=32 --present-images=3"
     # Dense rows force each new cell past shelves that no longer have room.
@@ -158,11 +167,17 @@ readonly LAYOUTS=(
     "front-part movable_content movable_content::steady_frames --steady-ledger --case=front_part"
     "front-eight-parts movable_content movable_content::steady_frames --steady-ledger --case=front_eight_parts"
     "reversed-children movable_content movable_content::steady_frames --steady-ledger --case=reversed_children"
+    "recycled-parents movable_content movable_content::steady_frames --steady-ledger --case=recycled_parents"
+    "fresh-nodes-4k movable_content movable_content::steady_frames --steady-ledger --case=fresh_nodes"
+    "moving-rows movable_content movable_content::steady_frames --steady-ledger --case=moving_rows"
+    "type-samples movable_content movable_content::steady_frames --steady-ledger --case=type_samples"
+    "movable-children movable_content movable_content::steady_frames --steady-ledger --case=movable_children"
     "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
     "changed-closures movable_content movable_content::steady_frames --steady-ledger --case=changed_closures"
     "observer-many-states movable_content movable_content::steady_frames --steady-ledger --case=observer_many_states"
     "wrapped-texts-resize movable_content movable_content::steady_frames --steady-ledger --case=wrapped_texts_resize"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
+    "subcompose-modifiers-1k subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers --children=1024"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
@@ -173,6 +188,7 @@ readonly LAYOUTS=(
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
     "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
     "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
+    "scene-mesh-grid stand_ins stand_ins::steady_frames --steady-ledger --case=mesh-grid"
 )
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills disc_edges moving_bars wall)
@@ -180,13 +196,13 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills disc_edges moving
 readonly START_ROWS="wall-t20 wall-t20-a11y wall-t20-present wall-large-text-present"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the starts of START_ROWS and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed counters-present charts article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts reversed-children equal-closures changed-closures observer-many-states "
+readonly INSTRUCTION_ROWS=" wall-t20-a11y wall-t20-present wall-burst-present wall-large-text-present gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present patchwork-t17 patchwork-t11-present feed feed-dense-present ticker-wide counters-present shadows-grid-present charts article-present paragraphs-present paragraph-present paragraph-burst-present paragraph-short-present labels-present labels-dense-present labels-pressure-present atlas-labels-present atlas-dense-present atlas-pressure-present movable-heavy movable-unordered subcompose-modifiers subcompose-modifiers-1k subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle wrapped-texts-resize scene-lower-fresh stand-ins scene-meshes scene-mesh-grid idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts reversed-children recycled-parents fresh-nodes-4k moving-rows type-samples movable-children equal-closures changed-closures observer-many-states "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" wall-t20-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed ticker ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present sparklines-present article-present paragraphs-present paragraph-present labels-present labels-dense-present atlas-labels-present atlas-dense-present atlas-pressure-present "
+readonly PHASED_ROWS=" wall-t20-present wall-burst-present wall-large-text-present patchwork-t17 patchwork-t11-present gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y gauntlet-t12-present feed feed-dense-present ticker ticker-wide ticker-present counters-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present borders-present blurs-64-present blur-shader-64-present backdrop-hit-64-present backdrop-miss-64-present shadows-64-present shadows-grid-present sparklines-present article-present paragraphs-present paragraph-present paragraph-burst-present paragraph-short-present labels-present labels-dense-present labels-pressure-present atlas-labels-present atlas-dense-present atlas-pressure-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves

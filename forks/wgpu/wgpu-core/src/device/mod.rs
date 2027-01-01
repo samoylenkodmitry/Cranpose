@@ -23,6 +23,8 @@ use wgt::{
 pub(crate) mod bgl;
 mod encoders_in_flight;
 mod life;
+mod map_callback;
+pub(crate) use map_callback::MapCallback;
 pub mod queue;
 pub mod ray_tracing;
 pub mod resource;
@@ -198,8 +200,8 @@ impl UserClosures {
 
         // Mappings _must_ be fired before submissions, as the spec requires all mapping callbacks that are registered before
         // a on_submitted_work_done callback to be fired before the on_submitted_work_done callback.
-        for (mut callback, status) in self.mappings {
-            if let Some(callback) = callback.take() {
+        for (callback, status) in self.mappings {
+            if let Some(callback) = callback {
                 callback(status);
             }
         }

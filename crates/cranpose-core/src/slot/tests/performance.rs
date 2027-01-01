@@ -299,10 +299,7 @@ fn perf_large_retained_subtree_restore_preserves_exact_ranges() {
         assert_eq!(restored_child_slot, child_slot);
         assert_eq!(
             session.record_node_with_parent(CHILD_NODE, 1, None, crate::slot::BRANCH_PATH_ROOT),
-            NodeSlotUpdate::Reused {
-                id: CHILD_NODE,
-                generation: 1,
-            }
+            NodeSlotUpdate::Reused
         );
         for index in 0..GRANDCHILD_COUNT {
             let grandchild = begin_keyed(session, Key(GRANDCHILD_KEY), Key(index as u64), None);
@@ -323,10 +320,7 @@ fn perf_large_retained_subtree_restore_preserves_exact_ranges() {
                     Some(CHILD_NODE),
                     crate::slot::BRANCH_PATH_ROOT,
                 ),
-                NodeSlotUpdate::Reused {
-                    id: NodeId(GRANDCHILD_NODE_BASE.0 + index),
-                    generation: 1,
-                }
+                NodeSlotUpdate::Reused
             );
             let result = session.finish_group_body();
             assert!(result.detached_children.is_empty());
@@ -529,10 +523,7 @@ fn perf_repeated_tail_removal_requests_compaction_and_preserves_retained_payload
                     None,
                     crate::slot::BRANCH_PATH_ROOT
                 ),
-                NodeSlotUpdate::Reused {
-                    id: NodeId(TAIL_NODE_BASE.0 + index),
-                    generation: 1,
-                }
+                NodeSlotUpdate::Reused
             );
         }
         let tail_result = session.finish_group_body();
@@ -600,10 +591,7 @@ fn perf_repeated_tail_removal_requests_compaction_and_preserves_retained_payload
                     None,
                     crate::slot::BRANCH_PATH_ROOT
                 ),
-                NodeSlotUpdate::Reused {
-                    id: NodeId(TAIL_NODE_BASE.0 + index),
-                    generation: 1,
-                }
+                NodeSlotUpdate::Reused
             );
         }
         let tail_result = session.finish_group_body();
@@ -685,10 +673,7 @@ fn perf_repeated_tail_removal_requests_compaction_and_preserves_retained_payload
                     None,
                     crate::slot::BRANCH_PATH_ROOT
                 ),
-                NodeSlotUpdate::Reused {
-                    id: NodeId(TAIL_NODE_BASE.0 + index),
-                    generation: 1,
-                }
+                NodeSlotUpdate::Reused
             );
         }
         let result = session.finish_group_body();
