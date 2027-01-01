@@ -19,8 +19,30 @@ const VIEWPORT: Size = Size {
 // The items measured since the last look.
 type Measured = Rc<RefCell<Vec<u32>>>;
 
+// What the measure of each item reads: whether it takes `shared`, and `shared`
+// only then.
+#[derive(Clone, Copy, PartialEq)]
+struct Width {
+    shared: MutableState<f32>,
+    takes_shared: MutableState<bool>,
+}
+
+impl Width {
+    fn get(self) -> f32 {
+        if self.takes_shared.get() {
+            self.shared.get()
+        } else {
+            5.0
+        }
+    }
+
+    fn set(self, width: f32) {
+        self.shared.set(width);
+    }
+}
+
 #[composable]
-fn Item(item: u32, width: MutableState<f32>, measured: Measured) {
+fn Item(item: u32, width: Width, measured: Measured) {
     Spacer(Modifier::empty().layout(move |_, measurable, constraints| {
         measurable.measure(constraints);
         measured.borrow_mut().push(item);
@@ -30,7 +52,7 @@ fn Item(item: u32, width: MutableState<f32>, measured: Measured) {
 
 struct Page {
     composition: TestComposition,
-    width: MutableState<f32>,
+    width: Width,
     items: MutableState<Vec<u32>>,
     measured: Measured,
 }
@@ -43,9 +65,14 @@ impl Page {
             let (measured, states) = (Rc::clone(&measured), Rc::clone(&states));
             let shown = shown.to_vec();
             move || {
-                let (width, items) =
-                    remember(|| (mutableStateOf(10.0_f32), mutableStateOf(shown.clone())))
-                        .with(|held| (held.0, held.1));
+                let (width, items) = remember(|| {
+                    let width = Width {
+                        shared: mutableStateOf(10.0),
+                        takes_shared: mutableStateOf(true),
+                    };
+                    (width, mutableStateOf(shown.clone()))
+                })
+                .with(|held| (held.0, held.1));
                 *states.borrow_mut() = Some((width, items));
                 let measured = Rc::clone(&measured);
                 Column(Modifier::empty(), ColumnSpec::default(), move || {
@@ -144,4 +171,24 @@ fn readers_come_back_after_all_have_left() {
     assert_eq!(page.lay_out(), [1, 2]);
     page.width.set(30.0);
     assert_eq!(page.lay_out(), [1, 2]);
+}
+
+#[test]
+fn a_change_measures_no_item_that_stopped_reading() {
+    for count in [3, 12] {
+        let shown: Vec<u32> = (0..count).collect();
+        let mut page = Page::new(&shown);
+        page.width.takes_shared.set(false);
+        assert_eq!(page.lay_out(), shown);
+        page.width.set(20.0);
+        assert_eq!(
+            page.lay_out(),
+            [0; 0],
+            "{count} items read the state no more"
+        );
+        page.width.takes_shared.set(true);
+        assert_eq!(page.lay_out(), shown);
+        page.width.set(30.0);
+        assert_eq!(page.lay_out(), shown);
+    }
 }
