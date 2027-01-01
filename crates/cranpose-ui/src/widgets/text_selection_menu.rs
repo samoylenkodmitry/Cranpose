@@ -645,7 +645,7 @@ fn MenuItems(page: MenuPage, state: MenuState) {
     }
 }
 
-// The item `at` of a menu, as high as the menu. It lies on a lighter pill while
+// The item `at` of a menu, as high as the menu. It lies on a faint pill while
 // the keyboard or the mouse stands on it.
 #[composable(no_skip)]
 fn MenuItemCell(
