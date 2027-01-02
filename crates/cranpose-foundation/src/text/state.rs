@@ -8,7 +8,7 @@ use cranpose_core::{MutableState, RuntimeCell};
 
 use super::{
     InputTransformation, TextFieldBuffer, TextRange,
-    edit_history::{EditHistory, HistoryStep, HistorySteps, TextChange},
+    edit_history::{Edit, EditHistory, HistoryStep, HistorySteps},
 };
 
 /// Immutable snapshot of text field content.
@@ -59,6 +59,15 @@ pub struct TextFieldStateInner {
     listeners: Vec<ChangeListener>,
     history: EditHistory,
     desired_x: Cell<Option<f32>>,
+}
+
+// What an edit changed.
+#[derive(Clone, Copy, PartialEq)]
+enum Committed {
+    Nothing,
+    // The selection or the composition alone.
+    Ranges,
+    Text,
 }
 
 struct EditGuard<'a> {
@@ -299,16 +308,13 @@ impl TextFieldState {
 
     fn step_history(&self, step: HistoryStep) -> bool {
         let inner = self.inner();
-        let Some(change) = inner.borrow_mut().history.take(step) else {
-            return false;
-        };
-        let Some(value) = self.value.read(|current| change.stepped(step, current)) else {
-            // A snapshot that was dropped took back edits that the history holds.
-            inner.borrow_mut().history.clear();
+        let stepped = self
+            .value
+            .read(|current| inner.borrow_mut().history.step(step, current));
+        let Some(value) = stepped else {
             self.note_history_change();
             return false;
         };
-        inner.borrow_mut().history.went(step, change);
         self.value.set(value);
         self.note_text_change();
         true
@@ -381,24 +387,24 @@ impl TextFieldState {
             });
         }
 
-        let (change, same_selection, same_composition) = self.value.read(|current| {
-            (
-                TextChange::between(current, &buffer),
-                buffer.selection() == current.selection,
-                buffer.composition() == current.composition,
-            )
+        let committed = self.value.read(|current| {
+            if let Some(edit) = Edit::between(current, &buffer) {
+                inner.borrow_mut().history.record(&edit);
+                return Committed::Text;
+            }
+            if buffer.composition() != current.composition {
+                inner.borrow_mut().history.end_composition();
+            } else if buffer.selection() == current.selection {
+                return Committed::Nothing;
+            }
+            Committed::Ranges
         });
-        let text_changed = change.is_some();
-        if let Some(change) = change {
-            inner.borrow_mut().history.record(change);
-        } else if !same_composition {
-            inner.borrow_mut().history.end_composition();
-        } else if same_selection {
+        if committed == Committed::Nothing {
             return;
         }
 
         self.value.set(buffer.into_value());
-        if text_changed {
+        if committed == Committed::Text {
             self.note_text_change();
         }
 
