@@ -1,11 +1,10 @@
 // A layout node's chain of coordinators: its layout modifiers, each
 // measuring the next and the last its measure policy, with the sizes and
 // offsets each measure leaves on them.
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use cranpose_core::NodeId;
 use cranpose_ui_layout::{AlignmentLines, Constraints, HeldIntrinsic, Measurables, MeasurePolicy};
-use smallvec::SmallVec;
 
 #[path = "coordinator_chain_sync.rs"]
 mod sync;
@@ -14,6 +13,7 @@ use super::{
     LayoutBuilderState, LayoutNodeContext, ModifierChainInputs,
     alignment_line_reads::lines_of_chain_content,
     apparent_size::Centered,
+    chain_measure_trace::ChainMeasureTrace,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
         CHAIN_USES_CHAIN_BIT, CHAIN_WINDOW_ROOT_BIT, ChainState, same_size_bits,
@@ -45,44 +45,6 @@ enum CoordinatorLeaf<'a> {
 enum ChainLines<'a> {
     Open(&'a LayoutBuilderState),
     Local(Cell<AlignmentLines>),
-}
-
-// What one measure of a chain gave its coordinators and its measure policy,
-// for the hold of the measure. Kept on the stack for the duration of that
-// measure.
-#[derive(Default)]
-pub(super) struct ChainMeasureTrace {
-    // Of the coordinators inside the outermost one, whose constraints are
-    // the node's own.
-    inside: RefCell<SmallVec<[Constraints; 2]>>,
-    // The constraints of the measure policy and the size it answered.
-    policy: Cell<Option<(Constraints, Size)>>,
-}
-
-impl ChainMeasureTrace {
-    fn note(&self, index: usize, constraints: Constraints) {
-        let Some(index) = index.checked_sub(1) else {
-            return;
-        };
-        let mut inside = self.inside.borrow_mut();
-        if inside.len() <= index {
-            inside.resize(index + 1, Constraints::tight(0.0, 0.0));
-        }
-        inside[index] = constraints;
-    }
-
-    // The constraints of the coordinator `index` inside the outermost one.
-    fn inside(&self, index: usize) -> Constraints {
-        let inside = self.inside.borrow();
-        inside
-            .get(index)
-            .copied()
-            .unwrap_or_else(|| Constraints::tight(0.0, 0.0))
-    }
-
-    pub(super) fn inner_size(&self) -> Option<Size> {
-        self.policy.get().map(|(_, size)| size)
-    }
 }
 
 pub(super) struct CoordinatorFrame<'a> {
