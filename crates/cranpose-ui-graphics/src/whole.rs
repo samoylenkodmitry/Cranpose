@@ -102,21 +102,9 @@ pub fn round(value: f32) -> f32 {
     if ROUNDS_IN_HARDWARE {
         return (value + HALF_DOWN.copysign(value)).trunc();
     }
-    if value.to_bits() < WHOLE_FROM.to_bits() {
-        let up = value + HALF_DOWN;
-        let near = (up + WHOLE_FROM) - WHOLE_FROM;
-        let over = if near > up { 1.0 } else { 0.0 };
-        return near - over;
-    }
-    round_slow(value)
-}
-
-#[cold]
-#[inline(never)]
-fn round_slow(value: f32) -> f32 {
-    let size = value.abs();
-    if size < WHOLE_FROM {
-        (to_i32(size + HALF_DOWN) as f32).copysign(value)
+    // A NaN fails the comparison too.
+    if value.abs() < WHOLE_FROM {
+        round_bounded(value)
     } else {
         value
     }

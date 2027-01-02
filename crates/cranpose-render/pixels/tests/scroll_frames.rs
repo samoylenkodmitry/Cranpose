@@ -19,9 +19,9 @@ use cranpose_render_pixels::{PixelsRenderer, Scene, draw_scene};
 use cranpose_ui::{
     Axis, BasicText, Box, BoxSpec, Column, ColumnSpec, CompositingStrategy, GraphicsLayer,
     ImageBitmap, Modifier, Row, RowSpec, ScrollState, ScrollableState, Spacer, Text, TextStyle,
-    text::TextOverflow,
+    text::{ParagraphStyle, Shadow, SpanStyle, TextMotion, TextOverflow},
 };
-use cranpose_ui_graphics::{Color, DrawPrimitive, ImageSampling, Rect, Size};
+use cranpose_ui_graphics::{Color, DrawPrimitive, ImageSampling, Point, Rect, Size};
 
 #[path = "support/kept_frames.rs"]
 mod kept_frames;
@@ -52,6 +52,27 @@ enum Besides {
     AClippedText,
     // The column's height, which cuts the rows, grows and shrinks.
     AResizedViewport,
+    // A row whose label glows past its own box.
+    AGlowingText,
+}
+
+fn glow_style() -> TextStyle {
+    TextStyle {
+        span_style: SpanStyle {
+            shadow: Some(Shadow {
+                color: Color::WHITE,
+                offset: Point::new(90.0, 0.0),
+                blur_radius: 12.0,
+            }),
+            ..Default::default()
+        },
+        // A text with a shadow lies between pixels while it scrolls, unless
+        // its style holds it on whole ones, where the column moves as one.
+        paragraph_style: ParagraphStyle {
+            text_motion: Some(TextMotion::Static),
+            ..Default::default()
+        },
+    }
 }
 
 #[composable]
@@ -92,11 +113,11 @@ fn Rows(step: MutableState<u32>, besides: Besides) {
                         1,
                     );
                 } else {
-                    Text(
-                        format!("Row {row}"),
-                        Modifier::empty(),
-                        TextStyle::default(),
-                    );
+                    let style = match (besides, row) {
+                        (Besides::AGlowingText, 1) => glow_style(),
+                        _ => TextStyle::default(),
+                    };
+                    Text(format!("Row {row}"), Modifier::empty(), style);
                 }
                 if let (Besides::ARowInside, 7) = (besides, row) {
                     Text(format!("{count}"), Modifier::empty(), TextStyle::default());
@@ -231,6 +252,13 @@ fn a_mark_before_a_scrolling_column_changes_its_items_and_the_column_keeps_its_f
 #[test]
 fn a_column_with_a_clipped_text_keeps_its_frames_while_it_scrolls() {
     kept_frames_match_full_redraws(1.0, Besides::AClippedText, &STEPS, 1);
+}
+
+#[test]
+fn a_glow_comes_into_sight_before_its_text() {
+    // The row and its glow leave the viewport and come back by small steps.
+    let deltas = [90.0, -4.0, -4.0, -4.0, -4.0, -4.0, -4.0, -4.0, -40.0];
+    kept_frames_match_full_redraws(1.0, Besides::AGlowingText, &deltas, 1);
 }
 
 #[test]

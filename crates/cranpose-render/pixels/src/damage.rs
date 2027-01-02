@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use cranpose_render_common::shape_outline::ShapeOutline;
-use cranpose_ui_graphics::{ArcGeometry, Brush, CornerRadii, Rect, TAU};
+use cranpose_ui_graphics::{ArcGeometry, Brush, CornerRadii, Rect, TAU, expand_rect};
 
 use crate::{
     area_join::{add_area, merge_areas},
@@ -350,6 +350,22 @@ pub(crate) fn add_changed_pair(
     PairChange::Different
 }
 
+// How far past its rect an item can reach, at most: the snap to its anchor and
+// the one to the pixel grid move it by half a pixel each, and its size grows to
+// whole pixels.
+const SNAP_REACH: f32 = 2.0;
+
+// Whether `item`, moved by `shift`, surely reaches no pixel of `window`, told
+// from its rect alone. `false` says nothing.
+fn stays_out_of_sight(item: ItemRef<'_>, shift: Shift, window: ClipBounds) -> bool {
+    let (rect, clip) = match item {
+        ItemRef::Shape(draw) if solid_fill(draw) => (draw.rect, draw.clip),
+        ItemRef::Text(draw) => (draw.glyph_reach(draw.rect), draw.clip),
+        _ => return false,
+    };
+    clip_rect_to_window(expand_rect(shift.rect(rect), SNAP_REACH), clip, window).is_none()
+}
+
 // Moves `item` of `scene` by `shift`, a move of its frame, and adds to
 // `areas` where it draws differently, as `add_changed_pair` does for an item
 // that took another's place; `held` says where it reached.
@@ -362,6 +378,13 @@ pub(crate) fn move_item(
     window: ClipBounds,
     areas: &mut Vec<ClipBounds>,
 ) {
+    // Most of a long page lies out of sight before its move and after it.
+    if let ItemReach::Kept(None) | ItemReach::Replaced(None) = held
+        && stays_out_of_sight(scene.item(item), shift, window)
+    {
+        shift_item(scene, item, shift);
+        return;
+    }
     // A solid fill that moves narrows to the strips along its moved edges.
     let fill = match item {
         RenderItem::Shape(at) if solid_fill(&scene.shapes[at]) => place_shape(&scene.shapes[at])

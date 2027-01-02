@@ -17,6 +17,7 @@
 # `disc_edges` a piece of the edge of each of four discs 80,000 pixels wide,
 # `moving_bars` 24 progress bars with round ends that all move in every frame,
 # `paths` the ESP32 demo's paths, `moves` its cards whose shadows move,
+# `scroll` a short viewport over a column of sixty rows that moves every frame,
 # `wall` a clock above 96 tiles that hold still.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
