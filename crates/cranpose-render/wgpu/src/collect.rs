@@ -7,7 +7,7 @@ use cranpose_render_common::{
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
-    scene_store::{Item, ItemRef, LayerRef, OwnedLeaf},
+    scene_store::{ItemRef, LayerRef, OwnedLeaf},
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
