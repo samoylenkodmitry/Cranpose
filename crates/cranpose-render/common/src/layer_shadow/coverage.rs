@@ -84,8 +84,8 @@ impl ShadowCoverage {
             .falloff(self.shadow.distance_correction * (1.0 - offset))
     }
 
-    /// The most pixels of a row that lie beside its flat run, or `None` where
-    /// a row can go without such a run.
+    /// The most pixels that a row within the shadow's bounds has beside its
+    /// flat run, or `None` where a row can go without such a run.
     pub fn most_beside(&self) -> Option<usize> {
         if self.shadow.turn != ShadowTurn::NONE || !self.level {
             return None;

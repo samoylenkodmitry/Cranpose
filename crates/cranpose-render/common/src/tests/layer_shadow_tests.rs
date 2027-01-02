@@ -320,6 +320,16 @@ fn rows_and_columns_alike_take_one_coverage() {
                 radius: 16.0,
             }),
         ),
+        // A round hole that is no circle.
+        round_shadow(
+            [0.0, 0.0, 120.0, 56.0],
+            [6.0; 4],
+            6.0,
+            Some(ShadowHole {
+                inset: 6.0,
+                radius: 22.0,
+            }),
+        ),
         // Corners of four radii, no hole.
         round_shadow([0.0, 0.0, 90.0, 33.0], [2.0, 12.0, 4.0, 20.0], 6.0, None),
         // An umbra shallower than its corners.
@@ -340,14 +350,16 @@ fn rows_and_columns_alike_take_one_coverage() {
     for (case, shadow) in cases.iter().enumerate() {
         let covering = ShadowCoverage::new(*shadow, ShadowRamp::Elevation);
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
+        let first = shadow.bounds.x.floor() as i32;
+        let len = ((shadow.bounds.x + shadow.bounds.width).ceil() as i32 - first) as usize;
         for &y in &rows {
+            if let Some(most) = covering.most_beside() {
+                // Panics where more pixels than announced lie beside the run.
+                covering.row(first, len, y, &mut vec![0.0; most]);
+            }
             let mut row = vec![0.0_f32; 143];
             let flat = covering.row(-3, 143, y, &mut row);
             flats += flat.places.len();
-            assert!(
-                covering.most_beside().unwrap_or(143) >= 143 - flat.places.len(),
-                "case {case}: the row at {y} has more pixels beside its flat run than announced"
-            );
             let right = flat.places.start..flat.places.start + 143 - flat.places.end;
             row.copy_within(right, flat.places.end);
             row[flat.places].fill(flat.coverage);
