@@ -13,9 +13,6 @@ pub(crate) struct FrameLayoutArena {
     pub(super) dirty_roots: Vec<NodeId>,
     /// The marks a pass that starts from the dirty nodes cleared.
     pub(super) cleared_marks: Vec<(NodeId, crate::widgets::nodes::LayoutDirt)>,
-    // The nodes whose modifiers place their content elsewhere in this pass,
-    // in ascending order.
-    pub(crate) moved: Vec<NodeId>,
     pub(super) open_chains: OpenChains,
 }
 

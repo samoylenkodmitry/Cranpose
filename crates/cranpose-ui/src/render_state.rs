@@ -44,6 +44,9 @@ pub(crate) use stale_slices::schedule_modifier_slices_repass;
 
 struct RenderState {
     layout_repasses: RefCell<DirtyNodeSet<LayoutRepass>>,
+    // The nodes whose content moves in the layout pass that runs, in ascending
+    // order.
+    moved_nodes: RefCell<Vec<NodeId>>,
     measure_repasses: RefCell<DirtyNodeSet>,
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
@@ -116,6 +119,7 @@ impl RenderState {
         let density_bits = normalize_density(density).to_bits();
         Self {
             layout_repasses: RefCell::new(DirtyNodeSet::default()),
+            moved_nodes: RefCell::new(Vec::new()),
             measure_repasses: RefCell::new(DirtyNodeSet::default()),
             draw_repasses: RefCell::new(DirtyNodeSet::default()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::default()),

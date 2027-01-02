@@ -42,17 +42,14 @@ impl LayoutBuilderState {
     // Whether the content of any node moves in this pass.
     #[inline]
     pub(super) fn content_moves(&self) -> bool {
-        !self.frame_arena.borrow().moved.is_empty()
+        !self.context.moved_nodes().borrow().is_empty()
     }
 
     // Whether the content of `node_id` moves in this pass.
     #[inline]
     pub(super) fn places_content_again(&self, node_id: NodeId) -> bool {
-        self.frame_arena
-            .borrow()
-            .moved
-            .binary_search(&node_id)
-            .is_ok()
+        let moved = self.context.moved_nodes().borrow();
+        moved.binary_search(&node_id).is_ok()
     }
 
     // Runs the modifiers of a node whose content moves, at the constraints that
@@ -97,22 +94,24 @@ impl LayoutBuilderState {
         }
     }
 
-    // Ends the moves of a pass. A node that the pass did not reach measures
-    // when a later one does.
+    // Ends the moves of the pass.
     pub(super) fn leave_moves(&self) {
-        let mut arena = self.frame_arena.borrow_mut();
-        if arena.moved.is_empty() {
-            return;
+        if self.content_moves()
+            && let Ok(applier) = self.applier.try_borrow()
+        {
+            end_moves(&applier, &mut self.context.moved_nodes().borrow_mut());
         }
-        if let Ok(applier) = self.applier.try_borrow() {
-            for &node_id in &arena.moved {
-                if let Some(node) = live_layout_node(&applier, node_id)
-                    && node.cache().dirt().any()
-                {
-                    node.cache().mark_needs_layout();
-                }
-            }
+    }
+}
+
+// Forgets the nodes whose content moved in a pass. One that the pass did not
+// reach measures when a later one does.
+pub(super) fn end_moves(applier: &MemoryApplier, moved: &mut Vec<NodeId>) {
+    for node_id in moved.drain(..) {
+        if let Some(node) = live_layout_node(applier, node_id)
+            && node.cache().dirt().any()
+        {
+            node.cache().mark_needs_layout();
         }
-        arena.moved.clear();
     }
 }

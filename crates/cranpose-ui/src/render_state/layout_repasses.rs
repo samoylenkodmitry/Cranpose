@@ -1,6 +1,8 @@
 // The nodes that wait for a layout pass: those that measure again and those
 // that place their content elsewhere.
 
+use std::cell::RefCell;
+
 use cranpose_core::NodeId;
 
 use super::{
@@ -26,14 +28,10 @@ impl AppContext {
         self.state.layout_repasses.borrow_mut().take_dirty_nodes()
     }
 
-    // Takes the list of the nodes whose content moves in the next pass.
-    pub(crate) fn take_moved_nodes(&self) -> Vec<NodeId> {
-        std::mem::take(&mut self.layout_frame_arena.borrow_mut().moved)
-    }
-
-    // Gives the next pass the nodes whose content moves, in ascending order.
-    pub(crate) fn put_moved_nodes(&self, moved: Vec<NodeId>) {
-        self.layout_frame_arena.borrow_mut().moved = moved;
+    // The nodes whose content moves in the pass that runs, in ascending order.
+    #[inline]
+    pub(crate) fn moved_nodes(&self) -> &RefCell<Vec<NodeId>> {
+        &self.state.moved_nodes
     }
 
     // Takes the nodes that place their content elsewhere into `placed`, and
