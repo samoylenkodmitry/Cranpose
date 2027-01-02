@@ -16,6 +16,7 @@
 # `plain_fills` 240 bars without round corners whose heights change every frame,
 # `disc_edges` a piece of the edge of each of four discs 80,000 pixels wide,
 # `moving_bars` 24 progress bars with round ends that all move in every frame,
+# `paths` the ESP32 demo's paths, `moves` its cards whose shadows move,
 # `wall` a clock above 96 tiles that hold still.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
@@ -821,6 +822,20 @@ moving_bars      copied                          4130          0
 moving_bars      realloc_bytes                       0          0
 moving_bars      instructions               519124.00       9.65
 moving_bars-rgba instructions               510781.00       9.65
+paths            malloc                      10.28       0.00
+paths            realloc                      0.32       0.00
+paths            live                         0.00       0.00
+paths            copied                      14780          0
+paths            realloc_bytes                  36          0
+paths            instructions           1525216.00       9.65
+paths-rgba       instructions           1633311.00       9.65
+moves            malloc                       3.87       0.00
+moves            realloc                      0.15       0.00
+moves            live                         0.00       0.00
+moves            copied                      26984          0
+moves            realloc_bytes                  20          0
+moves            instructions           4866324.00       9.65
+moves-rgba       instructions           5164288.00       9.65
 wall             malloc                       2.02       0.00
 wall             realloc                      1.00       0.00
 wall             live                         0.00       0.00

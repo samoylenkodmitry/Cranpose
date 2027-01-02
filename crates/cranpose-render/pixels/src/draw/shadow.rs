@@ -63,7 +63,7 @@ pub(super) fn draw_shadow<P: Pixel>(
     // Rows alike in what their y gives the coverage take the same coverage
     // at every x: a band of columns computes it for the first of them only.
     let rows = shape.rows();
-    let width = (bounds.max_x - bounds.min_x) as usize;
+    let width = bounds.max_x.abs_diff(bounds.min_x) as usize;
     let band = match rows.most_beside() {
         Some(beside) if beside <= SHADOW_COLUMNS => width,
         _ => SHADOW_COLUMNS,
