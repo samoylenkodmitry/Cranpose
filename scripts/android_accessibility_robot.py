@@ -72,7 +72,10 @@ def main():
             output = device.command(
                 'shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
                 ','.join([navigation, *others]),
-                'com.compose_rs.demo.robot.test/androidx.test.runner.AndroidJUnitRunner', timeout=120)
+                'com.compose_rs.demo.robot.test/androidx.test.runner.AndroidJUnitRunner',
+                # A run that hangs ends here. Its 27 tests take 68 to 77 s on most of
+                # GitHub's machines and passed 120 s on a slow one.
+                timeout=300)
             (args.output / 'instrumentation.log').write_text(output)
             report['tests_passed'] = completed_tests(output, TEST_CLASSES)
             report['reconnect'] = 'not_requested' if args.connected_only else 'included'
@@ -82,7 +85,9 @@ def main():
         report.update(status='failed', error=str(error))
         output = getattr(error, 'output', None)
         if output:
-            (args.output / 'command-error.log').write_bytes(output.encode() if isinstance(output, str) else output)
+            text = output if isinstance(output, str) else output.decode(errors='replace')
+            (args.output / 'command-error.log').write_text(text)
+            print(failure_report(text))
         raise
     finally:
         (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

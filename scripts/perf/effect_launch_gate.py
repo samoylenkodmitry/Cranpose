@@ -120,12 +120,15 @@ EXCLUSIVE_TIME_PLATFORMS = frozenset({
     "web-webgl",
     "ios-sim-metal",
 })
-# A platform whose adapter draws in software: the hosted Windows VM renders on
-# the CPU, so the time of a launch follows the speed of the VM (209 to 508 ms of
-# one second start over nine nights, with equal passes). Its launch time is
-# reported and its passes and memory are gated.
+# A platform whose adapter draws in software: the hosted Windows VM and the
+# Android emulator render on the CPU, so the time of a launch follows the speed
+# of the VM (on Windows 209 to 508 ms of one second start over nine nights, in
+# the emulator 590 to 3930 ms of a first start over eight, with 7 or 8 passes
+# at the peak).
+# Its launch time is reported and its passes and memory are gated.
 WALL_TIME_REPORTED_PLATFORMS = frozenset({
     "windows-dx12",
+    "android-emu",
 })
 # The driver of the iOS simulator writes commands into a pool of 64 KB blocks.
 # How many of them a second start holds at its peak follows the timing: 15.06 to
