@@ -390,9 +390,9 @@ class EffectLaunchGateCliTests(unittest.TestCase):
     def test_budget_tracks_max_and_spread_across_repeats(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            r1 = write_json(root / "r1.json", sample_report("android-emu", peak=6, launch_ms=300, peak_fp=50_000_000, rest_fp=40_000_000))
-            r2 = write_json(root / "r2.json", sample_report("android-emu", peak=8, launch_ms=420, peak_fp=55_000_000, rest_fp=40_000_000))
-            r3 = write_json(root / "r3.json", sample_report("android-emu", peak=7, launch_ms=350, peak_fp=52_000_000, rest_fp=40_000_000))
+            r1 = write_json(root / "r1.json", sample_report("watchos-sim-pixels", peak=6, launch_ms=300, peak_fp=50_000_000, rest_fp=40_000_000))
+            r2 = write_json(root / "r2.json", sample_report("watchos-sim-pixels", peak=8, launch_ms=420, peak_fp=55_000_000, rest_fp=40_000_000))
+            r3 = write_json(root / "r3.json", sample_report("watchos-sim-pixels", peak=7, launch_ms=350, peak_fp=52_000_000, rest_fp=40_000_000))
             res = run_gate("budget", str(r1), str(r2), str(r3))
             self.assertEqual(res.returncode, 0, res.stderr)
             bud_lines = res.stdout.strip().splitlines()
@@ -401,9 +401,9 @@ class EffectLaunchGateCliTests(unittest.TestCase):
                 (p.split()[0], p.split()[1], p.split()[2]): (int(p.split()[3]), int(p.split()[4]))
                 for p in bud_lines[1:]
             }
-            self.assertEqual(by_key[("android-emu", "first", "peak_passes")], (8, 2))
-            self.assertEqual(by_key[("android-emu", "first", "launch_duration_ms")], (420, 120))
-            self.assertEqual(by_key[("android-emu", "first", "peak_footprint_bytes")], (55_000_000, 5_000_000))
+            self.assertEqual(by_key[("watchos-sim-pixels", "first", "peak_passes")], (8, 2))
+            self.assertEqual(by_key[("watchos-sim-pixels", "first", "launch_duration_ms")], (420, 120))
+            self.assertEqual(by_key[("watchos-sim-pixels", "first", "peak_footprint_bytes")], (55_000_000, 5_000_000))
 
     def test_check_report_rejects_over_budget_and_allows_slack_and_improvement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -411,11 +411,11 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             # Shared runner keeps 25% share and 100 ms minimum floor.
             base_a = write_json(
                 root / "a.json",
-                sample_report("android-emu", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
+                sample_report("watchos-sim-pixels", peak=8, launch_ms=400, peak_fp=100_000_000, retained=4_000_000),
             )
             base_b = write_json(
                 root / "b.json",
-                sample_report("android-emu", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
+                sample_report("watchos-sim-pixels", peak=8, launch_ms=380, peak_fp=99_000_000, retained=3_000_000),
             )
             bud_res = run_gate("budget", str(base_a), str(base_b))
             self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
@@ -427,14 +427,14 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             # retained budget=4M, spread=1M, 0% slack -> 5M allowed.
             within = write_json(
                 root / "within.json",
-                sample_report("android-emu", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
+                sample_report("watchos-sim-pixels", peak=8, launch_ms=520, peak_fp=106_000_000, retained=5_000_000),
             )
             ok = run_gate("check-report", str(within), "--budget", str(bud_path))
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
             regressed = write_json(
                 root / "regressed.json",
-                sample_report("android-emu", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
+                sample_report("watchos-sim-pixels", peak=9, launch_ms=521, peak_fp=106_000_001, retained=5_000_001),
             )
             bad = run_gate("check-report", str(regressed), "--budget", str(bud_path))
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
@@ -445,33 +445,34 @@ class EffectLaunchGateCliTests(unittest.TestCase):
 
             improved = write_json(
                 root / "improved.json",
-                sample_report("android-emu", rest_fp=35_000_000),
+                sample_report("watchos-sim-pixels", rest_fp=35_000_000),
             )
             imp = run_gate("check-report", str(improved), "--budget", str(bud_path))
             self.assertEqual(imp.returncode, 0, imp.stdout + imp.stderr)
             self.assertIn("fell resting_footprint_bytes", imp.stdout)
 
     def test_software_adapter_launch_time_is_reported_and_passes_stay_gated(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            a = write_json(root / "a.json", sample_report("windows-dx12", peak=8, launch_ms=209, peak_fp=100_000_000))
-            b = write_json(root / "b.json", sample_report("windows-dx12", peak=8, launch_ms=320, peak_fp=100_000_000))
-            bud_res = run_gate("budget", str(a), str(b))
-            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
-            self.assertNotIn("launch_duration_ms", bud_res.stdout)
-            bud_path = root / "budget.txt"
-            bud_path.write_text(bud_res.stdout, encoding="utf-8")
+        for platform in ["windows-dx12", "android-emu"]:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                a = write_json(root / "a.json", sample_report(platform, peak=8, launch_ms=209, peak_fp=100_000_000))
+                b = write_json(root / "b.json", sample_report(platform, peak=8, launch_ms=320, peak_fp=100_000_000))
+                bud_res = run_gate("budget", str(a), str(b))
+                self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+                self.assertNotIn("launch_duration_ms", bud_res.stdout)
+                bud_path = root / "budget.txt"
+                bud_path.write_text(bud_res.stdout, encoding="utf-8")
 
-            # The hosted VM took 508 ms for a second start that took 209 ms on a quicker night.
-            slow = write_json(root / "slow.json", sample_report("windows-dx12", peak=8, launch_ms=508, peak_fp=100_000_000))
-            ok = run_gate("check-report", str(slow), "--budget", str(bud_path))
-            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-            self.assertRegex(ok.stdout, r"launch_duration_ms +508 ms +reported")
+                # The hosted VM took 508 ms for a second start that took 209 ms on a quicker night.
+                slow = write_json(root / "slow.json", sample_report(platform, peak=8, launch_ms=508, peak_fp=100_000_000))
+                ok = run_gate("check-report", str(slow), "--budget", str(bud_path))
+                self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+                self.assertRegex(ok.stdout, r"launch_duration_ms +508 ms +reported")
 
-            more_passes = write_json(root / "passes.json", sample_report("windows-dx12", peak=9, launch_ms=508, peak_fp=100_000_000))
-            bad = run_gate("check-report", str(more_passes), "--budget", str(bud_path))
-            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
-            self.assertIn("ROSE peak_passes", bad.stdout)
+                more_passes = write_json(root / "passes.json", sample_report(platform, peak=9, launch_ms=508, peak_fp=100_000_000))
+                bad = run_gate("check-report", str(more_passes), "--budget", str(bud_path))
+                self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+                self.assertIn("ROSE peak_passes", bad.stdout)
 
     def test_a_simulator_start_is_checked_by_what_it_draws_and_not_by_its_drivers_peak(self) -> None:
         mib = 1024 * 1024
