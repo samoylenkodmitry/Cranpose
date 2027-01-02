@@ -24,6 +24,18 @@ use crate::*;
 pub struct BufferMapBatch(Arc<AtomicBool>);
 
 impl BufferMapBatch {
+    // A staging chunk has just one request. An encoder dropped before
+    // submission drops its callback, so only a successful map can clear this.
+    pub(crate) fn map_write_on_submit(&mut self, encoder: &CommandEncoder, buffer: &Buffer) {
+        self.0.store(true, Ordering::Relaxed);
+        let failed = self.0.clone();
+        encoder.map_buffer_on_submit(buffer, MapMode::Write, .., move |result| {
+            if result.is_ok() {
+                failed.store(false, Ordering::Release);
+            }
+        });
+    }
+
     /// Returns `None` until all requests have finished. Takes the combined result
     /// and resets the batch for reuse. A canceled request fails the batch.
     pub fn take_result(&mut self) -> Option<Result<(), BufferAsyncError>> {

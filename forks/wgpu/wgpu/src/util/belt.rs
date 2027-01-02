@@ -1,13 +1,11 @@
 use crate::{
     util::align_to, Buffer, BufferAddress, BufferDescriptor, BufferSize, BufferSlice, BufferUsages,
-    BufferViewMut, CommandEncoder, Device, MapMode,
+    BufferMapBatch, BufferViewMut, CommandEncoder, Device, MapMode,
 };
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use wgt::Features;
 
-use super::Mutex;
 use crate::COPY_BUFFER_ALIGNMENT;
 
 #[cfg(send_sync)]
@@ -45,11 +43,8 @@ pub struct StagingBelt {
     /// Chunks that have scheduled transfers already; they are unmapped and some
     /// command encoder has one or more commands with them as source.
     closed_chunks: Vec<Chunk>,
-    /// Chunks that are back from the GPU and ready to be mapped for write and put
-    /// into `active_chunks`.
-    free_chunks: Vec<Chunk>,
-    // Callbacks can run on other threads. Keep their storage across batches.
-    returned: Arc<Mutex<Vec<Chunk>>>,
+    // The belt keeps each chunk until its map succeeds or fails.
+    recalled_chunks: Vec<Chunk>,
     /// Whether the belt has grown since last recall.
     grew_since_recall: bool,
 }
@@ -115,8 +110,7 @@ impl StagingBelt {
             buffer_usages,
             active_chunks: Vec::new(),
             closed_chunks: Vec::new(),
-            free_chunks: Vec::new(),
-            returned: Arc::new(Mutex::new(Vec::new())),
+            recalled_chunks: Vec::new(),
             grew_since_recall: false,
         }
     }
@@ -207,27 +201,20 @@ impl StagingBelt {
             .position(|chunk| chunk.can_allocate(size, alignment))
         {
             self.active_chunks.swap_remove(index)
+        } else if let Some(chunk) = self.take_recalled(size, alignment) {
+            chunk
         } else {
-            self.receive_chunks(); // ensure self.free_chunks is up to date
-
-            if let Some(index) = self
-                .free_chunks
-                .iter()
-                .position(|chunk| chunk.can_allocate(size, alignment))
-            {
-                self.free_chunks.swap_remove(index)
-            } else {
-                self.grew_since_recall = true;
-                Chunk {
-                    buffer: self.device.create_buffer(&BufferDescriptor {
-                        label: Some("(wgpu internal) StagingBelt staging buffer"),
-                        size: self.chunk_size.max(size.get()),
-                        usage: self.buffer_usages,
-                        mapped_at_creation: true,
-                    }),
-                    offset: 0,
-                    used_since_recall: false,
-                }
+            self.grew_since_recall = true;
+            Chunk {
+                buffer: self.device.create_buffer(&BufferDescriptor {
+                    label: Some("(wgpu internal) StagingBelt staging buffer"),
+                    size: self.chunk_size.max(size.get()),
+                    usage: self.buffer_usages,
+                    mapped_at_creation: true,
+                }),
+                mapping: BufferMapBatch::default(),
+                offset: 0,
+                used_since_recall: false,
             }
         };
 
@@ -264,17 +251,9 @@ impl StagingBelt {
     /// [`StagingBelt::write_buffer()`] are submitted. Additional calls are harmless.
     /// Not calling this as soon as possible may result in increased buffer memory usage.
     pub fn recall(&mut self) {
-        self.receive_chunks();
-
         for chunk in self.closed_chunks.drain(..) {
-            let returned = self.returned.clone();
-            chunk
-                .buffer
-                .clone()
-                .slice(..)
-                .map_async(MapMode::Write, move |_| {
-                    returned.lock().push(chunk);
-                });
+            chunk.buffer.slice(..).map_async_batched(MapMode::Write, chunk.mapping.clone());
+            self.recalled_chunks.push(chunk);
         }
     }
 
@@ -300,26 +279,37 @@ impl StagingBelt {
     /// [`Queue`]: crate::Queue
     pub fn finish_and_recall_on_submit(&mut self, encoder: &CommandEncoder) {
         self.finish();
-        self.receive_chunks();
-
-        for chunk in self.closed_chunks.drain(..) {
-            let returned = self.returned.clone();
-            let buffer = chunk.buffer.clone();
-            encoder.map_buffer_on_submit(&buffer, MapMode::Write, .., move |_| {
-                returned.lock().push(chunk);
-            });
+        for mut chunk in self.closed_chunks.drain(..) {
+            chunk.mapping.map_write_on_submit(encoder, &chunk.buffer);
+            self.recalled_chunks.push(chunk);
         }
     }
 
-    fn receive_chunks(&mut self) {
-        self.free_chunks.append(&mut self.returned.lock());
+    fn take_recalled(&mut self, size: BufferSize, alignment: BufferAddress) -> Option<Chunk> {
+        let mut index = 0;
+        while let Some(chunk) = self.recalled_chunks.get_mut(index) {
+            match chunk.mapping.take_result() {
+                Some(Ok(())) if chunk.can_allocate(size, alignment) => {
+                    return Some(self.recalled_chunks.swap_remove(index));
+                }
+                Some(Err(_)) => {
+                    self.recalled_chunks.swap_remove(index);
+                }
+                _ => index += 1,
+            }
+        }
+        None
     }
 
     /// Discard all free chunks that have not been used since the last
     /// [`StagingBelt::recall()`] back to the device and unmap their buffers.
     pub fn discard_free_chunks(&mut self) {
-        self.receive_chunks();
-        self.free_chunks.retain_mut(|chunk| {
+        self.recalled_chunks.retain_mut(|chunk| {
+            match chunk.mapping.take_result() {
+                None => return true,
+                Some(Err(_)) => return false,
+                Some(Ok(())) => {}
+            }
             if !self.grew_since_recall || chunk.used_since_recall {
                 chunk.used_since_recall = false;
                 true
@@ -340,8 +330,7 @@ impl fmt::Debug for StagingBelt {
             buffer_usages,
             active_chunks,
             closed_chunks,
-            free_chunks,
-            returned: _,
+            recalled_chunks,
             grew_since_recall: _,
         } = self;
         f.debug_struct("StagingBelt")
@@ -350,13 +339,14 @@ impl fmt::Debug for StagingBelt {
             .field("buffer_usages", buffer_usages)
             .field("active_chunks", &active_chunks.len())
             .field("closed_chunks", &closed_chunks.len())
-            .field("free_chunks", &free_chunks.len())
+            .field("recalled_chunks", &recalled_chunks.len())
             .finish_non_exhaustive()
     }
 }
 
 struct Chunk {
     buffer: Buffer,
+    mapping: BufferMapBatch,
     offset: BufferAddress,
     used_since_recall: bool,
 }
