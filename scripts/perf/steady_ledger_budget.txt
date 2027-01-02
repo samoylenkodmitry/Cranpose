@@ -735,6 +735,13 @@ paragraph-short-present copied                      22428          0
 paragraph-short-present realloc_bytes                   0          0
 paragraph-short-present peak_malloc                 37.00       0.00
 paragraph-short-present instructions            103714.90       0.00
+words-present    malloc                     36.02       0.32
+words-present    realloc                     0.25       0.00
+words-present    live                        0.17       0.28
+words-present    copied                     37878          2
+words-present    realloc_bytes               4186          0
+words-present    peak_malloc                39.00       1.00
+words-present    instructions           330446.43       0.00
 labels-present   malloc                    1240.05       0.02
 labels-present   realloc                      0.00       0.00
 labels-present   live                         0.00       1.20
