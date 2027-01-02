@@ -8,11 +8,10 @@ use std::{mem::size_of, ops::Range};
 use cranpose_core::{NodeId, RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_ui::{Point, Rect, Size};
 
-use crate::graph::TextPrimitiveNode;
-
 use super::{
     Item, RecordEvent, RecordKind, SceneStore, Span, SpanPool, node_records::LookupTarget,
 };
+use crate::graph::TextPrimitiveNode;
 
 const LEN_MASK: u16 = 0x3FFF;
 const PIXEL_SENSITIVE_BIT: u16 = 1 << 14;
