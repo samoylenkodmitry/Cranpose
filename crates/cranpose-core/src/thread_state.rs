@@ -91,6 +91,7 @@ pub(crate) struct SnapshotThreadState {
     pub(crate) current: RefCell<Option<AnySnapshot>>,
     pub(crate) apply_observers: RefCell<ApplyObservers>,
     pub(crate) last_writes: RefCell<FixedHashMap<ObjectId, SnapshotId>>,
+    pub(crate) last_write_stamp: Cell<u64>,
     pub(crate) extra_state_objects: RefCell<SnapshotWeakSet>,
     pub(crate) last_unused_record_cleanup: Cell<SnapshotId>,
     pub(crate) pinning: RefCell<PinningTable>,
@@ -109,6 +110,7 @@ impl SnapshotThreadState {
             current: RefCell::new(None),
             apply_observers: RefCell::new(ApplyObservers::new()),
             last_writes: RefCell::new(fixed_hash_map()),
+            last_write_stamp: Cell::new(0),
             extra_state_objects: RefCell::new(SnapshotWeakSet::new()),
             last_unused_record_cleanup: Cell::new(SnapshotId(0)),
             pinning: RefCell::new(PinningTable::new()),
@@ -127,6 +129,7 @@ impl SnapshotThreadState {
             current,
             apply_observers,
             last_writes,
+            last_write_stamp,
             extra_state_objects,
             last_unused_record_cleanup,
             pinning,
@@ -141,6 +144,7 @@ impl SnapshotThreadState {
         swap_values(current, &other.current);
         swap_values(apply_observers, &other.apply_observers);
         swap_values(last_writes, &other.last_writes);
+        last_write_stamp.swap(&other.last_write_stamp);
         swap_values(extra_state_objects, &other.extra_state_objects);
         last_unused_record_cleanup.swap(&other.last_unused_record_cleanup);
         swap_values(pinning, &other.pinning);

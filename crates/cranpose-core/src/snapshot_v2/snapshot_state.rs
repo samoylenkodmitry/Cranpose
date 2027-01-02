@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    num::NonZeroU64,
     rc::Rc,
 };
 
@@ -14,6 +15,22 @@ use crate::{
 // Called once with the state of the snapshot that is being disposed.
 type OnDispose = Box<dyn FnOnce(&SnapshotState)>;
 
+// Stands for one write in a snapshot that the global state does not show yet.
+// Each write of a thread has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WriteStamp(NonZeroU64);
+
+impl WriteStamp {
+    fn next() -> Option<Self> {
+        crate::thread_state::try_snapshots(|state| {
+            let stamp = state.last_write_stamp.get() + 1;
+            state.last_write_stamp.set(stamp);
+            NonZeroU64::new(stamp).map(Self)
+        })
+        .flatten()
+    }
+}
+
 pub(crate) struct SnapshotState {
     pub(crate) id: Cell<SnapshotId>,
     // The ids under which this snapshot wrote before its present one, and
@@ -26,6 +43,9 @@ pub(crate) struct SnapshotState {
     pub(crate) write_observer: RefCell<Option<WriteObserver>>,
     #[expect(clippy::type_complexity, reason = "modified states by id")]
     pub(crate) modified: RefCell<HashMap<ObjectId, (Rc<dyn StateObject>, SnapshotId)>>,
+    // The last write that this snapshot sees and the global one does not: its
+    // own or one of the snapshot it was taken from.
+    last_write: Cell<Option<WriteStamp>>,
     on_dispose: Cell<Option<OnDispose>>,
     runtime_tracking: RuntimeTracking,
     pending_children: RefCell<HashSet<SnapshotId>>,
@@ -86,6 +106,7 @@ impl SnapshotState {
             read_observer: RefCell::new(read_observer),
             write_observer: RefCell::new(write_observer),
             modified: RefCell::new(HashMap::default()),
+            last_write: Cell::new(None),
             on_dispose: Cell::new(None),
             runtime_tracking,
             pending_children: RefCell::new(HashSet::default()),
@@ -110,6 +131,7 @@ impl SnapshotState {
             read_observer: own_read_observer,
             write_observer: own_write_observer,
             modified,
+            last_write,
             on_dispose,
             runtime_tracking,
             pending_children,
@@ -122,6 +144,7 @@ impl SnapshotState {
         *own_read_observer.get_mut() = read_observer;
         *own_write_observer.get_mut() = write_observer;
         modified.get_mut().clear();
+        last_write.set(None);
         *on_dispose.get_mut() = None;
         *runtime_tracking = RuntimeTracking::Untracked;
         pending_children.get_mut().clear();
@@ -134,8 +157,18 @@ impl SnapshotState {
         }
     }
 
+    pub(crate) const fn last_write(&self) -> Option<WriteStamp> {
+        self.last_write.get()
+    }
+
+    /// Notes that this snapshot sees the writes of the one it was taken from.
+    pub(crate) fn see_writes_up_to(&self, last_write: Option<WriteStamp>) {
+        self.last_write.set(last_write);
+    }
+
     pub(crate) fn record_write(&self, state: Rc<dyn StateObject>, writer_id: SnapshotId) {
         let state_id = state.object_id();
+        self.last_write.set(WriteStamp::next());
 
         let observer = {
             let mut modified = self.modified.borrow_mut();
@@ -217,6 +250,8 @@ impl SnapshotState {
     pub(crate) fn hand_over(&self, parent: &Self) {
         let ids = parent.previous_ids.borrow().or(&self.own_ids());
         parent.previous_ids.replace(ids);
+        // Neither the parent nor this snapshot saw the writes of both before.
+        parent.last_write.set(WriteStamp::next());
         if parent.id.get() < self.id.get() {
             parent.advance();
         }

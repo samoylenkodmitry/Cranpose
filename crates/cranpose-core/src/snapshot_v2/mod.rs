@@ -53,7 +53,7 @@ pub use readonly::ReadonlySnapshot;
 pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshots_of, with_runtime};
 #[cfg(test)]
 pub(crate) use runtime::{TestRuntimeGuard, reset_runtime_for_tests};
-pub(crate) use snapshot_state::{Pinning, RuntimeTracking, SnapshotState};
+pub(crate) use snapshot_state::{Pinning, RuntimeTracking, SnapshotState, WriteStamp};
 pub use transparent::{TransparentObserverMutableSnapshot, TransparentObserverSnapshot};
 
 /// Observer that is called when a state object is read.
@@ -370,6 +370,20 @@ impl AnySnapshot {
         }
     }
 
+    // The last write that the snapshot sees and the global one does not, where
+    // the snapshot takes writes.
+    fn unapplied_write(&self) -> Option<WriteStamp> {
+        match self {
+            Self::Mutable(s) => s.state.last_write(),
+            Self::NestedMutable(s) => s.state.last_write(),
+            Self::TransparentMutable(s) => s.state.last_write(),
+            Self::Readonly(_)
+            | Self::NestedReadonly(_)
+            | Self::Global(_)
+            | Self::TransparentReadonly(_) => None,
+        }
+    }
+
     /// Take a nested mutable snapshot (only valid for mutable snapshots).
     pub fn take_nested_mutable_snapshot(
         &self,
@@ -397,6 +411,29 @@ impl AnySnapshot {
 /// Get the current snapshot, or None if not in a snapshot context.
 pub fn current_snapshot() -> Option<AnySnapshot> {
     crate::thread_state::try_snapshots(|state| state.current.borrow().clone()).flatten()
+}
+
+// The last write that the current snapshot sees and the global one does not.
+pub(crate) fn unapplied_write() -> Option<WriteStamp> {
+    crate::thread_state::try_snapshots(|state| {
+        state
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(AnySnapshot::unapplied_write)
+    })
+    .flatten()
+}
+
+// Whether what is written now waits for a snapshot to apply, which can fail.
+pub(crate) fn writes_can_be_dropped() -> bool {
+    crate::thread_state::try_snapshots(|state| {
+        matches!(
+            &*state.current.borrow(),
+            Some(AnySnapshot::Mutable(_) | AnySnapshot::NestedMutable(_))
+        )
+    })
+    .unwrap_or(false)
 }
 
 // The snapshot in which a pass starts.
@@ -502,7 +539,8 @@ pub(crate) fn take_transparent_observer_mutable_snapshot_reusing(
     recycled: Option<Rc<TransparentObserverMutableSnapshot>>,
 ) -> Rc<TransparentObserverMutableSnapshot> {
     let parent = current_snapshot();
-    match parent {
+    let last_write = parent.as_ref().and_then(AnySnapshot::unapplied_write);
+    let snapshot = match parent {
         Some(AnySnapshot::TransparentMutable(transparent)) if transparent.can_reuse() => {
             let (parent_read, parent_write) = transparent.observers();
             if already_observes(&read_observer, &parent_read)
@@ -533,7 +571,9 @@ pub(crate) fn take_transparent_observer_mutable_snapshot_reusing(
                 None,
             )
         }
-    }
+    };
+    snapshot.state.see_writes_up_to(last_write);
+    snapshot
 }
 
 fn already_observes(requested: &Option<ReadObserver>, installed: &Option<ReadObserver>) -> bool {
@@ -903,6 +943,7 @@ where
         Rc::clone(parent) as Rc<dyn NestedMutableParent>,
         parent_id,
     );
+    nested.state.see_writes_up_to(state.last_write());
     state.advance();
 
     let nested_count = parent.nested_count();
