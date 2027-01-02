@@ -330,6 +330,8 @@
 # runs of values and nodes that keep their places, on main 380224cd8.
 # The realloc and realloc_bytes budgets of movable-context-menu come from the
 # same change on main 1833cffcf (run 51610805140).
+# The scroll rows come from three runs (--repeats 3) on samarch-1 on main
+# 9db48c521, their `instructions` lines from a hosted A/B (run 53273298199).
 # The stand-ins rows come from two runs of one build of that row on samarch-1
 # at the head of its PR, on main after #3771.
 # The observer-many-states rows come from one hosted run (51920043431) at the
@@ -837,6 +839,13 @@ moves            copied                      26984          0
 moves            realloc_bytes                  20          0
 moves            instructions           4866324.00       9.65
 moves-rgba       instructions           5164288.00       9.65
+scroll           malloc                       3.27       0.00
+scroll           realloc                      0.00       0.00
+scroll           live                         0.00       0.00
+scroll           copied                        500          0
+scroll           realloc_bytes                   0          0
+scroll           instructions            389250.00       9.65
+scroll-rgba      instructions            381384.00       9.65
 wall             malloc                       2.02       0.00
 wall             realloc                      1.00       0.00
 wall             live                         0.00       0.00
