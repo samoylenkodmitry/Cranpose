@@ -94,7 +94,7 @@ impl ReadonlySnapshot {
 
     pub(crate) fn set_on_dispose<F>(&self, f: F)
     where
-        F: FnOnce() + 'static,
+        F: FnOnce(&SnapshotState) + 'static,
     {
         self.state.set_on_dispose(f);
     }

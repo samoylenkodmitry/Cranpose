@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::RetiredValuesScope;
 
 /// A nested read-only snapshot.
 ///
@@ -120,7 +121,7 @@ impl NestedReadonlySnapshot {
 /// is used for cheap cloning within a single thread, not for cross-thread sharing.
 pub struct NestedMutableSnapshot {
     pub(super) state: SnapshotState,
-    parent: Weak<MutableSnapshot>,
+    parent: Rc<dyn NestedMutableParent>,
     nested_count: Cell<usize>,
     applied: Cell<bool>,
     base_parent_id: SnapshotId,
@@ -129,12 +130,12 @@ pub struct NestedMutableSnapshot {
 impl NestedMutableSnapshot {
     /// Creates a nested mutable snapshot with the given id and invalid set. `parent` receives the
     /// writes on `apply`. `base_parent_id` is the id of the parent when this snapshot was taken.
-    pub fn new(
+    pub(crate) fn new(
         id: SnapshotId,
         invalid: SnapshotIdSet,
         read_observer: Option<ReadObserver>,
         write_observer: Option<WriteObserver>,
-        parent: Weak<MutableSnapshot>,
+        parent: Rc<dyn NestedMutableParent>,
         base_parent_id: SnapshotId,
     ) -> Rc<Self> {
         Rc::new(Self {
@@ -169,25 +170,14 @@ impl NestedMutableSnapshot {
 
     pub(crate) fn set_on_dispose<F>(&self, f: F)
     where
-        F: FnOnce() + 'static,
+        F: FnOnce(&SnapshotState) + 'static,
     {
         self.state.set_on_dispose(f);
     }
 
-    /// Returns the root mutable snapshot above this one. If the root is gone, returns a new root
-    /// snapshot built from this snapshot's id, invalid set and observers.
+    /// Returns the root mutable snapshot above this one.
     pub fn root_mutable(&self) -> Rc<MutableSnapshot> {
-        if let Some(parent) = self.parent.upgrade() {
-            parent.root_mutable()
-        } else {
-            MutableSnapshot::new(
-                self.state.id.get(),
-                self.state.invalid.borrow().clone(),
-                self.state.read_observer.borrow().clone(),
-                self.state.write_observer.borrow().clone(),
-                self.base_parent_id,
-            )
-        }
+        Rc::clone(&self.parent).root()
     }
 
     /// Runs `f` with this snapshot as the current snapshot of the thread and returns its result.
@@ -231,6 +221,7 @@ impl NestedMutableSnapshot {
     /// nested snapshots taken from it are still open.
     pub fn dispose(&self) {
         if !self.state.disposed.get() && self.nested_count.get() == 0 {
+            self.state.abandon_writes();
             self.state.dispose();
         }
     }
@@ -256,35 +247,77 @@ impl NestedMutableSnapshot {
         self.state.disposed.get()
     }
 
-    /// Moves the writes of this snapshot into its parent. Returns `Failure` if the snapshot was
-    /// already applied or disposed, if the parent is gone, or if the parent wrote one of the same
-    /// state objects.
+    /// Moves the writes of this snapshot into its parent, which reads them from then on. Returns
+    /// `Failure` if the snapshot was already applied or disposed, or if the
+    /// parent wrote one of the same state objects after this snapshot was taken and the state's
+    /// policy cannot merge the two values.
     pub fn apply(&self) -> SnapshotApplyResult {
-        if self.state.disposed.get() {
+        if self.state.disposed.get() || self.applied.get() {
             return SnapshotApplyResult::Failure;
         }
-
-        if self.applied.get() {
+        let parent = self.parent.snapshot_state();
+        if parent.disposed.get() {
             return SnapshotApplyResult::Failure;
         }
-
-        if let Some(parent) = self.parent.upgrade() {
-            let child_modified = self.state.modified.borrow();
-            if child_modified.is_empty() {
-                self.applied.set(true);
-                self.state.dispose();
-                return SnapshotApplyResult::Success;
-            }
-            if parent.merge_child_modifications(&child_modified).is_err() {
-                return SnapshotApplyResult::Failure;
-            }
-
+        if !self.has_pending_changes() {
             self.applied.set(true);
             self.state.dispose();
-            SnapshotApplyResult::Success
-        } else {
-            SnapshotApplyResult::Failure
+            return SnapshotApplyResult::Success;
         }
+        if self.settle_conflicts(parent).is_none() {
+            return SnapshotApplyResult::Failure;
+        }
+        parent
+            .modified
+            .borrow_mut()
+            .extend(self.state.modified.take());
+        self.applied.set(true);
+        self.state.hand_over(parent);
+        SnapshotApplyResult::Success
+    }
+
+    // Stores the merged value in this snapshot's record of each state that
+    // `parent` wrote after this snapshot was taken. `None` when a state's
+    // policy cannot merge.
+    fn settle_conflicts(&self, parent: &SnapshotState) -> Option<()> {
+        let conflicts = self.conflicts(parent);
+        let mut merges = Vec::with_capacity(conflicts.len());
+        for (state, written, written_by_parent) in conflicts {
+            let records = state.records();
+            let seen = records.readable(self.base_parent_id, &self.state.invalid.borrow())?;
+            let applied = records.live_at(written)?;
+            let merged = state.merge_records(
+                seen,
+                records.live_at(written_by_parent)?,
+                Rc::clone(&applied),
+            )?;
+            merges.push((applied, merged));
+        }
+        // Values that the merges displace drop once all of them are stored.
+        let _retiring = RetiredValuesScope::enter();
+        for (applied, merged) in merges {
+            applied.assign_value(&merged).ok()?;
+        }
+        Some(())
+    }
+
+    // The states that `parent` wrote unseen by this snapshot, each with the
+    // ids under which the two wrote it.
+    fn conflicts(
+        &self,
+        parent: &SnapshotState,
+    ) -> Vec<(Rc<dyn StateObject>, SnapshotId, SnapshotId)> {
+        let modified = self.state.modified.borrow();
+        let written_by_parent = parent.modified.borrow();
+        let invalid = self.state.invalid.borrow();
+        modified
+            .iter()
+            .filter_map(|(id, (state, written))| {
+                let (_, by_parent) = written_by_parent.get(id)?;
+                let seen = *by_parent <= self.base_parent_id && !invalid.get(*by_parent);
+                (!seen).then(|| (Rc::clone(state), *written, *by_parent))
+            })
+            .collect()
     }
 
     /// Takes a mutable snapshot nested in this one. Its `apply` moves the writes into this
@@ -294,8 +327,13 @@ impl NestedMutableSnapshot {
         read_observer: Option<ReadObserver>,
         write_observer: Option<WriteObserver>,
     ) -> Rc<Self> {
-        let root = Rc::downgrade(&self.root_mutable());
-        allocate_nested_mutable_snapshot(self, root, read_observer, write_observer)
+        allocate_nested_mutable_snapshot(self, read_observer, write_observer)
+    }
+}
+
+impl NestedMutableParent for NestedMutableSnapshot {
+    fn root(self: Rc<Self>) -> Rc<MutableSnapshot> {
+        self.root_mutable()
     }
 }
 

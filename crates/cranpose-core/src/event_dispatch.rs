@@ -25,14 +25,23 @@ use crate::{snapshot_v2, thread_state};
 /// ALL UI event handlers (keyboard, mouse, touch, animations) that modify state
 /// MUST use this function or [`dispatch_ui_event`].
 pub fn run_in_mutable_snapshot<T>(block: impl FnOnce() -> T) -> Result<T, &'static str> {
-    let snapshot = snapshot_v2::take_mutable_snapshot(None, None);
+    let snapshot = UnappliedWrites(snapshot_v2::take_mutable_snapshot(None, None));
 
     let _applied_guard = AppliedSnapshotFlagGuard::enter();
-    let value = snapshot.enter(block);
+    let value = snapshot.0.enter(block);
 
-    match snapshot.apply() {
+    match snapshot.0.apply() {
         snapshot_v2::SnapshotApplyResult::Success => Ok(value),
         snapshot_v2::SnapshotApplyResult::Failure => Err("Snapshot apply failed"),
+    }
+}
+
+// Takes back what a block wrote that panicked or whose writes did not apply.
+struct UnappliedWrites(snapshot_v2::AnyMutableSnapshot);
+
+impl Drop for UnappliedWrites {
+    fn drop(&mut self) {
+        self.0.dispose();
     }
 }
 

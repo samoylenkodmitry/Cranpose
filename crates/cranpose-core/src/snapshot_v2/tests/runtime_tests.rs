@@ -27,7 +27,7 @@ fn test_close_snapshot_clears_open_flag() {
     with_runtime(|runtime| {
         assert!(runtime.open_snapshots().get(id));
     });
-    close_snapshot(id);
+    close_snapshots(&SnapshotIdSet::new().set(id));
     with_runtime(|runtime| {
         assert!(!runtime.open_snapshots().get(id));
     });
