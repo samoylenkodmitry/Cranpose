@@ -1137,3 +1137,9 @@ field-long-line  live                         0.55       0.00
 field-long-line  copied                          0          0
 field-long-line  realloc_bytes                  42          0
 field-long-line  instructions            124947.00       0.00
+field-huge-typing malloc                      28.08       0.00
+field-huge-typing realloc                      1.00       0.00
+field-huge-typing live                        -0.02       0.00
+field-huge-typing copied                          0          0
+field-huge-typing realloc_bytes                   8          0
+field-huge-typing instructions           2722107.00       0.00
