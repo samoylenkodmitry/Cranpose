@@ -1,10 +1,7 @@
 use std::rc::Rc;
 
 use super::*;
-use crate::{
-    collections::map::HashMap,
-    state::{ObjectId, PREEXISTING_SNAPSHOT_ID, StateRecord},
-};
+use crate::state::{ObjectId, PREEXISTING_SNAPSHOT_ID, StateRecord};
 
 enum ApplyOperation {
     PromoteChild {
@@ -103,7 +100,7 @@ impl MutableSnapshot {
 
     pub(crate) fn set_on_dispose<F>(&self, f: F)
     where
-        F: FnOnce() + 'static,
+        F: FnOnce(&SnapshotState) + 'static,
     {
         self.state.set_on_dispose(f);
     }
@@ -141,7 +138,7 @@ impl MutableSnapshot {
         self.nested_count.set(self.nested_count.get() + 1);
 
         let parent_weak = Rc::downgrade(self);
-        nested.set_on_dispose(move || {
+        nested.set_on_dispose(move |_| {
             if let Some(parent) = parent_weak.upgrade() {
                 let cur = parent.nested_count.get();
                 if cur > 0 {
@@ -171,6 +168,7 @@ impl MutableSnapshot {
     /// nested snapshots taken from it are still open.
     pub fn dispose(&self) {
         if !self.state.disposed.get() && self.nested_count.get() == 0 {
+            self.state.abandon_writes();
             self.state.dispose();
         }
     }
@@ -397,27 +395,13 @@ impl MutableSnapshot {
         self.validate_not_disposed();
         self.validate_not_applied();
 
-        allocate_nested_mutable_snapshot(self, Rc::downgrade(self), read_observer, write_observer)
+        allocate_nested_mutable_snapshot(self, read_observer, write_observer)
     }
+}
 
-    pub(crate) fn merge_child_modifications(
-        &self,
-        child_modified: &HashMap<ObjectId, (Rc<dyn StateObject>, SnapshotId)>,
-    ) -> Result<(), ()> {
-        {
-            let parent_mod = self.state.modified.borrow();
-            for key in child_modified.keys() {
-                if parent_mod.contains_key(key) {
-                    return Err(());
-                }
-            }
-        }
-
-        let mut parent_mod = self.state.modified.borrow_mut();
-        for (key, value) in child_modified {
-            parent_mod.entry(*key).or_insert_with(|| value.clone());
-        }
-        Ok(())
+impl NestedMutableParent for MutableSnapshot {
+    fn root(self: Rc<Self>) -> Rc<MutableSnapshot> {
+        self
     }
 }
 

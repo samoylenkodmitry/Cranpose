@@ -162,9 +162,10 @@ fn test_mutable_snapshot_nested_readonly() {
 fn test_mutable_snapshot_nested_mutable() {
     let _guard = reset_runtime_for_tests();
     let parent = root_snapshot();
+    let parent_id = parent.snapshot_id();
     let nested = parent.take_nested_mutable_snapshot(None, None);
 
-    assert!(nested.snapshot_id() > parent.snapshot_id());
+    assert!(nested.snapshot_id() > parent_id);
     assert!(!nested.read_only());
     assert_eq!(parent.nested_count.get(), 1);
 }

@@ -239,8 +239,8 @@ fn test_nested_snapshot_conflict_with_parent() {
     let parent = global.take_nested_mutable_snapshot(None, None);
     let state = new_state(0);
 
-    parent.enter(|| state.set(100));
     let child = parent.take_nested_mutable_snapshot(None, None);
+    parent.enter(|| state.set(100));
     child.enter(|| state.set(200));
 
     assert!(child.apply().is_failure());
