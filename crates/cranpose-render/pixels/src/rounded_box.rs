@@ -34,6 +34,11 @@ impl RoundedBox {
         shape_sdf::coverage_for_distance(shape_sdf::sdf_rounded_rect(from_center, half, radii))
     }
 
+    // Whether the box covers no pixel of a row whose centres lie at `y`.
+    pub(crate) fn misses_row(&self, y: f32) -> bool {
+        y <= self.rect.y - 0.5 || y >= self.rect.y + self.rect.height + 0.5
+    }
+
     // The places of the pixels that the box covers whole, among `len` pixels
     // from the column `first` on whose centres lie at `y`.
     pub(crate) fn whole_places(&self, first: i32, len: usize, y: f32) -> Range<usize> {

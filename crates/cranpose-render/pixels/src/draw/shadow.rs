@@ -15,7 +15,8 @@ use crate::{
     shadow::{ShadowDraw, ShadowShape},
 };
 
-// The columns of a shadow whose coverage one band of rows shares.
+// The most pixels beside a row's flat run whose coverage one band of a shadow
+// keeps.
 const SHADOW_COLUMNS: usize = 128;
 
 // A solid paint at the coverage of the flat run drawn last. From the second
@@ -61,25 +62,32 @@ pub(super) fn draw_shadow<P: Pixel>(
     );
     // Rows alike in what their y gives the coverage take the same coverage
     // at every x: a band of columns computes it for the first of them only.
+    let rows = shape.rows();
+    let width = (bounds.max_x - bounds.min_x) as usize;
+    let band = match rows.most_beside() {
+        Some(beside) if beside <= SHADOW_COLUMNS => width,
+        _ => SHADOW_COLUMNS,
+    };
     let mut covered = [0.0_f32; SHADOW_COLUMNS];
     let mut flat_paint: Option<FlatPaint<P>> = None;
-    for start in (bounds.min_x..bounds.max_x).step_by(SHADOW_COLUMNS) {
-        let end = bounds.max_x.min(start + SHADOW_COLUMNS as i32);
-        let covered = &mut covered[..(end - start) as usize];
+    for start in (bounds.min_x..bounds.max_x).step_by(band) {
+        let end = bounds.max_x.min(start + band as i32);
+        let len = (end - start) as usize;
         let mut computed = None;
         let mut flat = FlatRun::EMPTY;
         for py in bounds.min_y..bounds.max_y {
             let center_y = py as f32 + 0.5;
-            let key = shape.row_key(center_y);
+            let key = rows.key(center_y);
             if computed != Some(key) {
-                flat = shape.row_coverage(start, center_y, covered);
+                flat = rows.row(start, len, center_y, &mut covered);
                 computed = Some(key);
             }
             let pixels = target.row(py, start, end);
             let centre = |place: usize| Point::new(pixel_centre(start, place), center_y);
-            for side in flat.beside(covered.len()) {
-                let cells = pixels[side.clone()].iter_mut().zip(&covered[side.clone()]);
-                for ((dst, &coverage), place) in cells.zip(side) {
+            let mut beside = covered.iter();
+            for side in flat.beside(len) {
+                let cells = pixels[side.clone()].iter_mut().zip(side);
+                for ((dst, place), &coverage) in cells.zip(&mut beside) {
                     if coverage > 0.0 {
                         paint.blend(dst, centre(place), coverage, diagnostics);
                     }

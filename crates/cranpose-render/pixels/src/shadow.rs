@@ -2,7 +2,7 @@
 //! shows and the brush that paints it.
 
 use cranpose_render_common::layer_shadow::{
-    FlatRun, ShadowRRect, ShadowRamp, ShadowRowKey, pixel_centre,
+    FlatRun, ShadowRRect, ShadowRamp, ShadowRowKey, ShadowRows, pixel_centre,
 };
 use cranpose_ui_graphics::{BlendMode, Brush, Color, Point, Rect};
 
@@ -45,31 +45,59 @@ impl ShadowShape {
         }
     }
 
+    pub(crate) fn rows(&self) -> ShadowShapeRows {
+        ShadowShapeRows {
+            blurred: ShadowRows::new(self.blurred, self.ramp),
+            part: self.part,
+        }
+    }
+}
+
+// The coverage of a shadow row by row.
+pub(crate) struct ShadowShapeRows {
+    blurred: ShadowRows,
+    part: ShadowPart,
+}
+
+impl ShadowShapeRows {
     // Rows with equal keys take equal coverage at every x.
-    pub(crate) fn row_key(&self, y: f32) -> (ShadowRowKey, Option<u32>) {
+    pub(crate) fn key(&self, y: f32) -> (ShadowRowKey, Option<u32>) {
         let part = match &self.part {
             ShadowPart::Whole => None,
             ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) => shape.row_key(y),
         };
-        (self.blurred.row_key(y), part)
+        (self.blurred.key(y), part)
     }
 
-    // The coverage of a row of pixels from the column `first` on, whose
-    // centres lie at `y`: one coverage for the run that it returns, and in
-    // `out` that of the pixels beside the run.
-    pub(crate) fn row_coverage(&self, first: i32, y: f32, out: &mut [f32]) -> FlatRun {
-        let blurred = self.blurred.row_coverage(first, y, self.ramp, out);
+    // The most pixels of a row that lie beside its flat run, or `None` where
+    // a row can go without such a run.
+    pub(crate) fn most_beside(&self) -> Option<usize> {
+        match self.part {
+            ShadowPart::Whole => self.blurred.most_beside(),
+            ShadowPart::Outside(_) | ShadowPart::LeftOf(_) => None,
+        }
+    }
+
+    // The coverage of the `len` pixels from the column `first` on, in the row
+    // whose centres lie at `y`: one coverage for the run that it returns, and
+    // in `out` that of the pixels beside the run, without a gap.
+    pub(crate) fn row(&self, first: i32, len: usize, y: f32, out: &mut [f32]) -> FlatRun {
+        let blurred = self.blurred.row(first, len, y, out);
         let (shape, inner) = match &self.part {
             ShadowPart::Whole => return blurred,
+            ShadowPart::Outside(shape) if shape.misses_row(y) => return blurred,
             ShadowPart::Outside(shape) => (shape, false),
             ShadowPart::LeftOf(shape) => (shape, true),
         };
-        let whole = shape.whole_places(first, out.len(), y);
+        let FlatRun { places, coverage } = blurred;
+        out.copy_within(places.start..places.start + len - places.end, places.end);
+        out[places.clone()].fill(coverage);
+        let whole = shape.whole_places(first, len, y);
         let flat = if inner {
-            let start = whole.start.max(blurred.places.start);
+            let start = whole.start.max(places.start);
             FlatRun {
-                places: start..whole.end.min(blurred.places.end).max(start),
-                coverage: 1.0 - blurred.coverage,
+                places: start..whole.end.min(places.end).max(start),
+                coverage: 1.0 - coverage,
             }
         } else {
             FlatRun {
@@ -77,16 +105,13 @@ impl ShadowShape {
                 coverage: 0.0,
             }
         };
-        out[blurred.places].fill(blurred.coverage);
-        for side in flat.beside(out.len()) {
-            for (coverage, place) in out[side.clone()].iter_mut().zip(side) {
-                let held = shape.coverage(pixel_centre(first, place), y);
-                *coverage = if inner {
-                    held * (1.0 - *coverage)
-                } else {
-                    *coverage * (1.0 - held)
-                };
-            }
+        for (slot, place) in flat.beside(len).into_iter().flatten().enumerate() {
+            let held = shape.coverage(pixel_centre(first, place), y);
+            out[slot] = if inner {
+                held * (1.0 - out[place])
+            } else {
+                out[place] * (1.0 - held)
+            };
         }
         flat
     }

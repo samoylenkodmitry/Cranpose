@@ -10,10 +10,14 @@ use cranpose_ui_graphics::{
 
 use crate::layer_transform::layer_uniform_scale;
 
+mod corner_fan;
 mod flat_run;
+mod rows;
 mod turn;
 
+pub use corner_fan::CornerFan;
 pub use flat_run::{FlatRun, pixel_centre, places_held};
+pub use rows::{ShadowRowKey, ShadowRows};
 pub use turn::{ShadowTurn, turned_layer_shadow};
 
 const MIN_LAYER_SHADOW_SCALE: f32 = 0.1;
@@ -282,10 +286,10 @@ impl ShadowRRect {
     /// at the offset Skia's mesh interpolates there, zero outside the shadow
     /// and in its hole.
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
-        self.ramped_coverage(x, y, ShadowRamp::Elevation)
+        self.covered_at(x, y, ShadowRamp::Elevation, &self.fans())
     }
 
-    fn ramped_coverage(&self, x: f32, y: f32, ramp: ShadowRamp) -> f32 {
+    fn covered_at(&self, x: f32, y: f32, ramp: ShadowRamp, fans: &[CornerFan; 4]) -> f32 {
         let (x, y) = self.before_turn(x, y);
         let bounds = self.bounds;
         let right_edge = bounds.x + bounds.width;
@@ -296,94 +300,8 @@ impl ShadowRRect {
         if self.hole_holds(x, y) {
             return 0.0;
         }
-        let (along, from_left) = self.along(x);
-        let (across, from_top) = self.across(y);
-        ramp.falloff(self.ramp_at((along, from_left), (across, from_top)))
-    }
-
-    /// How much of the shadow's color, ramped as `ramp` says, a row of pixels
-    /// from the column `first` on takes, whose centres lie at `y`. The run it
-    /// returns holds the pixels of the hole or of the umbra's middle, which
-    /// take one coverage. `out` takes the coverage of the pixels beside it.
-    pub fn row_coverage(&self, first: i32, y: f32, ramp: ShadowRamp, out: &mut [f32]) -> FlatRun {
-        if self.turn != ShadowTurn::NONE {
-            for (place, slot) in out.iter_mut().enumerate() {
-                *slot = self.ramped_coverage(pixel_centre(first, place), y, ramp);
-            }
-            return FlatRun::EMPTY;
-        }
-        let bounds = self.bounds;
-        let right_edge = bounds.x + bounds.width;
-        let bottom_edge = bounds.y + bounds.height;
-        if y < bounds.y || y >= bottom_edge {
-            return FlatRun {
-                places: 0..out.len(),
-                coverage: 0.0,
-            };
-        }
-        let across = self.across(y);
-        let flat = self.flat_run(first, out.len(), (y, across), ramp);
-        let mut last: Option<((u32, bool), f32)> = None;
-        for side in flat.beside(out.len()) {
-            for place in side {
-                let x = pixel_centre(first, place);
-                if x < bounds.x || x >= right_edge {
-                    out[place] = 0.0;
-                    continue;
-                }
-                let (along, from_left) = self.along(x);
-                let key = (along.to_bits(), from_left);
-                out[place] = match last {
-                    Some((seen, coverage)) if seen == key => coverage,
-                    _ => {
-                        let coverage = ramp.falloff(self.ramp_at((along, from_left), across));
-                        last = Some((key, coverage));
-                        coverage
-                    }
-                };
-            }
-        }
-        flat
-    }
-
-    // The pixels of an upright shadow's row at `y` that its hole holds, or,
-    // where it holds none, those of the umbra's middle.
-    fn flat_run(
-        &self,
-        first: i32,
-        len: usize,
-        (y, across): (f32, (f32, bool)),
-        ramp: ShadowRamp,
-    ) -> FlatRun {
-        let middle = self.bounds.x + 0.5 * self.bounds.width;
-        if let (Some(hole), Some(rect)) = (self.hole, self.hole_rect()) {
-            let past = overhang(rect.y, rect.height, hole.radius, y).max(0.0);
-            let bend = (hole.radius * hole.radius - past * past).max(0.0).sqrt();
-            let reach = 0.5 * rect.width - hole.radius + bend;
-            let places = places_held(first, len, middle, reach, |x| {
-                rounded_rect_contains(rect, hole.radius, x, y)
-            });
-            if !places.is_empty() {
-                return FlatRun {
-                    places,
-                    coverage: 0.0,
-                };
-            }
-        }
-        let reach = 0.5 * self.bounds.width - self.umbra_inset;
-        let places = places_held(first, len, middle, reach, |x| self.along(x).0 <= 0.0);
-        if places.is_empty() {
-            return FlatRun::EMPTY;
-        }
-        let half = |from_left: bool| ramp.falloff(self.ramp_at((0.0, from_left), across));
-        let coverage = half(true);
-        // An umbra shallower than its corners bends the two halves apart.
-        if self.umbra_inset < self.radii.into_iter().fold(0.0, f32::max)
-            && coverage.to_bits() != half(false).to_bits()
-        {
-            return FlatRun::EMPTY;
-        }
-        FlatRun { places, coverage }
+        let offset = self.offset_at(self.along(x), self.across(y), fans);
+        ramp.falloff(self.distance_correction * (1.0 - offset))
     }
 
     // Whether the hole holds the point `x`, `y`.
@@ -412,69 +330,28 @@ impl ShadowRRect {
         (top.max(bottom).max(0.0), top > bottom)
     }
 
-    // The ramp's coordinate at a point `along` and `across` out from the
-    // umbra, in the corner on the sides they say.
-    fn ramp_at(&self, (along, from_left): (f32, bool), (across, from_top): (f32, bool)) -> f32 {
+    // The fans of its four corners, as `radii` orders them.
+    fn fans(&self) -> [CornerFan; 4] {
+        self.radii
+            .map(|radius| CornerFan::new(self.umbra_inset, radius))
+    }
+
+    // How far a point `along` and `across` out from the umbra, in the corner
+    // on the sides they say, lies toward the outer edge.
+    fn offset_at(
+        &self,
+        (along, from_left): (f32, bool),
+        (across, from_top): (f32, bool),
+        fans: &[CornerFan; 4],
+    ) -> f32 {
         let corner = match (from_left, from_top) {
             (true, true) => 0,
             (false, true) => 1,
             (false, false) => 2,
             (true, false) => 3,
         };
-        let offset = fan_offset(along, across, self.umbra_inset, self.radii[corner]);
-        self.distance_correction * (1.0 - offset)
+        fans[corner].offset(along, across)
     }
-
-    /// What a row of pixels whose centres lie at `y` gives
-    /// [`Self::coverage`] besides x: two rows with equal keys take equal
-    /// coverage at every x, so a raster computes a row once for the rows
-    /// alike that follow it.
-    pub fn row_key(&self, y: f32) -> ShadowRowKey {
-        let bounds = self.bounds;
-        let bottom_edge = bounds.y + bounds.height;
-        let (across, upper) = self.across(y);
-        let hole = match (self.hole, self.hole_rect()) {
-            (Some(hole), Some(rect)) => {
-                let dy = overhang(rect.y, rect.height, hole.radius, y);
-                // Along the hole's upright sides, which x the hole holds
-                // does not depend on how far in the row lies.
-                if dy < 0.0 {
-                    HoleRow::Straight
-                } else {
-                    HoleRow::Curved(dy.to_bits())
-                }
-            }
-            _ => HoleRow::None,
-        };
-        ShadowRowKey {
-            inside: !(y < bounds.y || y >= bottom_edge),
-            across: across.to_bits(),
-            upper,
-            hole,
-            turned: (self.turn != ShadowTurn::NONE).then(|| y.to_bits()),
-        }
-    }
-}
-
-/// What a row of a [`ShadowRRect`] passes to its coverage besides x.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShadowRowKey {
-    inside: bool,
-    // The row's distance out from the umbra toward the nearer horizontal
-    // edge, by its bits, and whether that edge is the top one.
-    across: u32,
-    upper: bool,
-    hole: HoleRow,
-    // The row itself in a turned shadow, whose rows all differ, by its bits.
-    turned: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HoleRow {
-    None,
-    Straight,
-    // How far the row lies past the hole's straight sides, by its bits.
-    Curved(u32),
 }
 
 // How far `at` lies past the straight part of a side `length` long from
@@ -489,43 +366,6 @@ fn rounded_rect_contains(rect: Rect, radius: f32, x: f32, y: f32) -> bool {
     let dy = overhang(rect.y, rect.height, radius, y);
     let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
     outside + dx.max(dy).min(0.0) - radius < 0.0
-}
-
-/// The length of the offset Skia's corner fan interpolates at `along` and
-/// `across`, a point's distances out from the umbra's corner toward the two
-/// edges, for an umbra inset `umbra` and a corner radius `radius`: 0 at the
-/// umbra and 1 on the outer edge. The fan's triangles meet the edge at the
-/// umbra line, at `umbra - radius` along it and at the corner, whose offsets
-/// Skia skews when the umbra is deeper than the radius.
-pub fn fan_offset(along: f32, across: f32, umbra: f32, radius: f32) -> f32 {
-    let (a, b) = if along >= across {
-        (along, across)
-    } else {
-        (across, along)
-    };
-    if a <= 0.0 || umbra <= 0.0 {
-        return 0.0;
-    }
-    let length = (2.0 * (radius * radius + umbra * umbra)).sqrt();
-    let outer = [(radius - umbra) / length, (-radius - umbra) / length];
-    let straight = umbra - radius;
-    let [x, y] = if b * umbra <= a * straight {
-        let toward_curve = if straight > 0.0 { b / straight } else { 0.0 };
-        let toward_edge = a / umbra - toward_curve;
-        [
-            toward_curve * outer[0],
-            -toward_edge + toward_curve * outer[1],
-        ]
-    } else {
-        let diagonal = umbra / (std::f32::consts::SQRT_2 * (radius - umbra) - radius);
-        let toward_curve = (a - b) / radius;
-        let toward_corner = a / umbra - toward_curve;
-        [
-            toward_curve * outer[0] + toward_corner * diagonal,
-            toward_curve * outer[1] + toward_corner * diagonal,
-        ]
-    };
-    (x * x + y * y).sqrt()
 }
 
 /// Skia's penumbra falloff at `x`, the ramp's coordinate: 0 on the outer

@@ -221,21 +221,25 @@ fn a_corner_as_deep_as_its_radius_is_a_quarter_circle() {
 #[test]
 fn a_corner_deeper_than_its_radius_starts_its_ramp_at_skias_mesh_edge() {
     let (umbra, radius) = (12.0, 3.0);
-    assert_close(fan_offset(umbra, 0.0, umbra, radius), 1.0, "on the edge");
     assert_close(
-        fan_offset(umbra, umbra - radius, umbra, radius),
+        CornerFan::new(umbra, radius).offset(umbra, 0.0),
+        1.0,
+        "on the edge",
+    );
+    assert_close(
+        CornerFan::new(umbra, radius).offset(umbra, umbra - radius),
         1.0,
         "where the curve starts",
     );
-    let at_corner = fan_offset(umbra, umbra, umbra, radius);
+    let at_corner = CornerFan::new(umbra, radius).offset(umbra, umbra);
     assert!(
         at_corner > 1.0,
         "the outer corner lies beyond the curve: {at_corner}"
     );
     for (along, across) in [(7.0, 2.0), (5.0, 5.0)] {
         assert_close(
-            fan_offset(along, across, umbra, radius),
-            fan_offset(across, along, umbra, radius),
+            CornerFan::new(umbra, radius).offset(along, across),
+            CornerFan::new(umbra, radius).offset(across, along),
             "both edges of the corner",
         );
     }
@@ -329,11 +333,14 @@ fn rows_and_columns_alike_take_one_coverage() {
     let mut shared = 0;
     let mut flats = 0;
     for (case, shadow) in cases.iter().enumerate() {
+        let shadow_rows = ShadowRows::new(*shadow, ShadowRamp::Elevation);
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
         for &y in &rows {
             let mut row = vec![0.0_f32; 143];
-            let flat = shadow.row_coverage(-3, y, ShadowRamp::Elevation, &mut row);
+            let flat = shadow_rows.row(-3, 143, y, &mut row);
             flats += flat.places.len();
+            let right = flat.places.start..flat.places.start + 143 - flat.places.end;
+            row.copy_within(right, flat.places.end);
             row[flat.places].fill(flat.coverage);
             for (column, coverage) in (-3..140).zip(&row) {
                 assert_eq!(
@@ -350,7 +357,7 @@ fn rows_and_columns_alike_take_one_coverage() {
         };
         for (index, &first) in rows.iter().enumerate() {
             for &second in &rows[index + 1..] {
-                if shadow.row_key(first) == shadow.row_key(second) {
+                if shadow_rows.key(first) == shadow_rows.key(second) {
                     shared += 1;
                     assert_eq!(
                         coverage_of(first),
