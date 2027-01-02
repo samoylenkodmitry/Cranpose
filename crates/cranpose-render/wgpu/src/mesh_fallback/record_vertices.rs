@@ -64,7 +64,9 @@ impl<'s> RecordVertices<'s> {
             shade: Shade::Solid([0.0; 4]),
             moved: [0.0; 4],
             turn: placement.turn,
-            clip: placement.cutting_clip().map(ClipRect::new),
+            clip: placement
+                .cutting_clip()
+                .map(|clip| ClipRect::new(clip, target.offset)),
             target: ToClipSpace::new(target),
             painted: (0, [0; 4]),
         }

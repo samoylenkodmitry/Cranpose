@@ -9,8 +9,9 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
-    Brush, Color, CornerRadii, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer, LayerShape,
-    Path, Point, Rect, RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, CompositingStrategy, CornerRadii, DrawScope, DrawScopeDefault, DrawStyle,
+    GraphicsLayer, LayerShape, Path, Point, Rect, RoundedCornerShape, Size, Stroke, StrokeCap,
+    StrokeJoin,
 };
 use support::SIZE;
 
@@ -329,6 +330,34 @@ fn a_first_frame_draws_shapes_that_are_nearly_alike_each_as_it_is() {
 #[test]
 fn a_first_frame_cuts_shapes_at_the_edges_of_their_layers() {
     assert_fallback_matches(&cut_shapes());
+}
+
+/// A scaled surface of its own starts between two pixels of the window, and so
+/// do all the pixels it paints.
+#[test]
+fn a_first_frame_cuts_shapes_in_a_surface_between_pixels() {
+    for (scale, place) in [(0.8, 3.3), (0.9, 2.45), (1.1, 4.7)] {
+        let side = SIZE as f32;
+        let end = side * scale + place;
+        let surface = LayerNode {
+            transform_to_parent: ProjectiveTransform::from_rect_to_quad(
+                Rect::from_size(Size::new(side, side)),
+                [[place, place], [end, place], [place, end], [end, end]],
+            ),
+            graphics_layer: GraphicsLayer {
+                scale,
+                compositing_strategy: CompositingStrategy::Offscreen,
+                ..GraphicsLayer::default()
+            }
+            .into(),
+            ..cut_shapes()
+        };
+        assert_fallback_matches(&support::page_graph(
+            SIZE,
+            SIZE,
+            vec![RenderNode::Layer(Box::new(surface))],
+        ));
+    }
 }
 
 #[test]

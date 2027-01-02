@@ -10,11 +10,18 @@ pub(super) struct ClipRect([f32; 4]);
 
 impl ClipRect {
     // A clip shows each pixel whose centre it holds, and one whose centre lies
-    // on its edge. Cut between the pixels, a triangle keeps the same ones.
-    pub(super) fn new([x, y, width, height]: [f32; 4]) -> Self {
-        let first = |edge: f32| whole::ceil(edge - 0.5);
-        let end = |edge: f32| whole::floor(edge + 0.5);
-        Self([first(x), first(y), end(x + width), end(y + height)])
+    // on its edge. Cut between the pixels, a triangle keeps the same ones. The
+    // target's first pixel starts at `start`, which a scaled surface puts
+    // between whole numbers.
+    pub(super) fn new([x, y, width, height]: [f32; 4], start: [f32; 2]) -> Self {
+        let first = |edge: f32, start: f32| whole::ceil(edge - start - 0.5) + start;
+        let end = |edge: f32, start: f32| whole::floor(edge - start + 0.5) + start;
+        Self([
+            first(x, start[0]),
+            first(y, start[1]),
+            end(x + width, start[0]),
+            end(y + height, start[1]),
+        ])
     }
 
     pub(super) fn holds(self, corners: &[Corner]) -> bool {
