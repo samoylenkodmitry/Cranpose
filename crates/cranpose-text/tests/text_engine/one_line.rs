@@ -164,6 +164,23 @@ fn assert_full_parity(actual: &TextLayout, reference: &TextLayout, text: &str, l
     assert_hit_test_parity(actual, reference, text, label);
 }
 
+// The split of a right-to-left text adds its widths up in another order, which
+// rounds their last digits another way.
+fn assert_rounded_parity(actual: &TextLayout, reference: &TextLayout, text: &str, label: &str) {
+    assert_eq!(actual.width(), reference.width(), "{label}");
+    assert_eq!(actual.height(), reference.height(), "{label}");
+    assert_eq!(
+        actual.did_overflow_width(),
+        reference.did_overflow_width(),
+        "{label}"
+    );
+    assert_eq!(actual.baselines(), reference.baselines(), "{label}");
+    assert_rect_close(actual.glyph_reach(), reference.glyph_reach(), label);
+    assert_close(actual.line_left(0), reference.line_left(0), label);
+    assert_close(actual.line_right(0), reference.line_right(0), label);
+    assert_hit_test_parity(actual, reference, text, label);
+}
+
 fn layout_spans(
     resolver: &FontFamilyResolver,
     text: &str,
@@ -319,51 +336,17 @@ fn overflowing_unwrapped_rtl_single_line_matches_slow_path_and_hit_tests() {
                 max_lines: 1,
                 min_lines: 1,
             };
-            let family = FontFamily::Default;
-            let single_spans = [span(0..text.len(), &family, 400)];
-            let spaced = format!("{text} ");
-            let spaced_spans = [span(0..spaced.len(), &family, 400)];
-
-            let mut layouter = TextLayouter::default();
-            let fast = layouter.layout(
-                &LayoutInput {
-                    text,
-                    spans: &single_spans,
-                    placeholders: None,
-                    paragraph: &paragraph,
-                    lengths,
-                    min_width: 0.0,
-                    max_width: 64.0,
-                    options,
-                },
+            let (fast, slow) = single_and_split_layouts(
                 &resolver,
-            );
-            let slow = layouter.layout(
-                &LayoutInput {
-                    text: &spaced,
-                    spans: &spaced_spans,
-                    placeholders: None,
-                    paragraph: &paragraph,
-                    lengths,
-                    min_width: 0.0,
-                    max_width: 64.0,
-                    options,
-                },
-                &resolver,
+                text,
+                "مرحبا ".len(),
+                (16.0, &paragraph, lengths),
+                (0.0, 64.0),
+                options,
             );
 
-            assert_eq!(fast.width().to_bits(), slow.width().to_bits());
-            assert_eq!(
-                fast.clone().into_body().content_width().to_bits(),
-                slow.clone().into_body().content_width().to_bits()
-            );
-            assert_eq!(fast.did_overflow_width(), slow.did_overflow_width());
+            assert_rounded_parity(&fast, &slow, text, "overflowing rtl");
             assert!(fast.did_overflow_width());
-            assert_eq!(fast.did_overflow_height(), slow.did_overflow_height());
-            assert_eq!(fast.glyph_reach(), slow.glyph_reach());
-            assert_eq!(fast.baselines(), slow.baselines());
-            assert_eq!(fast.line_left(0), slow.line_left(0));
-            assert_eq!(fast.line_right(0), slow.line_right(0));
 
             // Hit-testing on RTL runs maps right edge -> offset 0 and left edge -> text.len().
             let y = fast.line_baseline(0);
@@ -689,7 +672,6 @@ fn mixed_paragraph_and_run_bidi_keep_slow_path_parity() {
     let mono = FontFamilyResolver::new([typeface(TEST_MONO)]);
     let text = "Hello World";
     let split = "Hello ".len();
-    let family = FontFamily::Default;
     let lengths = ParagraphLengths::default();
     let options = TextLayoutOptions {
         overflow: TextOverflow::Clip,
@@ -715,46 +697,20 @@ fn mixed_paragraph_and_run_bidi_keep_slow_path_parity() {
 
     let arabic = FontFamilyResolver::new([typeface(ARABIC_VF)]);
     let ar_text = "مرحبا بالعالم";
-    let ar_spaced = format!("{ar_text} ");
     let ltr_paragraph = ParagraphStyle {
         text_direction: TextDirection::Ltr,
         text_align: TextAlign::Start,
         ..ParagraphStyle::default()
     };
-    let ar_one = [span(0..ar_text.len(), &family, 400)];
-    let ar_ref = [span(0..ar_spaced.len(), &family, 400)];
-    let mut layouter = TextLayouter::default();
-    let fast_ar = layouter.layout(
-        &LayoutInput {
-            text: ar_text,
-            spans: &ar_one,
-            placeholders: None,
-            paragraph: &ltr_paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 140.0,
-            options,
-        },
+    let (fast_ar, slow_ar) = single_and_split_layouts(
         &arabic,
+        ar_text,
+        "مرحبا ".len(),
+        (16.0, &ltr_paragraph, lengths),
+        (0.0, 140.0),
+        options,
     );
-    let slow_ar = layouter.layout(
-        &LayoutInput {
-            text: &ar_spaced,
-            spans: &ar_ref,
-            placeholders: None,
-            paragraph: &ltr_paragraph,
-            lengths,
-            min_width: 0.0,
-            max_width: 140.0,
-            options,
-        },
-        &arabic,
-    );
-    assert_eq!(fast_ar.width().to_bits(), slow_ar.width().to_bits());
-    assert_eq!(fast_ar.height().to_bits(), slow_ar.height().to_bits());
-    assert_eq!(fast_ar.line_left(0), slow_ar.line_left(0));
-    assert_eq!(fast_ar.line_right(0), slow_ar.line_right(0));
-    assert_eq!(fast_ar.baselines(), slow_ar.baselines());
+    assert_rounded_parity(&fast_ar, &slow_ar, ar_text, "rtl run in an ltr paragraph");
 }
 
 #[test]

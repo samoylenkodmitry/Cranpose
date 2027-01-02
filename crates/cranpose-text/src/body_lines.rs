@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::{
     bidi_level::BidiLevel,
-    index_range::IndexRange,
+    index_range::{IndexRange, widen},
     paragraph::TextAlign,
     single_line_run::{SingleLineContext, SingleLineRun},
     text_layout::{LayoutLine, LineRun, WidthRange},
@@ -919,6 +919,25 @@ impl BuiltLines {
             (line.width + line.indent).min(most)
         };
         self.lines.iter().map(shown).fold(0.0, f32::max)
+    }
+
+    // The width of the widest line that ends a paragraph of `text` with
+    // whitespace, which counts there; where a line wraps, it hangs.
+    pub(crate) fn widest_paragraph_end(&self, text: &str) -> f32 {
+        let ends_paragraph = |line: &&LayoutLine| {
+            let (visible, end) = (widen(line.visible_end), line.text.end());
+            visible < end && (end == text.len() || crate::line_breaker::starts_paragraph(text, end))
+        };
+        let whole = |line: &LayoutLine| {
+            let hangs = |run: &&LineRun| run.text.start() >= widen(line.visible_end);
+            let runs = self.runs[line.runs.range()].iter().filter(hangs);
+            line.indent + line.width + runs.map(|run| run.width).sum::<f32>()
+        };
+        self.lines
+            .iter()
+            .filter(ends_paragraph)
+            .map(whole)
+            .fold(0.0, f32::max)
     }
 
     pub(crate) fn store_into(&self, dst: &mut BodyLines, ctx: SingleLineContext) {

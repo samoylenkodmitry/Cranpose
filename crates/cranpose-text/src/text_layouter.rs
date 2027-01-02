@@ -181,21 +181,21 @@ impl TextLayouter {
             && visible_end(text, 0, text.len()) == text.len())
         .then(|| self.lone_piece(input, layout));
         // The width up to the trailing whitespace of a text with no line
-        // break: its one paragraph.
-        let unbroken = if let Some(piece) = &lone {
-            Some(piece.width)
+        // break, its one paragraph, and that of the widest paragraph.
+        let (unbroken, widest) = if let Some(piece) = &lone {
+            let widest = piece.width.max(0.0) + lengths.first_line_indent;
+            (Some(piece.width), widest)
         } else {
             self.measure_widths(input, layout.faces());
-            (!has_hard_break(text)).then(|| {
-                self.measures
-                    .widths
-                    .width(0, visible_end(text, 0, text.len()))
-            })
+            let widths = &self.measures.widths;
+            if has_hard_break(text) {
+                (None, self.widest_paragraph(input))
+            } else {
+                let widest = widths.width(0, text.len()).max(0.0) + lengths.first_line_indent;
+                let visible = widths.width(0, visible_end(text, 0, text.len()));
+                (Some(visible), widest)
+            }
         };
-        let widest = unbroken.map_or_else(
-            || self.widest_paragraph(input),
-            |width| width.max(0.0) + lengths.first_line_indent,
-        );
         layout.content_width = lengths.whole_width(widest);
         layout.set_follows_max(options.soft_wrap || options.overflow.is_ellipsis());
         let width = layout.wrap_width(input.min_width, input.max_width);
@@ -396,30 +396,26 @@ impl TextLayouter {
         let line_ctx = layout.line_context();
         self.built.store_into(&mut layout.lines, line_ctx);
         layout.set_shaped(self.pending_shaped);
-        layout.set_line_width(input.lengths.whole_width(layout.widest));
+        let widest = layout
+            .widest
+            .max(self.built.widest_paragraph_end(input.text));
+        layout.set_line_width(input.lengths.whole_width(widest));
         layout.finish_hold_and_align(input, self.pending_hold);
     }
 
     // The widest paragraph of the text measured last on one line, with its
-    // first line's indent.
+    // first line's indent and the whitespace at its end.
     fn widest_paragraph(&self, input: &LayoutInput<'_>) -> f32 {
         let text = input.text;
         let mut widest: f32 = 0.0;
         let mut start = 0;
         for (at, ch) in text.char_indices() {
             if hard_break(ch) {
-                widest = widest.max(
-                    self.measures
-                        .widths
-                        .width(start, visible_end(text, start, at)),
-                );
+                widest = widest.max(self.measures.widths.width(start, at));
                 start = at + ch.len_utf8();
             }
         }
-        let last = self
-            .measures
-            .widths
-            .width(start, visible_end(text, start, text.len()));
+        let last = self.measures.widths.width(start, text.len());
         widest.max(last) + input.lengths.first_line_indent
     }
 
