@@ -59,7 +59,7 @@ const STILL: Look = Look {
     offset: (0.0, 0.0),
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Page {
     words: [MutableState<Look>; WORDS],
     inset: MutableState<f32>,
