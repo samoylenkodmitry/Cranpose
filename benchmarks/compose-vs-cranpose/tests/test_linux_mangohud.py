@@ -470,6 +470,48 @@ class FailedStartTest(unittest.TestCase):
         self.assertEqual(list(held), ['makepad'])
 
 
+class InstalledFilesTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, 'RWF_NOWAIT'), 'the system tells no file in memory from one on the disk')
+    def test_every_first_start_finds_its_files_in_memory_as_after_an_install(self):
+        def in_memory(path):
+            with path.open('rb') as file:
+                try:
+                    return os.preadv(file.fileno(), [bytearray(1)], 0, os.RWF_NOWAIT) == 1
+                except BlockingIOError:
+                    return False
+
+        def drop_from_memory(path):
+            with path.open('rb') as file:
+                os.fsync(file.fileno())
+                os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+        # A folder on the disk: a file of a `/tmp` in memory never leaves it.
+        with tempfile.TemporaryDirectory(dir=BENCHMARK) as folder:
+            root = Path(folder)
+            program = root / 'perf-compare-egui'
+            program.write_bytes(b'e' * 8192)
+            drop_from_memory(program)
+            if in_memory(program):
+                self.skipTest('this file system keeps its files in memory')
+            drop_from_memory(program)
+            found = []
+
+            def measure(*_):
+                found.append(in_memory(program))
+                drop_from_memory(program)
+                return {'io_stall_ms': 900 if len(found) == 1 else 0, 'other_cores': 0, 'no_scanout': False,
+                        'fps': 0, 'mangohud_fps': 0, 'mangohud_from_s': 0, 'presents': 0,
+                        'updates_in_presents_span': 0, 'mangohud_attach': []}
+
+            args = argparse.Namespace(max_idle=0.9, max_idle_wait=0.0, max_others=1.5, run=10.0, max_io_percent=4.0,
+                                      scanout=False)
+            with patch.object(linux, 'measure', measure), patch.object(linux, 'clear_app_state', lambda: None), \
+                    patch.object(linux, 'quiet_idle', lambda *_: 0.1), patch.dict(linux.APPS, {'egui': [program]}):
+                legs = linux.undisturbed_leg('egui', args, None, root, 'egui-1-first', 'first', root / 'home', 0.1, [])
+        self.assertEqual([leg['disturbed'] for leg in legs], [True, False])
+        self.assertEqual(found, [True, True])
+
+
 class PageUpdatesTest(unittest.TestCase):
     def test_a_pages_frames_go_onto_the_hosts_clock_and_cover_until_its_last_report(self):
         server = linux.desktop.BrowserServer(BENCHMARK)

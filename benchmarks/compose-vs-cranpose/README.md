@@ -1181,7 +1181,8 @@ every leg is kept gzipped beside the run on the `perf-data` branch, under
 
 Before each first start the harness removes what the apps keep in the user's
 cache, config and data folders (`APP_STATE`), and Mesa's shader cache and
-Chrome's profile, which sit in a folder of each app's own: a first start is
+Chrome's profile, which sit in a folder of each app's own. It also reads the
+app's files into the page cache, where an install leaves them. A first start is
 the app's first after its install. The window is 1280 x 820
 (`DESKTOP_WINDOW`); each leg records the window's size as the window manager
 left it, marked `window_mismatch` when it differs or nothing could read it.
