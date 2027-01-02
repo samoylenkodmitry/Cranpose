@@ -144,21 +144,33 @@ fn WordsPage(holder: Holder, page: Page) {
 
 // The words that `step` changes and how they look from then on.
 fn changes(step: usize) -> Vec<(usize, Look)> {
-    let word = |nth: usize| (step * 23 + nth * 31) % WORDS;
-    let first = word(0);
+    // The word that the step before by `ago` changed first.
+    let changed = |ago: usize| ((step + WORDS - ago) * 23) % WORDS;
+    let first = changed(0);
+    let second = (first + 31) % WORDS;
+    let spoken = Look {
+        spoken: true,
+        ..STILL
+    };
+    let moved = |x, y| Look {
+        offset: (x, y),
+        ..STILL
+    };
+    let overflowing = Look {
+        overflows: true,
+        letters: 7,
+        ..STILL
+    };
     match step % 7 {
-        // Two words far from each other take a colour.
-        0 | 1 => (0..2)
-            .map(|nth| {
-                (
-                    word(nth),
-                    Look {
-                        spoken: step % 2 == 0,
-                        ..STILL
-                    },
-                )
-            })
-            .collect(),
+        // Two words far from each other take a color, and those that drew
+        // past their boxes stop.
+        0 => vec![
+            (first, spoken),
+            (second, spoken),
+            (changed(1), STILL),
+            (changed(2), STILL),
+        ],
+        1 => vec![(changed(1), STILL), (first, spoken)],
         // A longer word pushes the words after it.
         2 => vec![(
             first,
@@ -168,48 +180,15 @@ fn changes(step: usize) -> Vec<(usize, Look)> {
             },
         )],
         // Words leave the area in which their parent drew before, on two sides.
-        3 => vec![
-            (
-                first,
-                Look {
-                    offset: (30.0, 150.0),
-                    ..STILL
-                },
-            ),
-            (
-                word(1),
-                Look {
-                    offset: (-35.0, -32.0),
-                    ..STILL
-                },
-            ),
-        ],
+        3 => vec![(first, moved(30.0, 150.0)), (second, moved(-35.0, -32.0))],
         // One of them comes back while another moves by a part of a pixel.
-        4 => vec![
-            ((first + WORDS - 23) % WORDS, STILL),
-            (
-                word(1),
-                Look {
-                    offset: (0.4, 0.6),
-                    ..STILL
-                },
-            ),
-        ],
-        5 => vec![(
-            first,
-            Look {
-                overflows: true,
-                letters: 7,
-                ..STILL
-            },
-        )],
+        4 => vec![(changed(1), STILL), (second, moved(0.4, 0.6))],
+        5 => vec![(first, overflowing)],
         _ => vec![(
             first,
             Look {
-                overflows: true,
-                letters: 7,
                 spoken: true,
-                ..STILL
+                ..overflowing
             },
         )],
     }
