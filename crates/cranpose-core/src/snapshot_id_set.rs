@@ -194,9 +194,6 @@ impl SnapshotIdSet {
 
     /// Remove all IDs in `other` from this set (a & ~b).
     pub fn and_not(&self, other: &Self) -> Self {
-        if other.is_empty() {
-            return self.clone();
-        }
         if self.is_empty() {
             return Self::EMPTY;
         }
@@ -210,11 +207,11 @@ impl SnapshotIdSet {
             };
         }
 
-        let mut result = self.clone();
-        for id in other.iter() {
-            result = result.clear(id);
-        }
-        result
+        let mut ids = other.iter();
+        let Some(first) = ids.next() else {
+            return self.clone();
+        };
+        ids.fold(self.clear(first), |rest, id| rest.clear(id))
     }
 
     /// Union this set with another (a | b).
