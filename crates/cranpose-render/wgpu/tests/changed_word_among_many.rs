@@ -11,7 +11,7 @@ use cranpose_render_wgpu::{FrameDamage, WgpuRenderer};
 use cranpose_ui::{
     BasicText, Box, BoxSpec, Color, GraphicsLayer, Modifier, Size, TextOverflow, TextStyle,
     composable,
-    text::{Shadow, SpanStyle, TextUnit},
+    text::{BaselineShift, Shadow, SpanStyle, TextDecoration, TextUnit},
     widgets::{FlowRow, FlowSpec},
 };
 use cranpose_ui_graphics::Point;
@@ -48,7 +48,8 @@ struct Look {
     spoken: bool,
     // How many letters of the word show.
     letters: usize,
-    // Whether the word draws on past its own narrow box.
+    // Whether the word draws on past its own narrow box, underlined and
+    // raised over its line.
     overflows: bool,
     // Whether a blurred shadow lies behind the word.
     glows: bool,
@@ -97,6 +98,8 @@ fn Word(index: usize, look: MutableState<Look>) {
             span_style: SpanStyle {
                 color: Some(color),
                 font_size: TextUnit::Sp(9.0),
+                text_decoration: look.overflows.then_some(TextDecoration::UNDERLINE),
+                baseline_shift: look.overflows.then_some(BaselineShift::SUPERSCRIPT),
                 shadow: look.glows.then_some(Shadow {
                     color: SPOKEN,
                     offset: Point::new(1.0, 2.0),
