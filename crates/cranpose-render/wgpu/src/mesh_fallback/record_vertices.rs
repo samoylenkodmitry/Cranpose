@@ -3,7 +3,7 @@
 use super::{
     builder::{Mesh, MeshVertex},
     clip::{CUT_CORNERS, ClipRect},
-    placement::{MeshPlacement, MeshTarget, Point},
+    placement::{MeshPlacement, MeshTarget},
     shade::Shade,
     strips::{Corner, RESTART, zigzag},
 };

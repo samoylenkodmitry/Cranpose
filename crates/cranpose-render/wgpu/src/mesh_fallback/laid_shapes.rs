@@ -18,8 +18,9 @@ pub(super) struct LaidShape {
 }
 
 // Each shape has one place, which the shapes that fall on it share in turn.
+// Empty before the first one: a frame that draws no stand-ins starts anew.
 #[derive(Default)]
-pub(super) struct LaidShapes([LaidShape; PLACES]);
+pub(super) struct LaidShapes(Vec<LaidShape>);
 
 impl LaidShapes {
     // `record` is a fill or a stroke of `shape`.
@@ -29,6 +30,9 @@ impl LaidShapes {
         record: &Record<'_>,
         strips: &mut Strips,
     ) -> &LaidShape {
+        if self.0.is_empty() {
+            self.0.resize_with(PLACES, LaidShape::default);
+        }
         let laid = &mut self.0[place(shape)];
         if laid.shape != Some(shape) {
             strips.clear();
