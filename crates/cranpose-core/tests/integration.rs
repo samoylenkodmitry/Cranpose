@@ -5,6 +5,7 @@ mod computed_locals;
 mod computed_state;
 mod deferred_parent_retention;
 mod derived_state_closure;
+mod derived_state_in_handlers;
 mod derived_state_owner;
 mod derived_state_return;
 mod disposal_batch;
@@ -31,6 +32,8 @@ mod node_marks;
 mod node_slab_invariants;
 mod node_sources;
 mod observer_registrations;
+#[path = "support/one_body.rs"]
+mod one_body;
 mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;

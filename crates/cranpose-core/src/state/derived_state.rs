@@ -126,7 +126,13 @@ impl<T: Clone + PartialEq + 'static> runtime::DerivedRefresh for DerivedCore<T> 
     fn refresh(&self) {
         let stale =
             RecomposeScope::upgrade(&self.derivation).is_some_and(|scope| scope.is_invalid());
-        if !stale || self.refreshing.replace(true) {
+        if stale {
+            self.derive_apart();
+        }
+    }
+
+    fn derive_apart(&self) {
+        if self.refreshing.replace(true) {
             return;
         }
         // No scope subscribes to what this derivation reads: the

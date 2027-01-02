@@ -8,7 +8,11 @@ use std::{
 use super::{RuntimeHandle, StateHandleLease};
 #[cfg(test)]
 use crate::state::{MutationPolicy, NeverEqual};
-use crate::{MutableStateInner, RecomposeScope, ScopeId, collections::map::HashMap};
+use crate::{
+    MutableStateInner, RecomposeScope, ScopeId,
+    collections::map::HashMap,
+    snapshot_v2::{self, WriteStamp},
+};
 
 pub(super) struct TypedStateCell<T: Clone + 'static> {
     inner: MutableStateInner<T>,
@@ -52,7 +56,13 @@ struct StateArenaInner {
     cells: Vec<StateArenaSlot>,
     free: Vec<u32>,
     /// The derived states among the cells, by slot.
-    derived: HashMap<u32, DerivedOwner>,
+    derived: HashMap<u32, Derived>,
+}
+
+struct Derived {
+    owner: DerivedOwner,
+    // The last unapplied write that the value takes into account.
+    seen: Option<WriteStamp>,
 }
 
 /// Who keeps the derivation of a derived state.
@@ -68,6 +78,9 @@ pub(crate) trait DerivedRefresh {
     /// Derives the value again when a state it read changed since the
     /// recomposition that last derived it.
     fn refresh(&self);
+
+    /// Derives the value from what the current snapshot alone shows.
+    fn derive_apart(&self);
 }
 
 /// Sizes of a runtime's state arena, for leak and memory checks. A `_len` field counts entries and
@@ -250,28 +263,44 @@ impl StateArena {
     /// Makes the derivation of `owner` what brings the derived state `id` up
     /// to date before each read, until the state is released.
     pub(crate) fn register_derived(&self, id: StateId, owner: DerivedOwner) {
-        self.inner.borrow_mut().derived.insert(id.slot(), owner);
+        let derived = Derived { owner, seen: None };
+        self.inner.borrow_mut().derived.insert(id.slot(), derived);
     }
 
     /// Brings the derived state `id` up to date before a read; see
     /// [`DerivedRefresh`].
     #[cold]
     pub(crate) fn refresh_derived(&self, id: StateId) {
-        let refresh = {
-            let inner = self.inner.borrow();
-            inner
-                .cells
-                .get(id.slot_index())
-                .filter(|cell| cell.generation == id.generation)
-                .and_then(|_| inner.derived.get(&id.slot()))
-                .and_then(|owner| match owner {
-                    DerivedOwner::Slot(refresh) => refresh.upgrade(),
-                    DerivedOwner::State(refresh) => Some(Rc::clone(refresh)),
-                })
+        let unapplied = snapshot_v2::unapplied_write();
+        let refresh = self.with_derived(id, |derived| {
+            if unapplied.is_some() && std::mem::replace(&mut derived.seen, unapplied) == unapplied {
+                return None;
+            }
+            match &derived.owner {
+                DerivedOwner::Slot(refresh) => refresh.upgrade(),
+                DerivedOwner::State(refresh) => Some(Rc::clone(refresh)),
+            }
+        });
+        let Some(refresh) = refresh.flatten() else {
+            return;
         };
-        if let Some(refresh) = refresh {
+        if unapplied.is_none() {
             refresh.refresh();
+            return;
         }
+        refresh.derive_apart();
+        // A new value is a write too.
+        let unapplied = snapshot_v2::unapplied_write();
+        self.with_derived(id, |derived| derived.seen = unapplied);
+    }
+
+    fn with_derived<R>(&self, id: StateId, f: impl FnOnce(&mut Derived) -> R) -> Option<R> {
+        let StateArenaInner { cells, derived, .. } = &mut *self.inner.borrow_mut();
+        cells
+            .get(id.slot_index())
+            .filter(|cell| cell.generation == id.generation)
+            .and_then(|_| derived.get_mut(&id.slot()))
+            .map(f)
     }
 
     pub(crate) fn stats(&self) -> (usize, usize) {

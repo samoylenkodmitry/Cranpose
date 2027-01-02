@@ -114,6 +114,7 @@ impl ReadPasses {
             .drain()
             .map(|(_, (state, _))| state)
             .collect();
+        last.state.see_writes_up_to(None);
         match current_snapshot() {
             None | Some(AnySnapshot::Global(_)) => {
                 notify_apply_observers(&written, last.snapshot_id());
