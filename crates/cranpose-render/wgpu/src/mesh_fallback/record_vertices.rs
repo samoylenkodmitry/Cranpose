@@ -161,59 +161,96 @@ impl<'s> RecordVertices<'s> {
 
     // Appends a vertex for each corner.
     fn push_vertices(&mut self, corners: &[Corner], mesh: &mut Mesh) {
+        let Shade::Solid(solid) = self.shade else {
+            return self.push_brushed(corners, mesh);
+        };
         let Mesh {
             vertices,
             translucent,
             ..
         } = mesh;
-        let way = self.moved;
-        let moved =
-            |corner: [f32; 4]| -> [f32; 4] { std::array::from_fn(|lane| corner[lane] + way[lane]) };
-        let solid = matches!(self.shade, Shade::Solid(_));
         let mut painted = self.painted;
-        let mut vertex = |corner: [f32; 4], place: [f32; 4]| {
-            let covered = corner[3].to_bits();
-            if !solid || covered != painted.0 {
-                let [x, y, ..] = moved(corner);
-                painted = (covered, self.color([x, y], corner[3], translucent));
-            }
+        let mut vertex = |coverage: f32, place: [f32; 4]| {
+            let covered = coverage.to_bits();
+            let color = if coverage <= 0.0 {
+                [0; 4]
+            } else {
+                if covered != painted.0 {
+                    painted = (covered, solid_bytes(solid, coverage, translucent));
+                }
+                painted.1
+            };
             MeshVertex {
-                color: painted.1,
+                color,
                 ..bytemuck::cast(place)
             }
         };
-        let corners = corners.iter().map(|corner| bytemuck::cast(*corner));
+        let corners = corners
+            .iter()
+            .map(|corner| bytemuck::cast::<_, [f32; 4]>(*corner));
         match self.turn {
             None => {
-                let target = self.target.moved(way);
-                vertices.extend(corners.map(|corner| vertex(corner, target.take(corner))));
+                let target = self.target.moved(self.moved);
+                vertices.extend(corners.map(|corner| vertex(corner[3], target.take(corner))));
             }
-            Some((turn, translation)) => vertices.extend(corners.map(|corner| {
-                let [x, y, depth, _] = moved(corner);
-                let turned = [
-                    turn[0] * x + turn[1] * y + translation[0],
-                    turn[2] * x + turn[3] * y + translation[1],
-                    depth,
-                    0.0,
-                ];
-                vertex(corner, self.target.take(turned))
+            Some(turn) => vertices.extend(corners.map(|corner| {
+                let place = turned(turn, added(corner, self.moved));
+                vertex(corner[3], self.target.take(place))
             })),
         }
         self.painted = painted;
     }
 
-    // The colour in 8 bits a channel, premultiplied. A corner that covers
-    // nothing shows none. A record of one colour asks for it twice, so the
-    // loop over its corners calls it.
-    #[inline(never)]
-    fn color(&self, at: Point, coverage: f32, translucent: &mut bool) -> [u8; 4] {
-        if coverage <= 0.0 {
-            return [0; 4];
-        }
-        let [red, green, blue, alpha] = self.shade.at(at);
-        *translucent |= alpha < 1.0;
-        let alpha = alpha * coverage.min(1.0);
-        [red * alpha, green * alpha, blue * alpha, alpha]
-            .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    // `push_vertices` where each corner has a colour of its own.
+    fn push_brushed(&self, corners: &[Corner], mesh: &mut Mesh) {
+        let Mesh {
+            vertices,
+            translucent,
+            ..
+        } = mesh;
+        vertices.extend(corners.iter().map(|corner| {
+            let at = added(bytemuck::cast(*corner), self.moved);
+            let place = self.turn.map_or(at, |turn| turned(turn, at));
+            MeshVertex {
+                color: if corner.coverage <= 0.0 {
+                    [0; 4]
+                } else {
+                    bytes(self.shade.at([at[0], at[1]]), corner.coverage, translucent)
+                },
+                ..bytemuck::cast(self.target.take(place))
+            }
+        }));
     }
+}
+
+// `bytes` for a record of one colour, which asks for it once in many corners:
+// the loop over them calls it.
+#[inline(never)]
+fn solid_bytes(solid: [f32; 4], coverage: f32, translucent: &mut bool) -> [u8; 4] {
+    bytes(solid, coverage, translucent)
+}
+
+// The colour under a corner's coverage in 8 bits a channel, premultiplied.
+#[inline]
+fn bytes([red, green, blue, alpha]: [f32; 4], coverage: f32, translucent: &mut bool) -> [u8; 4] {
+    *translucent |= alpha < 1.0;
+    let alpha = alpha * coverage.min(1.0);
+    [red * alpha, green * alpha, blue * alpha, alpha]
+        .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+}
+
+#[inline]
+fn added(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|lane| a[lane] + b[lane])
+}
+
+// `at` under a layer's turn and its translation, as deep as it was.
+#[inline]
+fn turned((turn, translation): ([f32; 4], [f32; 2]), at: [f32; 4]) -> [f32; 4] {
+    [
+        turn[0] * at[0] + turn[1] * at[1] + translation[0],
+        turn[2] * at[0] + turn[3] * at[1] + translation[1],
+        at[2],
+        0.0,
+    ]
 }
