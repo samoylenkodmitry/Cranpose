@@ -1,0 +1,47 @@
+// The nodes that wait for a layout pass: those that measure again and those
+// that place their content elsewhere.
+
+use cranpose_core::NodeId;
+
+use super::{
+    AppContext, dirty_node_set::LayoutRepass, request_render_invalidation, with_render_state,
+};
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the nodes that wait for a layout pass"
+)]
+impl AppContext {
+    pub(crate) fn take_layout_repass_nodes(&self) -> Vec<NodeId> {
+        self.state.layout_repasses.borrow_mut().take_dirty_nodes()
+    }
+
+    // Takes the list of the nodes whose content moves in the next pass.
+    pub(crate) fn take_moved_nodes(&self) -> Vec<NodeId> {
+        std::mem::take(&mut self.layout_frame_arena.borrow_mut().moved)
+    }
+
+    // Gives the next pass the nodes whose content moves, in ascending order.
+    pub(crate) fn put_moved_nodes(&self, moved: Vec<NodeId>) {
+        self.layout_frame_arena.borrow_mut().moved = moved;
+    }
+
+    // Takes the nodes that place their content elsewhere into `placed`, and
+    // gives those that measure again.
+    pub(crate) fn take_layout_repasses(&self, placed: &mut Vec<NodeId>) -> Vec<NodeId> {
+        self.state.layout_repasses.borrow_mut().take_split(placed)
+    }
+}
+
+// Schedules a layout pass for the node `node_id`, whose modifiers place its
+// content elsewhere, as a scroll does. The content keeps its measurement. A
+// node that measures differently asks with `schedule_layout_repass`.
+pub(crate) fn schedule_content_placement(node_id: NodeId) {
+    with_render_state(|state| {
+        state
+            .layout_repasses
+            .borrow_mut()
+            .schedule_layout(node_id, LayoutRepass::Place);
+    });
+    request_render_invalidation();
+}

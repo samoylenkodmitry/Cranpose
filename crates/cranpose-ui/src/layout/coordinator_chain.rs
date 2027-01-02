@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
-    widgets::nodes::{IntrinsicKind, MeasuredHold},
+    widgets::nodes::{IntrinsicKind, MeasuredHold, PolicyAnswer},
 };
 
 pub(super) trait SubcomposeCoordinatorLeaf {
@@ -203,6 +203,17 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 scope,
                 measurables,
             } => {
+                if let Some(kept) = self
+                    .frame
+                    .trace
+                    .and_then(|trace| trace.kept_answer(constraints))
+                {
+                    match &self.frame.lines {
+                        ChainLines::Open(pass) => pass.note_kept_policy(kept.own_lines),
+                        ChainLines::Local(lines) => lines.set(kept.own_lines),
+                    }
+                    return kept.size;
+                }
                 let mut placements = match &self.frame.lines {
                     ChainLines::Open(pass) => pass.take_chain_placements(),
                     ChainLines::Local(_) => Vec::new(),
@@ -216,7 +227,11 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                     ChainLines::Local(lines) => lines.set(measurement.alignment_lines),
                 }
                 if let Some(trace) = self.frame.trace {
-                    trace.policy.set(Some((constraints, measurement.size)));
+                    trace.policy.set(Some(PolicyAnswer {
+                        constraints,
+                        size: measurement.size,
+                        own_lines: measurement.alignment_lines,
+                    }));
                 }
                 measurement.size
             }
@@ -428,9 +443,9 @@ impl CoordinatorChain {
     ) -> MeasuredHold {
         let fixed = self.nodes.outermost_fixed_size();
         let mut wrapped = match trace.policy.get().filter(|_| fixed.is_none()) {
-            Some((constraints, size)) => cranpose_ui_layout::WrappedHold {
-                size,
-                hold: policy.measure_hold(measurables, constraints, size),
+            Some(answer) => cranpose_ui_layout::WrappedHold {
+                size: answer.size,
+                hold: policy.measure_hold(measurables, answer.constraints, answer.size),
             },
             None => cranpose_ui_layout::WrappedHold {
                 size: self.inner_size(prev_geometry.0, prev_geometry.1),
@@ -475,9 +490,9 @@ impl CoordinatorChain {
         measurables: Measurables<'_>,
         trace: &ChainMeasureTrace,
     ) -> bool {
-        trace.policy.get().is_some_and(|(constraints, _)| {
-            runtime_state.may_ignore_child_sizes(constraints)
-                && policy.ignores_child_sizes(measurables, constraints)
+        trace.policy.get().is_some_and(|answer| {
+            runtime_state.may_ignore_child_sizes(answer.constraints)
+                && policy.ignores_child_sizes(measurables, answer.constraints)
         })
     }
 

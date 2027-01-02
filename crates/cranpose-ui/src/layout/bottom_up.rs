@@ -112,11 +112,20 @@ impl PlanWalk {
 
     // What the walk finds at `ancestor`, the node `id` names; the marks it
     // clears go into `cleared`.
-    fn visit(&mut self, id: NodeId, ancestor: &LiveLayoutNode<'_>, cleared: &mut Cleared) -> Step {
+    fn visit(
+        &mut self,
+        id: NodeId,
+        ancestor: &LiveLayoutNode<'_>,
+        pass: &LayoutBuilderState,
+        cleared: &mut Cleared,
+    ) -> Step {
         if ancestor.is_virtual() {
             return Step::SlotHost(ancestor.parent());
         }
-        if ancestor.is_window_root() || needs_layout_itself(ancestor.cache()) {
+        if ancestor.is_window_root()
+            || needs_layout_itself(ancestor.cache())
+            || pass.places_content_again(id)
+        {
             return Step::WalkDown;
         }
         if self.child == self.start {
@@ -243,12 +252,14 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<MeasuredNode, NodeError> {
         // Each measure's state reads are kept for its node.
-        self.context.measure_reads.observe(|| {
+        let measured = self.context.measure_reads.observe(|| {
             match self.measure_dirty_nodes_first(root, constraints)? {
                 Some(measured) => Ok(measured),
                 None => self.measure_node(root, constraints, CacheQuery::Ask),
             }
-        })
+        });
+        self.leave_moves();
+        measured
     }
 
     // Takes the nodes the dirty bubbles started from and measures from
@@ -395,8 +406,8 @@ impl LayoutBuilderState {
         let mut walk = PlanWalk::new(&dirty);
         let mut next = dirty.parent;
         while let Some(id) = next {
-            let step =
-                live_layout_node(&applier, id).map(|ancestor| walk.visit(id, &ancestor, cleared));
+            let step = live_layout_node(&applier, id)
+                .map(|ancestor| walk.visit(id, &ancestor, self, cleared));
             next = match step {
                 Some(Step::Up(parent)) => {
                     walk.passed(id);

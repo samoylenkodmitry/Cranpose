@@ -818,10 +818,10 @@ impl ModifierNode for ScrollNode {
         if let Some(node_id) = node_id {
             self.invalidation_callback_id =
                 self.state.add_invalidate_callback(Box::new(move || {
-                    crate::schedule_layout_repass(node_id);
+                    crate::render_state::schedule_content_placement(node_id);
                 }));
             let callback_id = self.overscroll.add_invalidate_callback(Box::new(move || {
-                crate::schedule_layout_repass(node_id);
+                crate::render_state::schedule_content_placement(node_id);
             }));
             self.overscroll_callback_id = Some(callback_id);
         } else {

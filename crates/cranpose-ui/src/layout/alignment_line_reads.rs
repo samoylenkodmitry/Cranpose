@@ -14,12 +14,23 @@ use super::{
 };
 use crate::{modifier::Point, widgets::nodes::LayoutParts};
 
-// The content of a modifier chain that measures: the children are measured
-// and not placed yet.
+// Where the children of a chain that measures stand in the content of its
+// measure policy.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ChildrenStand {
+    // Measured in this pass and not placed yet: at the placements.
+    #[default]
+    AtPlacements,
+    // Where the last measure placed them.
+    AsBefore,
+}
+
+// The content of a modifier chain that measures.
 #[derive(Default)]
 struct ChainContent {
     node: NodeId,
     placements: Vec<Placement>,
+    children: ChildrenStand,
     // What the links that measured so far gave themselves, from the measure
     // policy out.
     own: AlignmentLines,
@@ -75,11 +86,25 @@ impl OpenChains {
         if let Some(node) = live_layout_node(applier, content.node) {
             let mut placements = ChildPlacements::new(&content.placements);
             node.for_each_child(|child_id| {
-                if let Some(child) = live_layout_node(applier, child_id)
-                    && child.parts().record().measured_this_pass()
-                    && let Some(placement) = placements.of(child_id)
-                {
-                    lines.merge(lines_of(applier, &child).translated(placement.y));
+                let Some(child) = live_layout_node(applier, child_id) else {
+                    return;
+                };
+                let y = match content.children {
+                    ChildrenStand::AtPlacements => child
+                        .parts()
+                        .record()
+                        .measured_this_pass()
+                        .then(|| placements.of(child_id))
+                        .flatten()
+                        .map(|placement| placement.y),
+                    ChildrenStand::AsBefore => child
+                        .is_placed()
+                        .then(|| child.in_parent(Point::default()))
+                        .flatten()
+                        .map(|at| at.y),
+                };
+                if let Some(y) = y {
+                    lines.merge(lines_of(applier, &child).translated(y));
                 }
             });
         }
@@ -237,6 +262,17 @@ impl LayoutBuilderState {
     pub(super) fn note_chain_policy(&self, placements: Vec<Placement>, own: AlignmentLines) {
         if let Some(content) = self.frame_arena.borrow_mut().open_chains.innermost() {
             content.placements = placements;
+            content.children = ChildrenStand::AtPlacements;
+            content.own = own;
+            content.offset = 0.0;
+        }
+    }
+
+    // Notes that the children of the innermost open chain stay where they
+    // stand, and the `own` lines that the measure policy gave then.
+    pub(super) fn note_kept_policy(&self, own: AlignmentLines) {
+        if let Some(content) = self.frame_arena.borrow_mut().open_chains.innermost() {
+            content.children = ChildrenStand::AsBefore;
             content.own = own;
             content.offset = 0.0;
         }

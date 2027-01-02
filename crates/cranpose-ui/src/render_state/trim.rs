@@ -11,7 +11,6 @@ impl AppContext {
     pub fn trim(&self) {
         let state = &self.state;
         for set in [
-            &state.layout_repasses,
             &state.measure_repasses,
             &state.draw_repasses,
             &state.layer_property_repasses,
@@ -20,6 +19,7 @@ impl AppContext {
         ] {
             set.borrow_mut().trim();
         }
+        state.layout_repasses.borrow_mut().trim();
         state.geometry.borrow_mut().trim();
         self.placement_pass().trim();
         self.semantics_layout.trim();

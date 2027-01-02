@@ -4,7 +4,9 @@
 #[cfg(target_pointer_width = "64")]
 use std::{cell::Cell, num::NonZeroU32};
 
-use cranpose_ui_layout::{BoundRange, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind};
+use cranpose_ui_layout::{
+    AlignmentLines, BoundRange, Constraints, ConstraintsHold, HeldIntrinsic, IntrinsicKind,
+};
 
 use super::{
     measurement_words::{Contents, MeasuredHold, MeasurementWords},
@@ -40,6 +42,17 @@ pub(crate) struct ColdMeasurement {
     pub(super) seen: MeasuredNode,
     pub(super) asked: Option<Box<ColdAsked>>,
     pub(super) intrinsics: Vec<CachedIntrinsic>,
+    // Of a node whose modifiers have placed its content elsewhere.
+    answer: Option<Box<PolicyAnswer>>,
+}
+
+// What the measure policy of a node answered at the node's last measure.
+#[derive(Clone, Copy)]
+pub(crate) struct PolicyAnswer {
+    pub(crate) constraints: Constraints,
+    pub(crate) size: Size,
+    // The baselines that the policy gave itself.
+    pub(crate) own_lines: AlignmentLines,
 }
 
 // The key of the measurement and the other constraints for which it holds.
@@ -338,6 +351,33 @@ impl NodeCache {
         self.update_bits(HAS_INNER_INTRINSICS_BIT, 0);
         self.mutate_existing_cold(|cold| {
             cold.intrinsics.clear();
+        });
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn policy_answer(&self) -> Option<PolicyAnswer> {
+        self.read_cold(|cold| cold.answer.as_deref().copied())
+            .flatten()
+    }
+
+    // Keeps the answer of the measure policy, for a node whose content moves.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn keep_policy_answer(&self, answer: PolicyAnswer) {
+        self.mutate_or_alloc_cold(|cold| match &mut cold.answer {
+            Some(room) => **room = answer,
+            None => cold.answer = Some(Box::new(answer)),
+        });
+    }
+
+    // Puts `answer` in the place of the one that the node keeps, if any.
+    #[inline]
+    pub(crate) fn renew_policy_answer(&self, answer: PolicyAnswer) {
+        self.mutate_existing_cold(|cold| {
+            if let Some(room) = &mut cold.answer {
+                **room = answer;
+            }
         });
     }
 

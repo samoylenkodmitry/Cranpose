@@ -111,6 +111,7 @@ impl LayoutBuilderState {
     #[inline(never)]
     pub(super) fn keep_measurement(
         self: &Rc<Self>,
+        node_id: NodeId,
         constraints: Constraints,
         node: KeptNode,
     ) -> Result<Option<MeasuredNode>, NodeError> {
@@ -171,6 +172,13 @@ impl LayoutBuilderState {
         let cache = parts.cache();
         if kept_measurement_invalidated(cache, start_revision) {
             return Ok(None);
+        }
+        if self.places_content_again(node_id) {
+            return if kept_for == KeptFor::Held {
+                self.place_content_again((node_id, &parts), constraints)
+            } else {
+                Ok(None)
+            };
         }
         if kept_for == KeptFor::Held {
             parts.store_kept_measurement(constraints);

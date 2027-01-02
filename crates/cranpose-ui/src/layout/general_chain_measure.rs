@@ -61,8 +61,11 @@ impl LayoutBuilderState {
         ) {
             measurement.center(centered, out_hold);
         }
-        let placements = ChildPlacements::new(placements);
-        measurement.outcome = self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
+        if measurement.outcome != Outcome::ChildrenStay {
+            let placements = ChildPlacements::new(placements);
+            measurement.outcome =
+                self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
+        }
         measurement
     }
 }
@@ -108,7 +111,7 @@ fn measure_through_general_chain(
 ) -> ModifierChainMeasurement {
     let coordinators = &parent.runtime_state.coordinator_chain;
     let policy = parent.runtime_state.measure_policy();
-    let trace = ChainMeasureTrace::default();
+    let trace = ChainMeasureTrace::keeping(parent.kept);
     let local_leaf = !chain.window_root
         && children.is_empty()
         && parent.runtime_state.has_empty_measure_policy()
@@ -130,7 +133,14 @@ fn measure_through_general_chain(
     let invalidations = frame.take_invalidations();
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);
-    *out_hold = if chain.window_root || hold_demand == HoldDemand::Skip {
+    let children_stay = trace.needed_no_policy();
+    if !children_stay
+        && !children.is_empty()
+        && let Some(answer) = trace.policy.get()
+    {
+        pass.note_policy_answer(parent.node_id, parent.parts.cache(), answer);
+    }
+    *out_hold = if children_stay || chain.window_root || hold_demand == HoldDemand::Skip {
         MeasuredHold::default()
     } else {
         // A changed text answers the first question with no hold, to
@@ -161,10 +171,15 @@ fn measure_through_general_chain(
         },
         offset: chain.offset,
         own_size: OwnSize::AsSeen,
-        ignores_child_sizes: !chain.window_root
+        ignores_child_sizes: !children_stay
+            && !chain.window_root
             && !children.is_empty()
             && coordinators.ignores_child_sizes(parent.runtime_state, policy, children, &trace),
         invalidations,
-        outcome: Outcome::Stands,
+        outcome: if children_stay {
+            Outcome::ChildrenStay
+        } else {
+            Outcome::Stands
+        },
     }
 }

@@ -30,7 +30,8 @@ use super::{
 use crate::{
     modifier::{Point, Size},
     widgets::nodes::{
-        HoldDemand, LayoutNode, LayoutParts, MeasuredHold, layout_cells::MeasuredGeometryCommit,
+        HoldDemand, LayoutNode, LayoutParts, MeasuredHold, PolicyAnswer,
+        layout_cells::MeasuredGeometryCommit,
     },
 };
 
@@ -70,12 +71,18 @@ struct MeasuredParent<'a> {
     // The revision of the node's cache as the measure started. `None` for a
     // node with no children.
     start_revision: Option<u32>,
+    // The answer of the measure policy that still holds, where the modifiers
+    // alone run again.
+    kept: Option<&'a PolicyAnswer>,
 }
 
 // Whether a measure stands, with its children settled.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::layout) enum Outcome {
     Stands,
+    // The modifiers ran alone. The children keep their places and the node
+    // the other constraints for which its measurement holds.
+    ChildrenStay,
     // A child failed, or its measure invalidated the node.
     Discarded,
 }
@@ -237,7 +244,7 @@ impl LayoutBuilderState {
                 LayoutNodeVisit::Cached(measured) => return Ok(Some(measured)),
                 LayoutNodeVisit::Keep(kept_node) => {
                     drop(applier);
-                    if let Some(kept) = self.keep_measurement(constraints, kept_node)? {
+                    if let Some(kept) = self.keep_measurement(node_id, constraints, kept_node)? {
                         return Ok(Some(kept));
                     }
                     query = CacheQuery::Reuse;
@@ -347,6 +354,7 @@ impl LayoutBuilderState {
             chain,
             prev_geometry,
             constraints,
+            None,
         )
     }
 
@@ -382,15 +390,17 @@ impl LayoutBuilderState {
     }
 
     // Measures a node that is neither a fast-path leaf nor a direct flex with
-    // one borrow of its state and stores the measurement in `parts`.
+    // one borrow of its state and stores the measurement in `parts`. Its
+    // measure policy keeps the answer `kept`, if any.
     #[inline(never)]
-    fn run_layout_parts_measure(
+    pub(super) fn run_layout_parts_measure(
         self: &Rc<Self>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
         runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
         chain: ModifierChainInputs,
         prev_geometry: (Size, Point),
         constraints: Constraints,
+        kept: Option<&PolicyAnswer>,
     ) -> Result<Option<Size>, Box<NodeError>> {
         let has_children = runtime_state.has_children();
         let _child_errors = has_children.then(|| self.child_error.enter());
@@ -411,6 +421,7 @@ impl LayoutBuilderState {
                     runtime_state: &runtime_state,
                     child_states,
                     start_revision,
+                    kept,
                 },
                 prev_geometry,
                 chain,
@@ -544,12 +555,17 @@ impl LayoutBuilderState {
         );
         let mut measured = measurement.measured_node();
         self.complete_lines(node_id, parts, &mut measured);
-        cache.store_held_measurement(
-            constraints,
-            &measured,
-            hold,
-            measurement.ignores_child_sizes,
-        );
+        if measurement.outcome == Outcome::ChildrenStay {
+            cache.store_measurement(constraints, measured, prev_geometry.0);
+            cache.clear_measure_and_layout_dirt();
+        } else {
+            cache.store_held_measurement(
+                constraints,
+                &measured,
+                hold,
+                measurement.ignores_child_sizes,
+            );
+        }
         self.mark_invalidations(node_id, measurement.invalidations);
         measured.size
     }
@@ -569,7 +585,12 @@ impl LayoutBuilderState {
             child_states,
             ..
         } = parent;
-        let _reading = self.context.measure_reads.reading(node_id);
+        let reads = &self.context.measure_reads;
+        let _reading = match parent.kept {
+            None => reads.reading(node_id),
+            // What the measure policy read stays with the node.
+            Some(_) => reads.reading_more(node_id),
+        };
         let hold_demand = parent.parts.cache().hold_demand(constraints);
 
         if !chain.uses_chain {

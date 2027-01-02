@@ -5,6 +5,7 @@ mod bottom_up;
 mod cache_query;
 mod chain_measure_trace;
 mod chain_state;
+mod content_moves;
 mod coordinator_chain;
 mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.

@@ -174,7 +174,7 @@ impl LayoutBuilderState {
                 PartsVisit::Cached(measured) => return Ok(measured),
                 PartsVisit::Measure => break,
                 PartsVisit::Keep(kept_node) => {
-                    if let Some(kept) = self.keep_measurement(constraints, kept_node)? {
+                    if let Some(kept) = self.keep_measurement(node_id, constraints, kept_node)? {
                         return Ok(kept);
                     }
                     if !parts.cache().is_direct_ready() {

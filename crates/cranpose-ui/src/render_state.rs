@@ -15,13 +15,14 @@ mod display_scale;
 use display_scale::app_context_by_id;
 pub(crate) mod draw_observation;
 mod geometry_scene_nodes;
+mod layout_repasses;
 pub(crate) mod measure_reads;
 mod noted_scene_nodes;
 mod pointer_claim;
 pub(crate) mod stale_slices;
 mod trim;
 
-use dirty_node_set::DirtyNodeSet;
+use dirty_node_set::{DirtyNodeSet, LayoutRepass};
 use display_scale::normalize_density;
 pub use display_scale::{
     MAX_FONT_SCALE, MIN_FONT_SCALE, current_density, current_font_scale, current_font_scale_curve,
@@ -37,11 +38,12 @@ pub use draw_observation::{
 };
 use geometry_scene_nodes::PendingGeometry;
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
+pub(crate) use layout_repasses::schedule_content_placement;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
 pub(crate) use stale_slices::schedule_modifier_slices_repass;
 
 struct RenderState {
-    layout_repasses: RefCell<DirtyNodeSet>,
+    layout_repasses: RefCell<DirtyNodeSet<LayoutRepass>>,
     measure_repasses: RefCell<DirtyNodeSet>,
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
@@ -305,10 +307,6 @@ impl AppContext {
 
     pub(crate) fn take_measure_repass_nodes(&self) -> Vec<NodeId> {
         self.state.measure_repasses.borrow_mut().take_dirty_nodes()
-    }
-
-    pub(crate) fn take_layout_repass_nodes(&self) -> Vec<NodeId> {
-        self.state.layout_repasses.borrow_mut().take_dirty_nodes()
     }
 
     pub(crate) fn lazy_prefetch(&self) -> &crate::lazy_prefetch::LazyPrefetchState {
@@ -823,7 +821,10 @@ pub fn schedule_layout_repass(node_id: NodeId) {
         );
     }
     with_render_state(|state| {
-        state.layout_repasses.borrow_mut().schedule_repass(node_id);
+        state
+            .layout_repasses
+            .borrow_mut()
+            .schedule_layout(node_id, LayoutRepass::Measure);
     });
     request_render_invalidation();
 }
