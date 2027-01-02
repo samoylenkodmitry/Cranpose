@@ -68,4 +68,9 @@ impl ChainMeasureTrace {
     pub(super) fn needed_no_policy(&self) -> bool {
         self.kept.get().is_some() && self.policy.get().is_some()
     }
+
+    // What the measure policy answered in this measure.
+    pub(super) fn new_answer(&self) -> Option<PolicyAnswer> {
+        self.policy.get().filter(|_| !self.needed_no_policy())
+    }
 }

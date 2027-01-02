@@ -209,9 +209,8 @@ fn measure_through_general_chain(
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);
     let children_stay = trace.needed_no_policy();
-    if !children_stay
-        && !children.is_empty()
-        && let Some(answer) = trace.policy.get()
+    if !children.is_empty()
+        && let Some(answer) = trace.new_answer()
     {
         pass.note_policy_answer(parent.node_id, parent.parts.cache(), answer);
     }

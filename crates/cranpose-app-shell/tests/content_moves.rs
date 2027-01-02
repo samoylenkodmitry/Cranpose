@@ -8,9 +8,7 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, PointerSource};
-use cranpose_core::{
-    MutableState, NodeId, SideEffect, mutableStateOf, remember, rememberMutableStateOf,
-};
+use cranpose_core::{MutableState, NodeId, SideEffect, mutableStateOf, remember};
 use cranpose_foundation::{
     DelegatableNode, LayoutModifierNode, ModifierNode, ModifierNodeContext, ModifierNodeElement,
     NodeCapabilities, NodeState,
@@ -19,7 +17,7 @@ use cranpose_macros::composable;
 use cranpose_ui::{
     Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, Layout, LayoutBox,
     LayoutModifierMeasureResult, Measurable, Modifier, Row, RowSpec, ScrollState, SemanticsNode,
-    rememberScrollState, schedule_layout_repass,
+    schedule_layout_repass,
 };
 use cranpose_ui_graphics::{Color, GraphicsLayer, Size};
 use cranpose_ui_layout::{
@@ -45,20 +43,26 @@ const START: Place = Place {
     height: 30.0,
 };
 
+// The states of a screen, which its shapes read.
 #[derive(Clone, Copy, PartialEq)]
-struct Screen {
+struct States {
     scroll: ScrollState,
     second: ScrollState,
     height: MutableState<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Screen {
+    states: States,
     // The node that holds the first scroll.
     node: NodeId,
 }
 
 impl Screen {
     fn go_to(&self, place: Place) {
-        self.scroll.scroll_to(place.scroll);
-        self.second.scroll_to(place.second);
-        self.height.set(place.height);
+        self.states.scroll.scroll_to(place.scroll);
+        self.states.second.scroll_to(place.second);
+        self.states.height.set(place.height);
     }
 }
 
@@ -485,11 +489,147 @@ fn Scrolled(scroll: ScrollState) {
     );
 }
 
+fn whole() -> Modifier {
+    Modifier::empty().size(Size {
+        width: 120.0,
+        height: 100.0,
+    })
+}
+
+// The modifiers of a shape that is a column of rows.
+fn column_modifier(shape: Shape, states: States) -> Option<Modifier> {
+    let States { scroll, second, .. } = states;
+    Some(match shape {
+        Shape::Column | Shape::Bar => whole().vertical_scroll(scroll, false),
+        Shape::Reversed => whole().vertical_scroll(scroll, true),
+        Shape::PaddedOutside => whole().padding(7.0).vertical_scroll(scroll, false),
+        Shape::PaddedInside => whole().vertical_scroll(scroll, false).padding(7.0),
+        Shape::BothWays => whole()
+            .vertical_scroll(scroll, false)
+            .horizontal_scroll(second, false)
+            .width(200.0),
+        Shape::Baseline => Modifier::empty()
+            .align_by_baseline()
+            .height(60.0)
+            .vertical_scroll(scroll, false),
+        Shape::LabelBaseline => whole().then(at_40()).vertical_scroll(scroll, false),
+        _ => return None,
+    })
+}
+
+// The scroll of a shape that lies in no other layout.
+#[composable]
+fn ScrollAlone(shape: Shape, states: States) -> Option<NodeId> {
+    let States {
+        scroll,
+        second,
+        height,
+    } = states;
+    let scrolled = whole().vertical_scroll(scroll, false);
+    Some(match shape {
+        Shape::Row => Row(
+            whole().horizontal_scroll(scroll, false),
+            RowSpec::default(),
+            move || Rows(height),
+        ),
+        Shape::RowInColumn => Column(scrolled, ColumnSpec::default(), move || {
+            Labels(1, 60.0, 30.0);
+            Row(
+                Modifier::empty().horizontal_scroll(second, false),
+                RowSpec::default(),
+                move || Rows(height),
+            );
+            Rows(height);
+        }),
+        Shape::Policy => Layout(scrolled, Apart(height), || Labels(9, 60.0, 30.0)),
+        Shape::Padding => Column(
+            scrolled.padding(height.get() / 2.0),
+            ColumnSpec::default(),
+            || Labels(14, 60.0, 30.0),
+        ),
+        Shape::OwnBaseline => Layout(
+            whole().then(at_40()).vertical_scroll(scroll, false),
+            Apart(height),
+            || Labels(9, 60.0, 30.0),
+        ),
+        _ => return None,
+    })
+}
+
+// The layout that holds the scroll of any other shape.
+#[composable]
+fn ScrollInside(shape: Shape, states: States) -> NodeId {
+    let States { scroll, height, .. } = states;
+    match shape {
+        Shape::Subcomposed => BoxWithConstraints(whole(), move |_| {
+            Scrolled(scroll);
+        }),
+        Shape::Hidden => Layout(whole(), ShownOver25(height), move || {
+            Scrolled(scroll);
+        }),
+        Shape::Narrowed => {
+            let size = Size {
+                width: height.get() * 4.0,
+                height: 100.0,
+            };
+            Box(
+                Modifier::empty().size(size),
+                BoxSpec::default(),
+                move || Narrowed(scroll),
+            )
+        }
+        _ => {
+            let size = Size {
+                width: 120.0,
+                height: height.get() * 4.0,
+            };
+            Box(
+                Modifier::empty().size(size),
+                BoxSpec::default(),
+                move || Scrolled(scroll),
+            )
+        }
+    }
+}
+
+// Scrolls labels and a bar as wide as `NarrowedBy` lets it be.
+#[composable]
+fn Narrowed(scroll: ScrollState) {
+    let narrowed = Modifier::empty()
+        .fill_max_size()
+        .vertical_scroll(scroll, false)
+        .then(Modifier::with_element(NarrowedBy(scroll)));
+    Column(narrowed, ColumnSpec::default(), || {
+        let bar = Modifier::empty().fill_max_width().height(20.0);
+        Labels(7, 60.0, 30.0);
+        Box(bar.background(GREY), BoxSpec::default(), || {});
+        Labels(7, 60.0, 30.0);
+    });
+}
+
+// What stands beside the scroll.
+#[composable]
+fn Beside(shape: Shape, scroll: ScrollState) {
+    if shape == Shape::Bar {
+        Layout(Modifier::empty(), ScrolledFar(scroll), || {});
+    }
+    if shape == Shape::Baseline {
+        let label = Label {
+            width: 20.0,
+            height: 20.0,
+        };
+        Layout(Modifier::empty().align_by_baseline(), label, || {});
+    }
+}
+
 #[composable]
 fn ScrolledScreen(shape: Shape, start: Place, captured: Captured) {
-    let scroll = rememberScrollState!(start.scroll);
-    let second = rememberScrollState!(start.second);
-    let height = rememberMutableStateOf(move || start.height);
+    let states = remember(move || States {
+        scroll: ScrollState::new(start.scroll),
+        second: ScrollState::new(start.second),
+        height: mutableStateOf(start.height),
+    })
+    .with(|states| *states);
     let node = Rc::new(RefCell::new(None));
     let found = Rc::clone(&node);
     Row(
@@ -497,135 +637,19 @@ fn ScrolledScreen(shape: Shape, start: Place, captured: Captured) {
         RowSpec::default(),
         move || {
             Labels(1, 20.0, 20.0);
-            let whole = Modifier::empty().size(Size {
-                width: 120.0,
-                height: 100.0,
-            });
-            let column =
-                |modifier: Modifier| Column(modifier, ColumnSpec::default(), move || Rows(height));
-            let scrolled = match shape {
-                Shape::Column => column(whole.vertical_scroll(scroll, false)),
-                Shape::Reversed => column(whole.vertical_scroll(scroll, true)),
-                Shape::PaddedOutside => column(whole.padding(7.0).vertical_scroll(scroll, false)),
-                Shape::PaddedInside => column(whole.vertical_scroll(scroll, false).padding(7.0)),
-                Shape::Row => Row(
-                    whole.horizontal_scroll(scroll, false),
-                    RowSpec::default(),
-                    move || Rows(height),
-                ),
-                Shape::BothWays => column(
-                    whole
-                        .vertical_scroll(scroll, false)
-                        .horizontal_scroll(second, false)
-                        .width(200.0),
-                ),
-                Shape::RowInColumn => Column(
-                    whole.vertical_scroll(scroll, false),
-                    ColumnSpec::default(),
-                    move || {
-                        Labels(1, 60.0, 30.0);
-                        Row(
-                            Modifier::empty().horizontal_scroll(second, false),
-                            RowSpec::default(),
-                            move || Rows(height),
-                        );
-                        Rows(height);
-                    },
-                ),
-                Shape::Baseline => {
-                    let scrolled = Modifier::empty()
-                        .align_by_baseline()
-                        .height(60.0)
-                        .vertical_scroll(scroll, false);
-                    let column = column(scrolled);
-                    Layout(
-                        Modifier::empty().align_by_baseline(),
-                        Label {
-                            width: 20.0,
-                            height: 20.0,
-                        },
-                        || {},
-                    );
-                    column
-                }
-                Shape::Policy => {
-                    Layout(whole.vertical_scroll(scroll, false), Apart(height), || {
-                        Labels(9, 60.0, 30.0);
-                    })
-                }
-                Shape::Bar => {
-                    let column = column(whole.vertical_scroll(scroll, false));
-                    Layout(Modifier::empty(), ScrolledFar(scroll), || {});
-                    column
-                }
-                Shape::Filled => {
-                    let size = Size {
-                        width: 120.0,
-                        height: height.get() * 4.0,
-                    };
-                    Box(
-                        Modifier::empty().size(size),
-                        BoxSpec::default(),
-                        move || {
-                            Scrolled(scroll);
-                        },
-                    )
-                }
-                Shape::Subcomposed => BoxWithConstraints(whole, move |_| {
-                    Scrolled(scroll);
-                }),
-                Shape::Hidden => Layout(whole, ShownOver25(height), move || {
-                    Scrolled(scroll);
-                }),
-                Shape::Padding => Column(
-                    whole
-                        .vertical_scroll(scroll, false)
-                        .padding(height.get() / 2.0),
-                    ColumnSpec::default(),
-                    || Labels(14, 60.0, 30.0),
-                ),
-                Shape::LabelBaseline => column(whole.then(at_40()).vertical_scroll(scroll, false)),
-                Shape::OwnBaseline => Layout(
-                    whole.then(at_40()).vertical_scroll(scroll, false),
-                    Apart(height),
-                    || Labels(9, 60.0, 30.0),
-                ),
-                Shape::Narrowed => {
-                    let size = Size {
-                        width: height.get() * 4.0,
-                        height: 100.0,
-                    };
-                    let narrowed = Modifier::empty()
-                        .fill_max_size()
-                        .vertical_scroll(scroll, false)
-                        .then(Modifier::with_element(NarrowedBy(scroll)));
-                    Box(
-                        Modifier::empty().size(size),
-                        BoxSpec::default(),
-                        move || {
-                            Column(narrowed.clone(), ColumnSpec::default(), || {
-                                let wide = Modifier::empty().fill_max_width();
-                                Labels(7, 60.0, 30.0);
-                                Box(
-                                    wide.height(20.0).background(GREY),
-                                    BoxSpec::default(),
-                                    || {},
-                                );
-                                Labels(7, 60.0, 30.0);
-                            });
-                        },
-                    )
-                }
+            let scrolled = if let Some(modifier) = column_modifier(shape, states) {
+                let height = states.height;
+                Column(modifier, ColumnSpec::default(), move || Rows(height))
+            } else if let Some(alone) = ScrollAlone(shape, states) {
+                alone
+            } else {
+                ScrollInside(shape, states)
             };
+            Beside(shape, states.scroll);
             *found.borrow_mut() = Some(scrolled);
         },
     );
-    *captured.borrow_mut() = node.borrow().map(|node| Screen {
-        scroll,
-        second,
-        height,
-        node,
-    });
+    *captured.borrow_mut() = node.borrow().map(|node| Screen { states, node });
 }
 
 struct Run {
@@ -725,8 +749,8 @@ fn a_scrolled_layout_is_the_one_a_new_composition_has_there() {
             live.screen.go_to(place);
             live.shell.update();
             let stands = Place {
-                scroll: live.screen.scroll.value_non_reactive(),
-                second: live.screen.second.value_non_reactive(),
+                scroll: live.screen.states.scroll.value_non_reactive(),
+                second: live.screen.states.second.value_non_reactive(),
                 height: place.height,
             };
             let mut new = Run::start(shape, stands);
@@ -738,8 +762,8 @@ fn a_scrolled_layout_is_the_one_a_new_composition_has_there() {
             // A column that no measure reached has no end yet.
             if shape != Shape::Hidden {
                 assert_eq!(
-                    live.screen.scroll.max_value(),
-                    new.screen.scroll.max_value(),
+                    live.screen.states.scroll.max_value(),
+                    new.screen.states.scroll.max_value(),
                     "the end of the scroll of {shape:?} at {place:?}"
                 );
             }
