@@ -41,6 +41,8 @@ mod recomposed_closures;
 mod replaced_page;
 #[path = "support/reversed_children.rs"]
 mod reversed_children;
+#[path = "support/scrolled_column.rs"]
+mod scrolled_column;
 #[path = "support/selected_texts.rs"]
 mod selected_texts;
 #[path = "support/wrapped_texts_resize.rs"]
@@ -715,6 +717,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::ReversedChildren { .. }
         | BenchCase::ReplacedPage(_)
         | BenchCase::SelectedTexts
+        | BenchCase::ScrolledColumn
         | BenchCase::MovingRows
         | BenchCase::MovableChildren
         | BenchCase::EqualClosures
@@ -767,6 +770,7 @@ fn compose_stepped_case(case: BenchCase, step: &Rc<StepHandle>, nested: &Rc<Step
         BenchCase::ReversedChildren { parents } => ReversedChildrenRoot(Rc::clone(step), parents),
         BenchCase::ReplacedPage(contents) => ReplacedPageRoot(Rc::clone(step), contents),
         BenchCase::SelectedTexts => selected_texts::SelectedTextsRoot(Rc::clone(step)),
+        BenchCase::ScrolledColumn => scrolled_column::ScrolledColumnRoot(Rc::clone(step)),
         BenchCase::MovingRows => moving_rows::MovingRows(Rc::clone(step)),
         BenchCase::MovableChildren => movable_children::MovableChildrenRoot(Rc::clone(step)),
         BenchCase::EqualClosures => ClosuresRoot(Rc::clone(step), Captures::Equal),
