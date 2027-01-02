@@ -58,6 +58,9 @@ fn replace_run<T: Copy + PartialEq>(cells: &mut [T], under: T, over: T) -> usize
 // As `replace_run`, two 16-bit pixels at a time. It may end one pixel before
 // the run does.
 fn replace_run_565(pixels: &mut [u16], under: u16, over: u16) -> usize {
+    if pixels.len() < WORTH_WORDS {
+        return replace_run(pixels, under, over);
+    }
     let (head, words, tail) = bytemuck::pod_align_to_mut::<u16, u32>(pixels);
     let first = replace_run(head, under, over);
     if first < head.len() {
@@ -317,11 +320,13 @@ fn blend_paint_565<P: Rgb565 + GlyphPixel>(pixel: &mut P, paint: &Paint565, cove
     }
 }
 
+// Finding the words of fewer 16-bit pixels costs more than the words save.
+const WORTH_WORDS: usize = 16;
+
 // Two 16-bit pixels a 32-bit store: the first pixel alone when it starts
 // between words, and the last when one is left over.
 fn fill_565(pixels: &mut [u16], value: u16) {
-    // Finding the words costs more than they save in so few pixels.
-    if pixels.len() < 16 {
+    if pixels.len() < WORTH_WORDS {
         let (quads, rest) = pixels.as_chunks_mut::<4>();
         for quad in quads {
             *quad = [value; 4];
