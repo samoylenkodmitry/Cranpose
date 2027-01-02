@@ -196,7 +196,10 @@ fn a_column_reports_the_boxes_that_changed_alone() {
 
         let after = boxes_of(&scene);
         let reach = scene.root_layer().map(LayerRef::reach);
-        let painted = after.iter().map(|(rect, _)| *rect).reduce(Rect::union);
+        let painted = after
+            .iter()
+            .map(|(rect, _)| *rect)
+            .reduce(|a, b| a.union(b));
         assert_eq!(
             reach,
             painted.map(Reach::Finite),
