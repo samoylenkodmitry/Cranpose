@@ -655,8 +655,8 @@ impl TextModifierNode {
     }
 
     // Whether the node shows `text`.
-    pub(crate) fn reads(&self, text: &crate::widgets::StaticText) -> bool {
-        self.with_cache(|cache| text.is_shown(&self.text, cache.handled_text()))
+    pub(crate) fn reads(&mut self, text: &crate::widgets::StaticText) -> bool {
+        text.is_shown(&self.text, self.cache.get_mut().handled_text())
     }
 
     /// A text node sized on `density`'s device pixel grid.

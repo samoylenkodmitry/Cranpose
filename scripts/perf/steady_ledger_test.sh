@@ -275,7 +275,7 @@ output=$(env -u CRANPOSE_HOST_LOCK_HELD PATH="$work_dir/fake-bin:$PATH" STEADY_L
     actual=$?
 check "valgrind jobs take the host shared lock" 3 "RUN_JOBS mode=--shared held=unset" "$output" "$actual"
 check "a base counts its labels without mistaking the feed for atlas labels" 3 \
-    "^screen labels-dense-present screen labels-present screen labels-pressure-present$" \
+    "^screen labels-dense-present screen labels-present screen labels-pressure-present screen labels-prices-present$" \
     "$(grep -E '^screen (labels.*|atlas-.*)-present$' <<< "$output" | sort | xargs)" "$actual"
 printf '# atlas-labels\n' >> "$app"
 actual=0
