@@ -9,8 +9,8 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
-    Brush, Color, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer, LayerShape, Path, Point,
-    Rect, RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, CornerRadii, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer, LayerShape,
+    Path, Point, Rect, RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
 };
 use support::SIZE;
 
@@ -83,12 +83,49 @@ fn many_shapes(scope: &mut DrawScopeDefault) {
                     height: 3.25,
                 },
                 brush.clone(),
-                cranpose_ui_graphics::CornerRadii::uniform(1.25),
+                CornerRadii::uniform(1.25),
                 Stroke {
                     width: 1.2,
                     ..Stroke::default()
                 },
             );
+        }
+    }
+}
+
+/// Fills and outlines of nearly one size. Some two of them differ in their
+/// width alone, others in their height, in the width of their outline or in
+/// which corner is sharp. Each comes twice or more, at places and in colours of
+/// its own.
+fn like_shapes(scope: &mut DrawScopeDefault) {
+    for index in 0..144u16 {
+        let (column, row) = (index % 12, index / 12);
+        let like = index % 60;
+        let outline = [0.0, 1.5, 4.0][usize::from(like / 4 % 3)];
+        let radius = |corner: u16| if like / 12 == corner { 0.0 } else { 2.5 };
+        // An outline reaches half its width past the rect it is drawn on.
+        let rect = Rect {
+            x: 4.3 + f32::from(column) * 14.7 + outline * 0.5,
+            y: 3.1 + f32::from(row) * 13.9 + outline * 0.5,
+            width: if like % 2 == 0 { 12.0 } else { 9.0 } - outline,
+            height: if like / 2 % 2 == 0 { 11.5 } else { 9.5 } - outline,
+        };
+        let radii = CornerRadii {
+            top_left: radius(0),
+            top_right: radius(1),
+            bottom_right: radius(2),
+            bottom_left: radius(3),
+        };
+        let color = Color(0.25 + f32::from(column) * 0.06, 0.9, 0.3, 1.0);
+        let brush = if index % 7 == 0 {
+            Brush::linear_gradient(vec![color, Color(0.9, 0.2, 0.9, 1.0)])
+        } else {
+            Brush::solid(color)
+        };
+        if outline > 0.0 {
+            scope.draw_round_rect_at_stroked(rect, brush, radii, Stroke::new(outline));
+        } else {
+            scope.draw_round_rect_at(rect, brush, radii);
         }
     }
 }
@@ -131,6 +168,57 @@ fn path_fills(scope: &mut DrawScopeDefault) {
         Brush::solid(Color(0.95, 0.6, 0.2, 1.0)),
         DrawStyle::Fill,
     );
+}
+
+/// Two rows of small layers, each of which cuts the discs and the outline that
+/// its run draws past its edges. Those of the second row have round corners and
+/// draw together, so no scissor cuts for them.
+fn cut_shapes() -> LayerNode {
+    let layers = (0..12u16).map(|index| {
+        let mut recording = cranpose_ui_graphics::CommandRecording::default();
+        let mut scope = DrawScopeDefault::new(Size::new(24.0, 40.0), &mut recording);
+        let brush = Brush::solid(Color(0.95, 0.6, 0.2, 1.0));
+        scope.draw_circle(brush.clone(), Point::new(22.0, 12.0), 11.0);
+        scope.draw_circle(brush.clone(), Point::new(4.0, 34.0), 9.0);
+        let outline = Rect {
+            x: 9.0,
+            y: 22.0,
+            width: 30.0,
+            height: 12.0,
+        };
+        scope.draw_round_rect_at_stroked(
+            outline,
+            brush,
+            CornerRadii::uniform(5.0),
+            Stroke::new(3.0),
+        );
+        let (column, row) = (f32::from(index % 6), f32::from(index / 6));
+        RenderNode::Layer(Box::new(support::moved_to(
+            Point::new(9.4 + column * 31.0, 20.0 + row * 60.0),
+            LayerNode {
+                cache_policy: CachePolicy::None,
+                size: Size::new(24.0, 40.0),
+                clip_to_bounds: index < 6,
+                graphics_layer: GraphicsLayer {
+                    clip: index >= 6,
+                    shape: LayerShape::Rounded(RoundedCornerShape::uniform(0.5)),
+                    ..GraphicsLayer::default()
+                }
+                .into(),
+                children: vec![RenderNode::DrawRun(DrawRunNode::new(
+                    PrimitivePhase::BeforeChildren,
+                    scope.into_primitives(),
+                ))],
+                ..LayerNode::default()
+            },
+        )))
+    });
+    LayerNode {
+        cache_policy: CachePolicy::None,
+        size: Size::new(SIZE as f32, SIZE as f32),
+        children: layers.collect(),
+        ..LayerNode::default()
+    }
 }
 
 /// The first frame of `graph` on a renderer whose mesh stand-in landed on an
@@ -198,8 +286,8 @@ fn differing_inside(first: &[u8], landed: &[u8]) -> Vec<(usize, usize)> {
 
 /// Asserts the first frame drew the graph's shapes as fallback triangles
 /// and that those show what the shapes' own pipelines show.
-fn assert_fallback_matches(record: impl FnOnce(&mut DrawScopeDefault)) {
-    let (first, stats, landed) = first_and_landed(&graph(record));
+fn assert_fallback_matches(graph: &LayerNode) {
+    let (first, stats, landed) = first_and_landed(graph);
     assert!(
         stats.shape_pipeline_fallback_draws > 0,
         "the first frame must draw shapes while their pipelines compile: {stats:?}"
@@ -220,22 +308,32 @@ fn assert_fallback_matches(record: impl FnOnce(&mut DrawScopeDefault)) {
 
 #[test]
 fn a_first_frame_draws_solid_shapes_as_their_pipelines_do() {
-    assert_fallback_matches(solid_shapes);
+    assert_fallback_matches(&graph(solid_shapes));
 }
 
 #[test]
 fn a_first_frame_draws_path_fills_as_their_pipelines_do() {
-    assert_fallback_matches(path_fills);
+    assert_fallback_matches(&graph(path_fills));
 }
 
 #[test]
 fn a_first_frame_draws_more_corners_than_one_index_range_holds() {
-    assert_fallback_matches(many_shapes);
+    assert_fallback_matches(&graph(many_shapes));
+}
+
+#[test]
+fn a_first_frame_draws_shapes_that_are_nearly_alike_each_as_it_is() {
+    assert_fallback_matches(&graph(like_shapes));
+}
+
+#[test]
+fn a_first_frame_cuts_shapes_at_the_edges_of_their_layers() {
+    assert_fallback_matches(&cut_shapes());
 }
 
 #[test]
 fn a_first_frame_draws_gradients_with_their_colours() {
-    assert_fallback_matches(support::record_mixed_scene);
+    assert_fallback_matches(&graph(support::record_mixed_scene));
 }
 
 #[test]
@@ -278,7 +376,7 @@ fn fractional_coverage_edge_preserves_unquantized_color_precision() {
             height: 20.0,
         },
         Brush::solid(Color(0.1, 0.3, 0.7, 1.0)),
-        cranpose_ui_graphics::CornerRadii::uniform(4.0),
+        CornerRadii::uniform(4.0),
     );
     let scene = LayerNode {
         cache_policy: CachePolicy::None,

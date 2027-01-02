@@ -3,36 +3,96 @@
 use super::{
     builder::{Mesh, MeshVertex},
     clip::{CUT_CORNERS, ClipRect},
-    placement::{MeshPlacement, MeshTarget},
+    placement::{MeshPlacement, MeshTarget, Point},
     shade::Shade,
     strips::{Corner, RESTART, zigzag},
 };
 
-// How records of one placement and one shade become vertices.
+// Takes a corner's place and depth to those of its vertex: times `scale`, and
+// on by `start`. All four floats at once take one vector instruction a step.
+#[derive(Clone, Copy)]
+struct ToClipSpace {
+    scale: [f32; 4],
+    start: [f32; 4],
+}
+
+impl ToClipSpace {
+    fn new(MeshTarget { offset, size, .. }: MeshTarget) -> Self {
+        let scale = [2.0 / size[0], -2.0 / size[1], 1.0, 0.0];
+        Self {
+            scale,
+            start: [
+                -offset[0] * scale[0] - 1.0,
+                -offset[1] * scale[1] + 1.0,
+                0.0,
+                0.0,
+            ],
+        }
+    }
+
+    #[inline]
+    fn take(self, corner: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|lane| corner[lane] * self.scale[lane] + self.start[lane])
+    }
+
+    // For corners that lie `way` from where they say.
+    fn moved(self, way: [f32; 4]) -> Self {
+        Self {
+            start: self.take(way),
+            ..self
+        }
+    }
+}
+
+// How records of one placement become vertices, one after the other.
 pub(super) struct RecordVertices<'s> {
     shade: Shade<'s>,
+    // How far its corners lie from where they say: along both axes, and in
+    // depth. The last is zero.
+    moved: [f32; 4],
     turn: Option<([f32; 4], [f32; 2])>,
     clip: Option<ClipRect>,
-    target: MeshTarget,
+    target: ToClipSpace,
     // What the shade gave last where it is one colour, and for the bits of what
     // coverage.
     painted: (u32, [u8; 4]),
 }
 
 impl<'s> RecordVertices<'s> {
-    pub(super) fn new(shade: Shade<'s>, placement: &MeshPlacement, target: MeshTarget) -> Self {
+    pub(super) fn new(placement: &MeshPlacement, target: MeshTarget) -> Self {
         Self {
-            shade,
+            shade: Shade::Solid([0.0; 4]),
+            moved: [0.0; 4],
             turn: placement.turn,
             clip: placement.cutting_clip().map(ClipRect::new),
-            target,
+            target: ToClipSpace::new(target),
             painted: (0, [0; 4]),
         }
+    }
+
+    // Goes on to a record with a shade of its own, whose corners are where
+    // they say.
+    pub(super) fn start(&mut self, shade: Shade<'s>) {
+        self.shade = shade;
+        self.painted = (0, [0; 4]);
+        self.moved = [0.0; 4];
+    }
+
+    // The corners to come lie as far along both axes, and as deep, as `way`
+    // says from where they say.
+    pub(super) fn move_to(&mut self, [right, down, deeper]: [f32; 3]) {
+        self.moved = [right, down, deeper, 0.0];
     }
 
     // Whether the clip leaves `corners` whole.
     pub(super) fn shows(&self, corners: &[Corner]) -> bool {
         self.clip.is_none_or(|clip| clip.holds(corners))
+    }
+
+    // Whether the clip holds all of a rect given as its left, top, right and
+    // bottom.
+    pub(super) fn holds(&self, rect: [f32; 4]) -> bool {
+        self.clip.is_none_or(|clip| clip.holds_rect(rect))
     }
 
     // Draws `strips` between `corners`, each corner one vertex. Where the clip
@@ -99,52 +159,61 @@ impl<'s> RecordVertices<'s> {
         }
     }
 
-    // Appends a vertex for each corner: all positions, then the colours, which
-    // mostly take a look at the one before.
+    // Appends a vertex for each corner.
     fn push_vertices(&mut self, corners: &[Corner], mesh: &mut Mesh) {
-        let first = mesh.vertices.len();
-        mesh.vertices
-            .extend(corners.iter().map(|corner| MeshVertex {
-                position: self.position(corner),
-                color: [0; 4],
-            }));
-        for (vertex, corner) in mesh.vertices[first..].iter_mut().zip(corners) {
-            vertex.color = self.color(corner, &mut mesh.translucent);
+        let Mesh {
+            vertices,
+            translucent,
+            ..
+        } = mesh;
+        let way = self.moved;
+        let moved =
+            |corner: [f32; 4]| -> [f32; 4] { std::array::from_fn(|lane| corner[lane] + way[lane]) };
+        let solid = matches!(self.shade, Shade::Solid(_));
+        let mut painted = self.painted;
+        let mut vertex = |corner: [f32; 4], place: [f32; 4]| {
+            let covered = corner[3].to_bits();
+            if !solid || covered != painted.0 {
+                let [x, y, ..] = moved(corner);
+                painted = (covered, self.color([x, y], corner[3], translucent));
+            }
+            MeshVertex {
+                color: painted.1,
+                ..bytemuck::cast(place)
+            }
+        };
+        let corners = corners.iter().map(|corner| bytemuck::cast(*corner));
+        match self.turn {
+            None => {
+                let target = self.target.moved(way);
+                vertices.extend(corners.map(|corner| vertex(corner, target.take(corner))));
+            }
+            Some((turn, translation)) => vertices.extend(corners.map(|corner| {
+                let [x, y, depth, _] = moved(corner);
+                let turned = [
+                    turn[0] * x + turn[1] * y + translation[0],
+                    turn[2] * x + turn[3] * y + translation[1],
+                    depth,
+                    0.0,
+                ];
+                vertex(corner, self.target.take(turned))
+            })),
         }
+        self.painted = painted;
     }
 
     // The colour in 8 bits a channel, premultiplied. A corner that covers
-    // nothing shows none.
-    fn color(&mut self, corner: &Corner, translucent: &mut bool) -> [u8; 4] {
-        if corner.coverage <= 0.0 {
+    // nothing shows none. A record of one colour asks for it twice, so the
+    // loop over its corners calls it.
+    #[inline(never)]
+    fn color(&self, at: Point, coverage: f32, translucent: &mut bool) -> [u8; 4] {
+        if coverage <= 0.0 {
             return [0; 4];
         }
-        let covered = corner.coverage.to_bits();
-        if covered != self.painted.0 || !matches!(self.shade, Shade::Solid(_)) {
-            let [red, green, blue, alpha] = self.shade.at(corner.at);
-            *translucent |= alpha < 1.0;
-            let alpha = alpha * corner.coverage.min(1.0);
-            let color = [red * alpha, green * alpha, blue * alpha, alpha]
-                .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            self.painted = (covered, color);
-        }
-        self.painted.1
-    }
-
-    fn position(&self, corner: &Corner) -> [f32; 3] {
-        let at = corner.at;
-        let at = match self.turn {
-            Some((turn, translation)) => [
-                turn[0] * at[0] + turn[1] * at[1] + translation[0],
-                turn[2] * at[0] + turn[3] * at[1] + translation[1],
-            ],
-            None => at,
-        };
-        let MeshTarget { offset, size, .. } = self.target;
-        [
-            ((at[0] - offset[0]) / size[0]) * 2.0 - 1.0,
-            1.0 - ((at[1] - offset[1]) / size[1]) * 2.0,
-            corner.depth,
-        ]
+        let [red, green, blue, alpha] = self.shade.at(at);
+        *translucent |= alpha < 1.0;
+        let alpha = alpha * coverage.min(1.0);
+        [red * alpha, green * alpha, blue * alpha, alpha]
+            .map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
     }
 }

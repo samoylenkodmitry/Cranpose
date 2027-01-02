@@ -1,20 +1,31 @@
 // What a placement's clip rect leaves of a record.
 
+use cranpose_ui_graphics::whole;
+
 use super::strips::Corner;
 
-// A clip rect: its left, top, right and bottom.
+// The left, top, right and bottom of a clip rect, between whole pixels.
 #[derive(Clone, Copy)]
 pub(super) struct ClipRect([f32; 4]);
 
 impl ClipRect {
+    // A clip shows each pixel whose centre it holds, and one whose centre lies
+    // on its edge. Cut between the pixels, a triangle keeps the same ones.
     pub(super) fn new([x, y, width, height]: [f32; 4]) -> Self {
-        Self([x, y, x + width, y + height])
+        let first = |edge: f32| whole::ceil(edge - 0.5);
+        let end = |edge: f32| whole::floor(edge + 0.5);
+        Self([first(x), first(y), end(x + width), end(y + height)])
     }
 
     pub(super) fn holds(self, corners: &[Corner]) -> bool {
         corners
             .iter()
             .all(|corner| (0..4).all(|side| self.within(side, corner)))
+    }
+
+    // Whether it holds a rect given as its left, top, right and bottom.
+    pub(super) fn holds_rect(self, [left, top, right, bottom]: [f32; 4]) -> bool {
+        left >= self.0[0] && top >= self.0[1] && right <= self.0[2] && bottom <= self.0[3]
     }
 
     // Whether all of `corners` lie beyond one side.
