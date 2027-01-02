@@ -184,6 +184,51 @@ fn interleaved_reads_keep_the_bytes_of_each_submission_and_idle_buffer() {
 }
 
 #[test]
+fn a_canceled_staging_map_leaves_the_next_upload_writable() {
+    let (device, queue, lost) = noop_device();
+    let target = patterned(&device);
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), SIZE);
+    let size = wgpu::BufferSize::new(SIZE).unwrap();
+    enum Cancel {
+        Recall,
+        OnSubmit,
+        Encoder,
+    }
+    for (cancel, byte) in [(Cancel::Recall, 0x71), (Cancel::OnSubmit, 0x72), (Cancel::Encoder, 0x73)] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let staging = belt.allocate(size, size).buffer().clone();
+        encoder.copy_buffer_to_buffer(&staging, 0, &target, 0, SIZE);
+        match cancel {
+            Cancel::Recall => {
+                belt.finish();
+                queue.submit([encoder.finish()]);
+                belt.recall();
+                staging.unmap();
+            }
+            Cancel::OnSubmit => {
+                belt.finish_and_recall_on_submit(&encoder);
+                queue.submit([encoder.finish()]);
+                staging.unmap();
+            }
+            Cancel::Encoder => {
+                belt.finish_and_recall_on_submit(&encoder);
+                drop(encoder);
+            }
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        belt.write_buffer(&mut encoder, &target, 0, size)
+            .copy_from_slice(&[byte; SIZE as usize]);
+        belt.finish();
+        queue.submit([encoder.finish()]);
+        belt.recall();
+        assert_eq!(contents(&device, &target), [byte; SIZE as usize]);
+    }
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
 fn repeated_uploads_preserve_every_byte_across_both_recall_paths() {
     let (device, queue, lost) = noop_device();
     let target = patterned(&device);

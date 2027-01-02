@@ -264,17 +264,9 @@ impl StagingBelt {
     /// [`StagingBelt::write_buffer()`] are submitted. Additional calls are harmless.
     /// Not calling this as soon as possible may result in increased buffer memory usage.
     pub fn recall(&mut self) {
-        self.receive_chunks();
-
         for chunk in self.closed_chunks.drain(..) {
-            let returned = self.returned.clone();
-            chunk
-                .buffer
-                .clone()
-                .slice(..)
-                .map_async(MapMode::Write, move |_| {
-                    returned.lock().push(chunk);
-                });
+            let buffer = chunk.buffer.clone();
+            buffer.slice(..).map_async(MapMode::Write, chunk.return_on_success(self.returned.clone()));
         }
     }
 
@@ -300,14 +292,15 @@ impl StagingBelt {
     /// [`Queue`]: crate::Queue
     pub fn finish_and_recall_on_submit(&mut self, encoder: &CommandEncoder) {
         self.finish();
-        self.receive_chunks();
 
         for chunk in self.closed_chunks.drain(..) {
-            let returned = self.returned.clone();
             let buffer = chunk.buffer.clone();
-            encoder.map_buffer_on_submit(&buffer, MapMode::Write, .., move |_| {
-                returned.lock().push(chunk);
-            });
+            encoder.map_buffer_on_submit(
+                &buffer,
+                MapMode::Write,
+                ..,
+                chunk.return_on_success(self.returned.clone()),
+            );
         }
     }
 
@@ -362,6 +355,19 @@ struct Chunk {
 }
 
 impl Chunk {
+    // A canceled map leaves the buffer unmapped. Only a successful write map
+    // can return it to the belt for the next upload.
+    fn return_on_success(
+        self,
+        returned: Arc<Mutex<Vec<Self>>>,
+    ) -> impl FnOnce(Result<(), crate::BufferAsyncError>) {
+        move |result| {
+            if result.is_ok() {
+                returned.lock().push(self);
+            }
+        }
+    }
+
     fn can_allocate(&self, size: BufferSize, alignment: BufferAddress) -> bool {
         let alloc_start = align_to(self.offset, alignment);
         let alloc_end = alloc_start + size.get();
