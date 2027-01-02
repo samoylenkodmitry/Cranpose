@@ -40,6 +40,7 @@ pub(super) struct RareChainState {
 pub(crate) struct RareChainStates {
     entries: Vec<Option<RareChainState>>,
     free: Vec<u32>,
+    last_parent_data: SharedParentData,
 }
 
 impl RareChainStates {
@@ -47,6 +48,7 @@ impl RareChainStates {
         Self {
             entries: Vec::new(),
             free: Vec::new(),
+            last_parent_data: SharedParentData::NONE,
         }
     }
 
@@ -144,7 +146,7 @@ pub(super) fn read_rare(id: NonZeroU32, query: RareRead) -> RareValue {
 #[inline(never)]
 pub(super) fn write_rare(slot: &mut Option<NonZeroU32>, write: RareWrite) {
     crate::thread_state::with(|state| {
-        let mut states = state.rare_chain_states.borrow_mut();
+        let states = &mut *state.rare_chain_states.borrow_mut();
         let clear = matches!(
             write,
             RareWrite::ClearParentData | RareWrite::DebugLog(None)
@@ -156,21 +158,13 @@ pub(super) fn write_rare(slot: &mut Option<NonZeroU32>, write: RareWrite) {
         }) else {
             return;
         };
-        let Some((Some(rare), earlier)) = states
-            .entries
-            .get_mut(..id.get() as usize)
-            .and_then(<[_]>::split_last_mut)
-        else {
+        let Some(Some(rare)) = states.entries.get_mut((id.get() - 1) as usize) else {
             return;
         };
         match write {
             RareWrite::PendingInvalidations(inv) => rare.pending_invalidations = inv,
             RareWrite::ParentData(data) => {
-                let previous = earlier
-                    .last()
-                    .and_then(Option::as_ref)
-                    .map(|entry| &entry.parent_data);
-                rare.parent_data.set(data, previous);
+                rare.parent_data.set(data, &mut states.last_parent_data);
             }
             RareWrite::ClearParentData => rare.parent_data = SharedParentData::default(),
             RareWrite::DebugLog(log) => rare.debug_log = log,

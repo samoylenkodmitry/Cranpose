@@ -926,7 +926,9 @@ impl BuiltLines {
     pub(crate) fn widest_paragraph_end(&self, text: &str) -> f32 {
         let ends_paragraph = |line: &&LayoutLine| {
             let (visible, end) = (widen(line.visible_end), line.text.end());
-            visible < end && (end == text.len() || crate::line_breaker::starts_paragraph(text, end))
+            visible < end
+                && !line.flags.paragraph_goes_on()
+                && (end == text.len() || crate::line_breaker::starts_paragraph(text, end))
         };
         let whole = |line: &LayoutLine| {
             let hangs = |run: &&LineRun| run.text.start() >= widen(line.visible_end);
