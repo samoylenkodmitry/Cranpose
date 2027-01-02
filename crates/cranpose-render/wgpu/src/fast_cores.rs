@@ -50,8 +50,11 @@ impl JobPriority {
     }
 
     pub(crate) fn change_to(&mut self, needed: FramePriority) {
-        if self.may_return && self.last.replace(needed) != Some(needed) {
+        if self.may_return && self.last != Some(needed) {
             needed.apply_to_current_thread();
+            if self.last.replace(needed).is_some() {
+                imp::set_priority_of_helpers(needed);
+            }
         }
     }
 }
@@ -117,15 +120,46 @@ mod imp {
         rustix::process::getpriority_process(Some(rustix::process::getpid()))
     }
 
+    // Android gives the threads of the app in front -10 and leaves those of the
+    // compositor at 0, so a thread behind frames goes behind 0 as well.
+    fn nice_of(priority: super::FramePriority) -> rustix::io::Result<i32> {
+        let frames = frames_nice()?;
+        Ok(match priority {
+            super::FramePriority::Equal => frames,
+            super::FramePriority::Behind => frames.max(0) + NICE_BEHIND_FRAMES,
+        })
+    }
+
     pub(super) fn set_priority(priority: super::FramePriority) {
-        let behind = match priority {
-            super::FramePriority::Equal => 0,
-            super::FramePriority::Behind => NICE_BEHIND_FRAMES,
-        };
-        let set = frames_nice()
-            .and_then(|nice| rustix::process::setpriority_process(None, nice + behind));
+        let set =
+            nice_of(priority).and_then(|nice| rustix::process::setpriority_process(None, nice));
         if let Err(error) = set {
             log::debug!("[core-pin] background thread: setpriority failed: {error}");
+        }
+    }
+
+    // A driver compiles on threads that it starts from the calling one. They
+    // take over its priority, and its name when they get none of their own.
+    pub(super) fn set_priority_of_helpers(priority: super::FramePriority) {
+        let own = rustix::thread::gettid();
+        let name = |id: &str| std::fs::read(format!("/proc/self/task/{id}/comm"));
+        let (Ok(nice), Ok(own_name), Ok(threads)) = (
+            nice_of(priority),
+            name(&own.as_raw_nonzero().to_string()),
+            std::fs::read_dir("/proc/self/task"),
+        ) else {
+            return;
+        };
+        for thread in threads.flatten() {
+            let id = thread.file_name();
+            let Some(id) = id.to_str() else { continue };
+            let pid = id.parse().ok().and_then(rustix::process::Pid::from_raw);
+            if let Some(pid) = pid.filter(|&pid| pid != own)
+                && name(id).is_ok_and(|name| name == own_name)
+                && let Err(error) = rustix::process::setpriority_process(Some(pid), nice)
+            {
+                log::debug!("[core-pin] driver thread: setpriority failed: {error}");
+            }
         }
     }
 
@@ -193,6 +227,9 @@ mod imp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn set_priority(_priority: super::FramePriority) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn set_priority_of_helpers(_priority: super::FramePriority) {}
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn may_return_from_behind_frames() -> bool {

@@ -37,40 +37,101 @@ fn each_lane_runs_its_jobs_off_the_calling_thread() {
 // desktops keep a thread behind once it lowered its priority, so there it does
 // not.
 #[cfg(any(target_os = "android", target_os = "linux"))]
-#[test]
-fn compiles_yield_the_cpu_to_frames_unless_a_frame_waits_for_them() {
-    use rustix::process::{getpid, getpriority_process, setpriority_process};
-    let nice = |thread| getpriority_process(thread).expect("a thread's priority can be read");
-    let (frames, queues) = (nice(Some(getpid())), nice(None));
-    let threads_return = std::thread::spawn(move || {
-        setpriority_process(None, frames + 1).expect("a thread may lower its priority");
-        setpriority_process(None, frames).is_ok()
-    })
-    .join()
-    .expect("the thread ends");
-    let yielding = if threads_return { 10 } else { 0 };
-    let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);
-    for (lane, behind) in [
-        (CompileLane::WarmUp, yielding),
-        (CompileLane::StandIn, 0),
-        (CompileLane::Demanded, yielding),
-        (CompileLane::StandIn, 0),
-    ] {
+mod priority {
+    use rustix::{
+        process::{Pid, getpid, getpriority_process, setpriority_process},
+        thread::gettid,
+    };
+
+    use super::*;
+
+    fn nice(thread: Option<Pid>) -> i32 {
+        getpriority_process(thread).expect("a thread's priority can be read")
+    }
+
+    // The priority of a compile for which no frame waits. The system's
+    // compositor can run at 0 while the app in front is boosted.
+    fn yielding(frames: i32) -> i32 {
+        let threads_return = std::thread::spawn(move || {
+            setpriority_process(None, frames + 1).expect("a thread may lower its priority");
+            setpriority_process(None, frames).is_ok()
+        })
+        .join()
+        .expect("the thread ends");
+        if threads_return {
+            (frames.max(0) + 10).min(19)
+        } else {
+            frames
+        }
+    }
+
+    fn run<T: Send + 'static>(
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
         let (sent, received) = mpsc::channel();
         compiler.enqueue(lane, move || {
-            sent.send(nice(None))
-                .expect("the test waits for the compile");
+            assert!(sent.send(job()).is_ok(), "the test waits for the compile");
         });
-        let compiles = received
+        received
             .recv_timeout(Duration::from_secs(5))
-            .expect("the compile runs");
-        assert_eq!(compiles, (frames + behind).min(19), "{lane:?}");
+            .expect("the compile runs")
     }
-    assert_eq!(
-        nice(None),
-        queues,
-        "the thread that queues keeps its priority"
-    );
+
+    #[test]
+    fn compiles_yield_the_cpu_to_frames_unless_a_frame_waits_for_them() {
+        let (frames, queues) = (nice(Some(getpid())), nice(None));
+        let yielding = yielding(frames);
+        let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);
+        for (lane, expected) in [
+            (CompileLane::WarmUp, yielding),
+            (CompileLane::StandIn, frames),
+            (CompileLane::Demanded, yielding),
+            (CompileLane::StandIn, frames),
+        ] {
+            let compiles = run(&compiler, lane, || nice(None));
+            assert_eq!(compiles, expected, "{lane:?}");
+        }
+        assert_eq!(
+            nice(None),
+            queues,
+            "the thread that queues keeps its priority"
+        );
+    }
+
+    // Runs jobs of `lanes` until the thread `compiles` took one.
+    fn run_on(compiler: &PipelineCompiler, compiles: Pid, lanes: &[CompileLane]) {
+        let took_one = (0..1000).any(|_| {
+            lanes
+                .iter()
+                .any(|lane| run(compiler, *lane, gettid) == compiles)
+        });
+        assert!(took_one, "the compile thread takes a job of {lanes:?}");
+    }
+
+    #[test]
+    fn a_thread_that_the_driver_started_in_a_compile_goes_with_its_compile_thread() {
+        let frames = nice(Some(getpid()));
+        let yielding = yielding(frames);
+        let compiler = PipelineCompiler::spawn(wgpu::Backend::Vulkan);
+        let (end, ended) = mpsc::channel::<()>();
+        let (compiles, driver) = run(&compiler, CompileLane::StandIn, || {
+            let (sent, received) = mpsc::channel();
+            std::thread::spawn(move || {
+                assert!(sent.send(gettid()).is_ok(), "the compile waits");
+                assert!(ended.recv().is_err(), "the test ends the thread");
+            });
+            (gettid(), received.recv().expect("the thread starts"))
+        });
+        assert_eq!(nice(Some(driver)), frames);
+        let no_frame_waits = [CompileLane::Demanded, CompileLane::WarmUp];
+        run_on(&compiler, compiles, &no_frame_waits);
+        assert_eq!(nice(Some(driver)), yielding, "no frame waits for it");
+        run_on(&compiler, compiles, &[CompileLane::StandIn]);
+        assert_eq!(nice(Some(driver)), frames, "a frame waits for it again");
+        drop(end);
+    }
 }
 
 #[test]
