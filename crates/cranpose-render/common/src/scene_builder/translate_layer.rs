@@ -674,8 +674,9 @@ pub(super) struct TranslateInputs<'a, 's> {
 impl TranslateInputs<'_, '_> {
     // Whether the step takes the children of `container` as they are: the
     // update spares their pairing and none of them reads its origin. Content
-    // that moved takes them along. A subcompose node may order its children anew in a pass that
-    // nothing asked for, so its children are always paired.
+    // that moved takes them along. A subcompose node may order its children
+    // anew in a pass that nothing asked for, so its children are always
+    // paired.
     pub(super) fn leaves_children(&self, container: LayerRef<'_>) -> bool {
         self.pairing == ChildPairing::Spared
             && matches!(self.fresh_children, super::SnapshotChildren::Packed(_))
