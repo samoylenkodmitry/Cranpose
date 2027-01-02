@@ -186,13 +186,13 @@ pub use call_ui::{
 };
 pub use camera::{
     Camera, CameraError, CameraFrame, CameraLens, CameraLenses, CameraObserver, CameraRef,
-    CameraState, CameraStill, FlashMode, FrameFormat, LensFacing, UprightRgba, camera,
-    camera_lenses, camera_state, camera_supported, capture_camera_still, clear_platform_camera,
-    dropped_camera_frames, latest_camera_frame, observe_camera_frames, observe_camera_lenses,
-    observe_camera_state, observe_camera_stills, publish_camera_frame, publish_camera_lenses,
-    publish_camera_state, publish_camera_still, record_dropped_camera_frame, rememberCameraFrames,
-    rememberCameraLenses, rememberCameraState, rememberCameraStills, request_camera_still,
-    set_platform_camera, start_camera, stop_camera,
+    CameraSession, CameraState, CameraStill, FlashMode, FrameFormat, LensFacing, UprightRgba,
+    camera, camera_lenses, camera_state, camera_supported, capture_camera_still,
+    clear_platform_camera, dropped_camera_frames, latest_camera_frame, observe_camera_frames,
+    observe_camera_lenses, observe_camera_state, observe_camera_stills, publish_camera_frame,
+    publish_camera_lenses, publish_camera_state, publish_camera_still, record_dropped_camera_frame,
+    rememberCameraFrames, rememberCameraLenses, rememberCameraState, rememberCameraStills,
+    request_camera_still, set_platform_camera, start_camera, stop_camera,
 };
 pub use clipboard::{
     ClipboardBackend, ClipboardBackendRef, ClipboardCapabilities, ClipboardData, ClipboardError,
