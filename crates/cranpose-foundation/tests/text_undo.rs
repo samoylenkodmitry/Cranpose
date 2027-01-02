@@ -186,11 +186,11 @@ fn a_hundred_steps_can_be_taken_back() {
 #[test]
 fn a_change_after_an_undo_drops_the_redo() {
     with_field("", |state| {
-        type_each(state, "ab");
+        type_each(state, "1\nab");
         assert!(state.undo());
         type_each(state, "c");
         assert!(!state.can_redo());
-        assert_eq!(undone_texts(state), [""]);
+        assert_eq!(undone_texts(state), ["1\n", "1", ""]);
     });
 }
 
