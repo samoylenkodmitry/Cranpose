@@ -17,9 +17,9 @@ pub(super) const RESTART: u16 = u16::MAX;
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(super) struct Corner {
     pub(super) at: Point,
-    pub(super) coverage: f32,
     // The depth of the record in its pass.
     pub(super) depth: f32,
+    pub(super) coverage: f32,
 }
 
 // How the rings of a record join. They have as many corners as each other.

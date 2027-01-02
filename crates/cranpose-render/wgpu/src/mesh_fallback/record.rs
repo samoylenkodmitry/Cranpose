@@ -11,6 +11,12 @@ use super::{
     strips::{Corner, Rings, Strips},
 };
 
+// How far past its edges a fill or a stroke fades to nothing.
+const FEATHER: f32 = 0.5;
+
+// The bits of all that the corners of a fill or of a stroke depend on.
+pub(super) type Shape = [u32; 8];
+
 // A record, and where its placement puts it.
 pub(super) struct Record<'a> {
     pub(super) body: &'a ShapeRecordBody,
@@ -34,6 +40,44 @@ impl Record<'_> {
         strips.join(rings);
     }
 
+    // The left, top, right and bottom of what a fill or a stroke covers, its
+    // fading edge included.
+    pub(super) fn bounds(&self) -> [f32; 4] {
+        let [x, y, width, height] = self.edges;
+        [
+            x - FEATHER,
+            y - FEATHER,
+            x + width.max(0.0) + FEATHER,
+            y + height.max(0.0) + FEATHER,
+        ]
+    }
+
+    // What the corners of a fill or of a stroke depend on, but for their
+    // place. The others have none.
+    pub(super) fn shape(&self) -> Option<Shape> {
+        let kind = cranpose_ui_graphics::record_fragment_kind(self.body.flags);
+        let stroke = match kind {
+            FRAGMENT_KIND_FILL => 0.0,
+            FRAGMENT_KIND_STROKE => self.body.stroke_width * self.placement.scale,
+            _ => return None,
+        };
+        let [_, _, width, height] = self.edges;
+        let [first, second, third, fourth] = self.radii();
+        let lengths = [width, height, first, second, third, fourth, stroke];
+        let [a, b, c, d, e, f, g] = lengths.map(f32::to_bits);
+        Some([a, b, c, d, e, f, g, kind])
+    }
+
+    // The same record with its edges at the start of both axes.
+    pub(super) fn at_origin(&self) -> Self {
+        let [_, _, width, height] = self.edges;
+        Self {
+            edges: [0.0, 0.0, width, height],
+            depth: 0.0,
+            ..*self
+        }
+    }
+
     // The corner radii in device pixels, top-left, top-right,
     // bottom-right, bottom-left, held to half the shorter side.
     fn radii(&self) -> [f32; 4] {
@@ -51,7 +95,7 @@ impl Record<'_> {
         let (inset, coverage) = thin_inset(rect);
         let edges = RoundedRect { rect, radii, steps };
         strips.outline(coverage, &edges, -inset);
-        strips.outline(0.0, &edges, 0.5);
+        strips.outline(0.0, &edges, FEATHER);
         Rings::Filled
     }
 
@@ -82,10 +126,10 @@ impl Record<'_> {
                 radii: inner_radii,
                 steps,
             };
-            strips.outline(0.0, &outer, 0.5);
-            strips.outline(1.0, &outer, -0.5);
-            strips.outline(1.0, &inner, 0.5);
-            strips.outline(0.0, &inner, -0.5);
+            strips.outline(0.0, &outer, FEATHER);
+            strips.outline(1.0, &outer, -FEATHER);
+            strips.outline(1.0, &inner, FEATHER);
+            strips.outline(0.0, &inner, -FEATHER);
         } else {
             // A stroke thinner than a pixel covers its share of each pixel
             // along its outline.
@@ -100,9 +144,9 @@ impl Record<'_> {
                 radii: outline,
                 steps,
             };
-            strips.outline(0.0, &line, 0.5);
+            strips.outline(0.0, &line, FEATHER);
             strips.outline(width, &line, 0.0);
-            strips.outline(0.0, &line, -0.5);
+            strips.outline(0.0, &line, -FEATHER);
         }
         Rings::Closed
     }
