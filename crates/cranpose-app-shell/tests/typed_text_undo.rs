@@ -41,9 +41,10 @@ fn undone_texts(shell: &AppShell<CheckingRenderer>, state: TextFieldState) -> Ve
 fn committed_words_join_the_typing_and_pasted_text_stands_alone() {
     let (mut shell, state) = focused_field("> ");
     for word in ["первое", " второе"] {
-        for (end, letter) in word.char_indices() {
-            let composed = &word[..end + letter.len_utf8()];
-            assert!(shell.on_ime_preedit(composed, None));
+        let mut composed = String::new();
+        for letter in word.chars() {
+            composed.push(letter);
+            assert!(shell.on_ime_preedit(&composed, None));
         }
         assert!(shell.on_ime_commit(word));
         assert_eq!(state.composition(), None, "the commit ends the composition");
