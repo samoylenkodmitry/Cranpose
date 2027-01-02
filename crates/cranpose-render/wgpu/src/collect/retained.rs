@@ -14,9 +14,8 @@ use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive};
 use super::{
     LayerMotion, Visit, WalkContext, WalkSettings, collect_child, collect_inline,
     content_context_for,
-    owned_leaf::{LeafSnap, collect_owned_leaf},
+    owned_leaf::{LeafWalk, collect_owned_leaf},
     push_content::push_content,
-    rigid_snap::ContentMotion,
 };
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
@@ -243,7 +242,7 @@ fn consume_owned_leaves(
     layer: LayerRef<'_>,
     owned: &[OwnedLeaf],
     (leaf_cursor, index): (&mut usize, &mut usize),
-    (child_context, snap): (&WalkContext<'_>, LeafSnap),
+    (child_context, walk): (&WalkContext<'_>, LeafWalk<'_>),
     out: &mut SceneWriter<'_, '_>,
 ) {
     while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
@@ -253,7 +252,7 @@ fn consume_owned_leaves(
             layer,
             leaf,
             (layer.content_offset(), layer.store().items(layer.id())),
-            (child_context, snap),
+            (child_context, walk),
             out,
         );
         *index += leaf.item_len();
@@ -309,7 +308,7 @@ fn collect_retained_items(
         ..*child_context
     };
     let owned = layer.owned_leaves();
-    let snap = LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated));
+    let walk = LeafWalk::of(layer, owned.len(), child_context);
     let mut leaf_cursor = 0usize;
     let mut index = 0;
     let mut emitted_chunk = false;
@@ -318,7 +317,7 @@ fn collect_retained_items(
             layer,
             owned,
             (&mut leaf_cursor, &mut index),
-            (child_context, snap),
+            (child_context, walk),
             out,
         );
         let Some(item) = layer.item(index) else {

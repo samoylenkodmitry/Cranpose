@@ -12,9 +12,8 @@ use smallvec::SmallVec;
 use super::{
     LayerMotion, MeshChild, SceneDraw, SeenDraw, Visit, WalkContext, WalkSettings, collect_child,
     collect_inline, collect_isolated_child, layer_has_pixel_sensitive_subtree,
-    owned_leaf::{LeafSnap, collect_owned_leaf},
+    owned_leaf::{LeafWalk, collect_owned_leaf},
     push_content::push_content,
-    rigid_snap::ContentMotion,
 };
 use crate::{scene::ContentContext, scenes::SceneWriter};
 
@@ -89,7 +88,7 @@ pub(super) fn collect_space_children(
     let mut has_pixel_sensitive_subtree = context.settings.wants_pixel_sensitive
         && (layer.own_draw_facts().pixel_sensitive
             || (is_window_scene && pending.is_none() && layer_has_pixel_sensitive_subtree(layer)));
-    let snap = LeafSnap::for_layer(layer, ContentMotion::from(context.translated));
+    let walk = LeafWalk::of(layer, layer.owned_leaves().len(), &context);
     for entry in layer.entries() {
         let child = match entry {
             LayerEntry::OwnedLeaf(leaf) => {
@@ -97,7 +96,7 @@ pub(super) fn collect_space_children(
                     layer,
                     leaf,
                     (layer.content_offset(), layer.store().items(layer.id())),
-                    (&context, snap),
+                    (&context, walk),
                     out,
                 );
                 continue;
