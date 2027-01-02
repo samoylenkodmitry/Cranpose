@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use super::{ReadObserver, WriteObserver, allocate_snapshot, close_snapshots};
+use super::{ReadObserver, WriteObserver, allocate_snapshot, close_snapshots_of};
 use crate::{
     collections::map::{HashMap, HashSet},
     snapshot_id_set::{SnapshotId, SnapshotIdSet},
@@ -160,7 +160,7 @@ impl SnapshotState {
 
     pub(crate) fn dispose(&self) {
         if self.release() && self.runtime_tracking == RuntimeTracking::Tracked {
-            close_snapshots(&self.own_ids());
+            close_snapshots_of(self);
         }
     }
 
@@ -186,8 +186,18 @@ impl SnapshotState {
         }
     }
 
-    pub(crate) fn own_ids(&self) -> SnapshotIdSet {
+    fn own_ids(&self) -> SnapshotIdSet {
         self.previous_ids.borrow().set(self.id.get())
+    }
+
+    pub(crate) fn without_own_ids(&self, ids: &SnapshotIdSet) -> SnapshotIdSet {
+        let ids = ids.clear(self.id.get());
+        let previous = self.previous_ids.borrow();
+        if previous.is_empty() {
+            ids
+        } else {
+            ids.and_not(&previous)
+        }
     }
 
     /// Goes on under a new id, the highest one: what the snapshot wrote so far
