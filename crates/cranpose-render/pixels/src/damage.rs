@@ -366,6 +366,21 @@ fn stays_out_of_sight(item: ItemRef<'_>, shift: Shift, window: ClipBounds) -> bo
     clip_rect_to_window(expand_rect(shift.rect(rect), SNAP_REACH), clip, window).is_none()
 }
 
+// Where a solid fill lies and its corners: one that moves narrows to the strips
+// along its moved edges.
+fn placed_fill(item: ItemRef<'_>) -> Option<(Rect, Option<CornerRadii>)> {
+    let ItemRef::Shape(draw) = item else {
+        return None;
+    };
+    if !solid_fill(draw) {
+        return None;
+    }
+    match place_shape(draw)?.coverage {
+        ShapeCoverage::Fill { rect, radii } => Some((rect, radii)),
+        _ => None,
+    }
+}
+
 // Moves `item` of `scene` by `shift`, a move of its frame, and adds to
 // `areas` where it draws differently, as `add_changed_pair` does for an item
 // that took another's place; `held` says where it reached.
@@ -385,15 +400,7 @@ pub(crate) fn move_item(
         shift_item(scene, item, shift);
         return;
     }
-    // A solid fill that moves narrows to the strips along its moved edges.
-    let fill = match item {
-        RenderItem::Shape(at) if solid_fill(&scene.shapes[at]) => place_shape(&scene.shapes[at])
-            .and_then(|placed| match placed.coverage {
-                ShapeCoverage::Fill { rect, radii } => Some((rect, radii)),
-                _ => None,
-            }),
-        _ => None,
-    };
+    let fill = placed_fill(scene.item(item));
     let old_bounds = match &held {
         ItemReach::Unknown => scene.item_bounds(item, window),
         ItemReach::Kept(held) => *held,
