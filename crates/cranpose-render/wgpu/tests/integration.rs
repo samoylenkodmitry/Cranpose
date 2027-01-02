@@ -30,6 +30,7 @@ mod blur_family_warm_up;
 mod blur_reference;
 mod cancellation_contract;
 mod capture_culling;
+mod changed_word_among_many;
 mod chunk_across_glyphs;
 mod chunk_across_overlays;
 mod clipped_fills;
