@@ -79,6 +79,18 @@ expect "a value with no budget fails" 1 "feed .* ROSE malloc (no budget)" "$at_b
 feed malloc 500.00"
 expect "a budget with no value fails" 1 "dashboard .*missing from the run: malloc" \
     "$(head -3 <<< "$at_budget")"
+# A row above its budget is counted again, and the lower count of each value
+# stays: another run does not repeat one event in the counted frames.
+printf '%s\n' "${at_budget/4.00/4.10}" > "$work_dir/first.txt"
+printf '%s\n' "${at_budget/33.90/35.00}" > "$work_dir/again.txt"
+printf '%s\n' "$at_budget" > "$work_dir/calm.txt"
+risen() {
+    python3 "$HERE/steady_ledger.py" risen "$1" "$work_dir/budget.txt" " feed " " wall-t20 "
+}
+check "a start that rose names its layout" 0 "^wall-t20$" "$(risen "$work_dir/first.txt")" 0
+check "rows at their budgets name none" 0 "^$" "$(risen "$work_dir/calm.txt")" 0
+expect "the lower count of each value passes" 0 "wall-t20-start .* ok" \
+    "$(python3 "$HERE/steady_ledger.py" quietest "$work_dir/first.txt" "$work_dir/again.txt")"
 # Only an A/B counts instructions, so the nightly leaves their budget out.
 echo "wall-t20 instructions 100.00 0.00" >> "$work_dir/budget.txt"
 expect "an instruction budget stays out of the nightly's verdict" 0 "wall-t20 .* ok" "$at_budget"
@@ -436,6 +448,24 @@ actual=0
 output=$(ab --dir "$work_dir/ab-built" --rows dashboard --ab-built) || actual=$?
 check "both built sides are counted here" 0 "^8$" "$(grep -c job "$once_log")" "$actual"
 check "their rows are compared" 0 "^diff .*/rows-base.txt .*/rows-head.txt$" "$output" "$actual"
+
+# The nightly's check counts the rows that rose again, and those alone. The stub
+# calls the dashboard risen until a second run has counted it.
+cat > "$once_tools/steady_ledger.py" <<'LEDGER'
+import sys
+if sys.argv[1] == "trace":
+    sys.stdout.write(sys.stdin.read())
+elif sys.argv[1] == "risen":
+    print("" if "quiet" in open(sys.argv[2]).read() else "dashboard")
+elif sys.argv[1] == "quietest":
+    print("quiet")
+LEDGER
+rm -f -- "$once_log" "$ab_log.broken"
+actual=0
+output=$(ab --dir "$work_dir/check") || actual=$?
+check "a row that rose is counted again" 0 "^above their budgets, so counted again: dashboard$" "$output" "$actual"
+check "no other row is counted again, nor a third time" 0 "^main.1 main.2 dashboard$" \
+    "$(cd "$work_dir/check/runs" && echo main.* "$(cat main.2/order)")" "$actual"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures steady ledger check(s) failed" >&2

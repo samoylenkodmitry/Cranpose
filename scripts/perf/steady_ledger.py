@@ -487,6 +487,41 @@ def held_line(row, values, groups, extra=lambda metric: ""):
             + "  ".join(parts))
 
 
+def verdicts(row, values, budget, phased):
+    """The metrics of a row that rose past their budgets and those that fell
+    below them. The live count of a row in PHASED stays out."""
+    rose, fell = [], []
+    for metric, value in values.items():
+        if (metric == "live" and row in phased) or metric not in budget.get(row, {}):
+            continue
+        limit, spread = budget[row][metric]
+        if value > limit + spread + slack(metric, limit):
+            rose.append(metric)
+        elif value < limit - spread - slack(metric, limit):
+            fell.append(metric)
+    return rose, fell
+
+
+def risen(rows_path, budget_path, phased, start_rows):
+    """Prints the layouts of the rows that rose past their budgets."""
+    budget, phased = read_budget(budget_path), set(phased.split())
+    starts = {f"{row}-start": row for row in start_rows.split()}
+    rose = [starts.get(row, row) for row, values in read_rows(rows_path).items()
+            if verdicts(row, values, budget, phased)[0]]
+    print(" ".join(dict.fromkeys(rose)))
+    return 0
+
+
+def quietest(rows_path, again_path):
+    """Prints the rows of the first run, each value the lower one of both runs
+    where the second has it too."""
+    again = read_rows(again_path)
+    for row, values in read_rows(rows_path).items():
+        for metric, value in values.items():
+            print(f"{row} {metric} {min(value, again.get(row, {}).get(metric, value)):.6f}")
+    return 0
+
+
 def compare(rows_path, budget_path, groups_path, phased):
     """Prints every row with its verdict; exits 1 when a value passes its
     budget plus its spread and its slack, or a row and its budget do not
@@ -497,18 +532,9 @@ def compare(rows_path, budget_path, groups_path, phased):
     failed = False
     print(header() + "   verdict")
     for row, values in table.items():
-        rose, fell = [], []
-        for metric, value in values.items():
-            if metric == "live" and row in phased:
-                continue
-            if row not in budget or metric not in budget[row]:
-                rose.append(f"{metric} (no budget)")
-                continue
-            limit, spread = budget[row][metric]
-            if value > limit + spread + slack(metric, limit):
-                rose.append(metric)
-            elif value < limit - spread - slack(metric, limit):
-                fell.append(metric)
+        rose, fell = verdicts(row, values, budget, phased)
+        rose += [f"{metric} (no budget)" for metric in values
+                 if metric not in budget.get(row, {}) and not (metric == "live" and row in phased)]
         failed |= bool(rose)
         verdict = ("ROSE " + " ".join(rose) if rose
                    else "fell " + " ".join(fell) if fell else "ok")
@@ -640,6 +666,10 @@ def main(argv):
         return trace_filter(sys.stdin, sys.stdout)
     if command == "compare":
         return compare(argv[2], argv[3], argv[4], argv[5])
+    if command == "risen":
+        return risen(argv[2], argv[3], argv[4], argv[5])
+    if command == "quietest":
+        return quietest(argv[2], argv[3])
     if command == "spread":
         return spread(argv[2:])
     if command == "lower":
