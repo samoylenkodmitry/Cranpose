@@ -1,65 +1,66 @@
 // The nodes that wait for a layout pass: those that measure again and those
-// that place their content elsewhere.
-
-use std::cell::RefCell;
+// whose content alone moves.
 
 use cranpose_core::NodeId;
 
-use super::{
-    AppContext, dirty_node_set::LayoutRepass, request_render_invalidation, with_render_state,
-};
-use crate::layout::{LayoutBuilderState, PlaceContent};
+use super::{AppContext, ContentMoves, require_current_app_context};
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the nodes that wait for a layout pass"
 )]
 impl AppContext {
-    /// Appends the nodes that wait for a layout repass and measure in it,
-    /// sorted, to `nodes`. A node whose content alone moves, as a scrolled
-    /// one, is not named: the pass notes its geometry if it moved.
-    pub fn pending_layout_repass_nodes_into(&self, nodes: &mut Vec<NodeId>) {
-        self.state
-            .layout_repasses
-            .borrow()
-            .append_measured_sorted(nodes);
+    /// Whether a layout repass waits, as [`has_pending_layout_repasses`]
+    /// says in the current context.
+    pub fn has_pending_layout_repasses(&self) -> bool {
+        self.state.layout_repasses.borrow().has_pending_repass()
+            || !self.state.content_moves.asked.borrow().is_empty()
     }
 
-    pub(crate) fn take_layout_repass_nodes(&self) -> Vec<NodeId> {
+    /// Appends the nodes waiting for a layout repass, sorted, to `nodes`. A
+    /// node whose content alone moves, as a scrolled one, is not named: the
+    /// pass notes its geometry if it moved.
+    pub fn pending_layout_repass_nodes_into(&self, nodes: &mut Vec<NodeId>) {
+        self.state.layout_repasses.borrow().append_sorted(nodes);
+    }
+
+    // Takes the nodes that measure again.
+    pub(crate) fn take_measured_layout_repasses(&self) -> Vec<NodeId> {
         self.state.layout_repasses.borrow_mut().take_dirty_nodes()
     }
 
-    // The nodes whose content moves in the pass that runs, in ascending order.
+    // The nodes whose content alone moves.
     #[inline]
-    pub(crate) fn moved_nodes(&self) -> &RefCell<Vec<NodeId>> {
-        &self.state.moved_nodes
-    }
-
-    // What runs the modifiers of those nodes, once a node has asked for it.
-    #[inline]
-    pub(crate) fn place_content(&self) -> Option<PlaceContent> {
-        self.state.place_content.get()
-    }
-
-    // Takes the nodes that place their content elsewhere into `placed`, and
-    // gives those that measure again.
-    pub(crate) fn take_layout_repasses(&self, placed: &mut Vec<NodeId>) -> Vec<NodeId> {
-        self.state.layout_repasses.borrow_mut().take_split(placed)
+    pub(crate) fn content_moves(&self) -> &ContentMoves {
+        &self.state.content_moves
     }
 }
 
-// Schedules a layout pass for the node `node_id`, whose modifiers place its
-// content elsewhere, as a scroll does. The content keeps its measurement. A
-// node that measures differently asks with `schedule_layout_repass`.
-pub(crate) fn schedule_content_placement(node_id: NodeId) {
-    with_render_state(|state| {
-        state
-            .place_content
-            .set(Some(LayoutBuilderState::place_content_again));
-        state
-            .layout_repasses
-            .borrow_mut()
-            .schedule_layout(node_id, LayoutRepass::Place);
-    });
-    request_render_invalidation();
+/// Returns true if any layout repasses are pending.
+pub fn has_pending_layout_repasses() -> bool {
+    require_current_app_context("render state access").has_pending_layout_repasses()
+}
+
+/// Returns a stable snapshot of pending layout repass node IDs without consuming them.
+pub fn pending_layout_repass_nodes_snapshot() -> Vec<NodeId> {
+    let context = require_current_app_context("render state access");
+    let mut nodes = context.content_moves().asked.borrow().clone();
+    context.pending_layout_repass_nodes_into(&mut nodes);
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
+/// Takes all pending layout repass node IDs.
+///
+/// The caller should iterate over these and call `bubble_layout_dirty` for each.
+pub fn take_layout_repass_nodes() -> Vec<NodeId> {
+    let context = require_current_app_context("render state access");
+    let mut nodes = context.take_measured_layout_repasses();
+    for node in context.content_moves().asked.take() {
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    nodes
 }

@@ -174,8 +174,8 @@ impl LayoutBuilderState {
             return Ok(None);
         }
         if self.places_content_again(node_id) {
-            return match self.context.place_content() {
-                Some(place) if kept_for == KeptFor::Held => place(self, node_id, &parts),
+            return match self.context.content_moves().mover.get() {
+                Some(mover) if kept_for == KeptFor::Held => (mover.place)(self, node_id, &parts),
                 _ => Ok(None),
             };
         }

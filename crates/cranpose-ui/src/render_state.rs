@@ -10,6 +10,7 @@ use cranpose_core::{ApplierHandle, MemoryApplier, NodeId, RuntimeHandle, Snapsho
 
 pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
+mod content_moves;
 mod dirty_node_set;
 mod display_scale;
 use display_scale::app_context_by_id;
@@ -22,7 +23,8 @@ mod pointer_claim;
 pub(crate) mod stale_slices;
 mod trim;
 
-use dirty_node_set::{DirtyNodeSet, LayoutRepass};
+pub(crate) use content_moves::{ContentMoves, schedule_content_placement};
+use dirty_node_set::DirtyNodeSet;
 use display_scale::normalize_density;
 pub use display_scale::{
     MAX_FONT_SCALE, MIN_FONT_SCALE, current_density, current_font_scale, current_font_scale_curve,
@@ -38,16 +40,15 @@ pub use draw_observation::{
 };
 use geometry_scene_nodes::PendingGeometry;
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
-pub(crate) use layout_repasses::schedule_content_placement;
+pub use layout_repasses::{
+    has_pending_layout_repasses, pending_layout_repass_nodes_snapshot, take_layout_repass_nodes,
+};
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
 pub(crate) use stale_slices::schedule_modifier_slices_repass;
 
 struct RenderState {
-    layout_repasses: RefCell<DirtyNodeSet<LayoutRepass>>,
-    // The nodes whose content moves in the layout pass that runs, in ascending
-    // order.
-    moved_nodes: RefCell<Vec<NodeId>>,
-    place_content: Cell<Option<crate::layout::PlaceContent>>,
+    layout_repasses: RefCell<DirtyNodeSet>,
+    content_moves: ContentMoves,
     measure_repasses: RefCell<DirtyNodeSet>,
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
@@ -120,8 +121,7 @@ impl RenderState {
         let density_bits = normalize_density(density).to_bits();
         Self {
             layout_repasses: RefCell::new(DirtyNodeSet::default()),
-            moved_nodes: RefCell::new(Vec::new()),
-            place_content: Cell::new(None),
+            content_moves: ContentMoves::default(),
             measure_repasses: RefCell::new(DirtyNodeSet::default()),
             draw_repasses: RefCell::new(DirtyNodeSet::default()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::default()),
@@ -337,7 +337,7 @@ impl AppContext {
             || state.pointer_invalidated.get()
             || state.focus_invalidated.get()
             || state.layout_invalidated.get()
-            || state.layout_repasses.borrow_mut().has_pending_repass()
+            || self.has_pending_layout_repasses()
             || state.measure_repasses.borrow_mut().has_pending_repass()
             || state
                 .layer_property_repasses
@@ -394,12 +394,6 @@ impl AppContext {
             .layer_property_repasses
             .borrow_mut()
             .take_dirty_nodes_into(output);
-    }
-
-    /// Whether a layout repass waits, as [`has_pending_layout_repasses`]
-    /// says in the current context.
-    pub fn has_pending_layout_repasses(&self) -> bool {
-        self.state.layout_repasses.borrow_mut().has_pending_repass()
     }
 
     /// Whether a measure repass waits, as [`has_pending_measure_repasses`]
@@ -822,10 +816,7 @@ pub fn schedule_layout_repass(node_id: NodeId) {
         );
     }
     with_render_state(|state| {
-        state
-            .layout_repasses
-            .borrow_mut()
-            .schedule_layout(node_id, LayoutRepass::Measure);
+        state.layout_repasses.borrow_mut().schedule_repass(node_id);
     });
     request_render_invalidation();
 }
@@ -950,25 +941,6 @@ pub fn has_pending_layer_property_repasses() -> bool {
 pub fn take_layer_property_repass_nodes_into(output: &mut Vec<NodeId>) {
     require_current_app_context("render state access")
         .take_layer_property_repass_nodes_into(output);
-}
-
-/// Returns true if any layout repasses are pending.
-pub fn has_pending_layout_repasses() -> bool {
-    require_current_app_context("render state access").has_pending_layout_repasses()
-}
-
-/// Returns a stable snapshot of pending layout repass node IDs without consuming them.
-pub fn pending_layout_repass_nodes_snapshot() -> Vec<NodeId> {
-    let mut nodes = Vec::new();
-    with_render_state(|state| state.layout_repasses.borrow().append_sorted(&mut nodes));
-    nodes
-}
-
-/// Takes all pending layout repass node IDs.
-///
-/// The caller should iterate over these and call `bubble_layout_dirty` for each.
-pub fn take_layout_repass_nodes() -> Vec<NodeId> {
-    require_current_app_context("render state access").take_layout_repass_nodes()
 }
 
 /// Schedules a scoped re-*measure* of `node_id` on the next frame.
