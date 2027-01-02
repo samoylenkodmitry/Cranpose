@@ -10,6 +10,8 @@ const CAPACITY: usize = 100;
 /// typing a few sentences moves nothing.
 const TEXTS_ROOM: usize = 1024;
 
+const FIRST_CHANGES: usize = 16;
+
 /// An edit joins the group before it for this long after the group's first
 /// edit, as in Compose.
 const JOIN_WINDOW: Duration = Duration::from_secs(5);
@@ -191,6 +193,7 @@ impl EditHistory {
             } = edit.run;
             self.texts.push_str(removed);
             self.texts.push_str(inserted);
+            self.reserve_change();
             self.changes.push_back(TextChange {
                 start,
                 removed: removed.len(),
@@ -204,6 +207,20 @@ impl EditHistory {
         }
         self.done = self.changes.len();
         self.done_texts = self.texts.len();
+    }
+
+    // Room for a few changes at first, then for all that the history may hold:
+    // a list that doubles would move its changes more often and end larger.
+    fn reserve_change(&mut self) {
+        let held = self.changes.len();
+        if held == self.changes.capacity() {
+            let room = if held < FIRST_CHANGES {
+                FIRST_CHANGES
+            } else {
+                CAPACITY
+            };
+            self.changes.reserve_exact(room - held);
+        }
     }
 
     pub(super) fn end_group(&mut self) {
