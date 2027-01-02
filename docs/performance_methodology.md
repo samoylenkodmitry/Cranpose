@@ -141,6 +141,12 @@ Two patterns appear in every app and are not measurement logic:
      files without compression, which delays the first start of a large page the
      most. Do not compare a page's first start across that change. `app_bytes`
      counts the files on the disk, as before.
+   - On Linux the harness reads each app's files into the page cache before every
+     first start, where an install leaves them. Linux runs before 2027-01-03 left
+     the files where the work before the run had put them. An app whose program
+     lay on the disk read it within its first start, which cost Cranpose about
+     30 ms. A repeat of a disturbed first start found the program in memory. Do
+     not compare first starts on Linux across that change.
    - On the phone a page's leg is measured once more when the page was hidden or
      when Chrome stopped its frames for good. A frame request then waited for
      more than 2 s at the leg's end, on a shown page whose timers ran. The first
