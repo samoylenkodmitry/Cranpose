@@ -23,6 +23,7 @@ impl Camera for Capture {
 
 #[test]
 fn a_late_preview_cleanup_cannot_stop_a_call_or_supply_its_first_frame() {
+    let _registry = crate::capability_state_integration::one_registry_at_a_time();
     set_platform_camera(Arc::new(Capture));
     let preview = CameraSession::open(None).expect("preview");
     publish_camera_frame(
