@@ -12,15 +12,7 @@ use cranpose_core::{
     location_key, mutableStateOf, run_in_mutable_snapshot, snapshot_v2::take_mutable_snapshot,
 };
 
-fn composition() -> Composition<MemoryApplier> {
-    Composition::new(MemoryApplier::new())
-}
-
-fn recompose(composition: &mut Composition<MemoryApplier>) {
-    composition
-        .process_invalid_scopes()
-        .expect("recomposition succeeds");
-}
+use super::one_body::{composition, recompose, render};
 
 fn handle<T>(block: impl FnOnce() -> T) -> T {
     run_in_mutable_snapshot(block).expect("the handler's writes apply")
@@ -45,22 +37,11 @@ fn derive_in_a_body(
     let handed: Rc<Cell<Option<State<u32>>>> = Rc::default();
     let shown: Rc<RefCell<Vec<u32>>> = Rc::default();
     let (hand, seen) = (Rc::clone(&handed), Rc::clone(&shown));
-    let body: Rc<dyn Fn()> = Rc::new(move || {
+    render(composition, move || {
         let doubled = derivedStateOf(move || source.get() * 2);
         seen.borrow_mut().push(doubled.get());
         hand.set(Some(doubled));
     });
-    composition
-        .render(location_key(file!(), line!(), column!()), move || {
-            cranpose_core::with_current_composer(|composer| {
-                composer.with_group(location_key(file!(), line!(), column!()), |composer| {
-                    let again = Rc::clone(&body);
-                    composer.set_recompose_callback(move |_| again());
-                    body();
-                });
-            });
-        })
-        .expect("render succeeds");
     (handed.get().expect("the body derives its state"), shown)
 }
 

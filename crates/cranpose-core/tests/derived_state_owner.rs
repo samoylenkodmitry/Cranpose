@@ -6,41 +6,15 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{
-    Composition, MemoryApplier, MutableState, State, derivedStateOf, location_key, mutableStateOf,
-    remember,
-};
+use cranpose_core::{MutableState, State, derivedStateOf, mutableStateOf, remember};
+
+use super::one_body::{composition, recompose, render};
 
 type Shown = Rc<RefCell<Vec<bool>>>;
 
 struct Counter {
     count: MutableState<u32>,
     big: State<bool>,
-}
-
-fn composition() -> Composition<MemoryApplier> {
-    Composition::new(MemoryApplier::new())
-}
-
-fn recompose(composition: &mut Composition<MemoryApplier>) {
-    composition
-        .process_invalid_scopes()
-        .expect("recomposition succeeds");
-}
-
-fn render(composition: &mut Composition<MemoryApplier>, body: impl Fn() + 'static) {
-    let body: Rc<dyn Fn()> = Rc::new(body);
-    composition
-        .render(location_key(file!(), line!(), column!()), move || {
-            cranpose_core::with_current_composer(|composer| {
-                composer.with_group(location_key(file!(), line!(), column!()), |composer| {
-                    let again = Rc::clone(&body);
-                    composer.set_recompose_callback(move |_| again());
-                    body();
-                });
-            });
-        })
-        .expect("render succeeds");
 }
 
 #[test]

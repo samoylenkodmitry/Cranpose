@@ -32,6 +32,8 @@ mod node_marks;
 mod node_slab_invariants;
 mod node_sources;
 mod observer_registrations;
+#[path = "support/one_body.rs"]
+mod one_body;
 mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
