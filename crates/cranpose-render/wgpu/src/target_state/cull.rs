@@ -40,7 +40,7 @@ pub(crate) struct Cull<'a> {
 
 // What a walk leaves out of the leaves that one record draws itself.
 pub(crate) struct LeafCull<'a> {
-    near: NearParts<'a>,
+    region: NearParts<'a>,
     grid: PixelGrid,
     // Where the space that holds the leaves has its origin in the root's.
     place: Point,
@@ -67,45 +67,22 @@ impl LeafCull<'_> {
             width: size.width + CONTAINED_DRAW_SLACK * 2.0,
             height: size.height + CONTAINED_DRAW_SLACK * 2.0,
         };
-        PixelBox::of(bounds, self.grid).is_none_or(|pixels| !self.near.meet(pixels))
+        PixelBox::of(bounds, self.grid).is_none_or(|pixels| !self.region.meet(pixels))
     }
 }
 
 impl Cull<'_> {
-    // What to leave out of the leaves that `parent` draws itself, which lie in
+    // What to leave out of the leaves that a record draws itself, which lie in
     // a space whose origin is at `place` in the root's space.
-    #[inline(never)]
-    pub(crate) fn leaf_cull(
-        &self,
-        store: &SceneStore,
-        parent: RecordId,
-        place: Point,
-    ) -> LeafCull<'_> {
-        // A changed record may draw a leaf where it drew nothing before.
-        let changed = self
-            .marks
-            .get(parent.index())
-            .is_some_and(|&packed| marked(packed, self.stamp).is_some());
-        let near = if changed {
-            self.region.all()
-        } else {
-            self.near(store, parent)
-        };
+    pub(crate) fn leaf_cull(&self, place: Point) -> LeafCull<'_> {
+        let region = self.region.all();
         LeafCull {
             around: self
                 .grid
-                .edges_around(near.union(), CONTAINED_DRAW_SLACK, place),
-            near,
+                .edges_around(region.union(), CONTAINED_DRAW_SLACK, place),
+            region,
             grid: self.grid,
             place,
-        }
-    }
-
-    // The parts of the region near `parent` as the target last drew it.
-    fn near(&self, store: &SceneStore, parent: RecordId) -> NearParts<'_> {
-        match self.shown_at(store, parent) {
-            Some(shown) => self.region.near(shown.pixels()),
-            None => self.region.all(),
         }
     }
 
@@ -129,8 +106,10 @@ impl Cull<'_> {
         parent: RecordId,
         items: &[Item],
     ) -> (usize, Option<Option<&Self>>) {
-        let region = if items.len() >= MANY_ITEMS {
-            self.near(store, parent)
+        let region = if items.len() >= MANY_ITEMS
+            && let Some(parent) = self.shown_at(store, parent)
+        {
+            self.region.near(parent.pixels())
         } else {
             self.region.all()
         };

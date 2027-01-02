@@ -137,29 +137,33 @@ fn push_leaf_items(
     }
 }
 
-// From how many leaves on a walk tests each against the changed region. The
-// test first looks up the region's parts near the record, which a few leaves
-// do not pay for.
-const MANY_LEAVES: usize = 4;
+// From how many leaves of a record on a culled walk tests each against the
+// changed region: a few leaves do not pay for the test.
+pub(super) const MANY_LEAVES: usize = 4;
 
-// What the walk of `context` leaves out of `owned`, the leaves of `layer`. A
-// walk that asks for pixel-sensitive content takes them all.
-#[inline]
-pub(super) fn leaf_cull<'c>(
+// Collects the leaves of `owned` from `cursor` on whose items follow one
+// another from `position` on, and leaves out those that `cull` does. Returns
+// the cursor and the position after them. A culled walk asks for no
+// pixel-sensitive content.
+#[inline(never)]
+pub(super) fn collect_near_leaves(
     layer: LayerRef<'_>,
-    owned: &[OwnedLeaf],
-    context: &WalkContext<'c>,
-) -> Option<LeafCull<'c>> {
-    if owned.len() < MANY_LEAVES || context.settings.wants_pixel_sensitive {
-        return None;
+    (owned, mut cursor, mut position): (&[OwnedLeaf], usize, usize),
+    (content_offset, raw_items): (Point, &[Item]),
+    (context, snap, cull): (&WalkContext<'_>, LeafSnap, &LeafCull<'_>),
+    out: &mut SceneWriter<'_, '_>,
+) -> (usize, usize) {
+    while let Some(leaf) = owned.get(cursor)
+        && leaf.item_start() == position
+    {
+        cursor += 1;
+        position += leaf.item_len();
+        if !cull.leaves_out(leaf) {
+            let content = (content_offset, raw_items);
+            collect_owned_leaf(layer, *leaf, content, (context, snap), out);
+        }
     }
-    let content_offset = layer.content_offset();
-    let place = Point::new(
-        context.offset.x + content_offset.x,
-        context.offset.y + content_offset.y,
-    );
-    let cull = context.cull?;
-    Some(cull.leaf_cull(layer.store(), layer.id(), place))
+    (cursor, position)
 }
 
 #[inline(never)]

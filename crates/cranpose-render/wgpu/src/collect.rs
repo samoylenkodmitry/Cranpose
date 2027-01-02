@@ -53,7 +53,8 @@ use isolated_rounding::{isolated_rounding, rounded_content_key};
 pub(crate) use layer_motion::LayerMotion;
 use layer_motion::{HeldRaster, content_key, surface_cache_policy};
 use owned_leaf::{
-    LeafSnap, collect_inline, collect_owned_leaf, collect_trailing_leaves, leaf_cull,
+    LeafSnap, MANY_LEAVES, collect_inline, collect_near_leaves, collect_owned_leaf,
+    collect_trailing_leaves,
 };
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
@@ -662,7 +663,7 @@ fn collect_layer_entries<'s>(
     let mut content: Option<ContentContext<'s>> = None;
     let raw_items = layer.store().items(layer.id());
     let owned = layer.owned_leaves();
-    let leaf_cull = leaf_cull(layer, owned, child_context);
+    let mut leaf_cull = None;
     let (snap, mut next_leaf) = if let Some(first) = owned.first() {
         (
             LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated)),
@@ -676,27 +677,37 @@ fn collect_layer_entries<'s>(
     let mut leaf_cursor = 0usize;
     while pos < total {
         if pos == next_leaf {
-            let mut end_pos = pos;
-            while let Some(&leaf) = owned.get(leaf_cursor)
-                && leaf.item_start() == end_pos
+            if owned.len() >= MANY_LEAVES
+                && let Some(cull) = child_context.cull
             {
-                leaf_cursor += 1;
-                end_pos += leaf.item_len();
-                if leaf_cull
-                    .as_ref()
-                    .is_some_and(|cull| cull.leaves_out(&leaf))
-                {
-                    continue;
-                }
-                has_pixel_sensitive_subtree |= collect_owned_leaf(
+                let cull = leaf_cull.get_or_insert_with(|| {
+                    cull.leaf_cull(Point::new(
+                        child_context.offset.x + content_offset.x,
+                        child_context.offset.y + content_offset.y,
+                    ))
+                });
+                (leaf_cursor, pos) = collect_near_leaves(
                     layer,
-                    leaf,
+                    (owned, leaf_cursor, pos),
                     (content_offset, raw_items),
-                    (child_context, snap),
+                    (child_context, snap, cull),
                     out,
                 );
+            } else {
+                while let Some(&leaf) = owned.get(leaf_cursor)
+                    && leaf.item_start() == pos
+                {
+                    leaf_cursor += 1;
+                    pos += leaf.item_len();
+                    has_pixel_sensitive_subtree |= collect_owned_leaf(
+                        layer,
+                        leaf,
+                        (content_offset, raw_items),
+                        (child_context, snap),
+                        out,
+                    );
+                }
             }
-            pos = end_pos;
             next_leaf = owned
                 .get(leaf_cursor)
                 .copied()
