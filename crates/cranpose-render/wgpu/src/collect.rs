@@ -52,7 +52,7 @@ pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 pub(crate) use layer_motion::LayerMotion;
 use layer_motion::{HeldRaster, content_key, surface_cache_policy};
-use owned_leaf::{LeafSnap, collect_inline, collect_owned_leaf};
+use owned_leaf::{LeafWalk, collect_inline, collect_owned_leaf};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
@@ -653,7 +653,7 @@ fn collect_trailing_leaves(
     owned: &[OwnedLeaf],
     raw_items: &[Item],
     content_offset: Point,
-    (child_context, snap, leaf_cursor): (&WalkContext<'_>, LeafSnap, usize),
+    (child_context, walk, leaf_cursor): (&WalkContext<'_>, LeafWalk<'_>, usize),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let mut pixel_sensitive = false;
@@ -662,7 +662,7 @@ fn collect_trailing_leaves(
             layer,
             leaf,
             (content_offset, raw_items),
-            (child_context, snap),
+            (child_context, walk),
             out,
         );
     }
@@ -682,13 +682,13 @@ fn collect_layer_entries<'s>(
     let mut content: Option<ContentContext<'s>> = None;
     let raw_items = layer.store().items(layer.id());
     let owned = layer.owned_leaves();
-    let (snap, mut next_leaf) = if let Some(first) = owned.first() {
+    let (leaf_walk, mut next_leaf) = if let Some(first) = owned.first() {
         (
-            LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated)),
+            LeafWalk::of(layer, owned.len(), child_context),
             first.item_start(),
         )
     } else {
-        (LeafSnap::TranslatedOnly, usize::MAX)
+        (LeafWalk::EMPTY, usize::MAX)
     };
     let total = raw_items.len();
     let mut pos = 0usize;
@@ -705,7 +705,7 @@ fn collect_layer_entries<'s>(
                     layer,
                     leaf,
                     (content_offset, raw_items),
-                    (child_context, snap),
+                    (child_context, leaf_walk),
                     out,
                 );
             }
@@ -746,7 +746,7 @@ fn collect_layer_entries<'s>(
             owned,
             raw_items,
             content_offset,
-            (child_context, snap, leaf_cursor),
+            (child_context, leaf_walk, leaf_cursor),
             out,
         );
     }

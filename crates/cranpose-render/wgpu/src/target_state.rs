@@ -19,8 +19,8 @@ use cranpose_render_common::{
     space::scene_of,
 };
 use cranpose_ui_graphics::Rect;
-pub(crate) use cull::Cull;
 use cull::Visit;
+pub(crate) use cull::{Cull, LeafCull};
 use pixel_box::{MARK_STAMP_MASK, PixelRegion, culls, pack_mark, unpack_mark};
 pub(crate) use pixel_box::{PixelBox, PixelGrid};
 use shown::{Area, Shown, ShownTable, record_shown};
@@ -376,12 +376,14 @@ impl TargetState {
                 next = self.mark(parent.index(), Visit::Walk).then_some(parent);
             }
         }
+        let grid = self.pixel_grid();
         self.cull_region.fill_from_damage(region);
         Cull {
             region: &self.cull_region,
             shown: &self.shown.rows,
             marks: &self.marks,
             stamp: self.stamp,
+            grid,
         }
     }
 

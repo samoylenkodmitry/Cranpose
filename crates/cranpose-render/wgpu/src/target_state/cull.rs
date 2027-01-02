@@ -3,9 +3,10 @@
 
 use cranpose_core::RecordId;
 use cranpose_render_common::scene_store::{Item, SceneStore};
+use cranpose_ui_graphics::Rect;
 
 use super::{
-    pixel_box::{NearParts, PixelRegion, marked},
+    pixel_box::{NearParts, PixelBox, PixelGrid, PixelRegion, marked},
     shown::Shown,
 };
 
@@ -31,9 +32,51 @@ pub(crate) struct Cull<'a> {
     pub(super) shown: &'a [Shown],
     pub(super) marks: &'a [u32],
     pub(super) stamp: u32,
+    pub(super) grid: PixelGrid,
+}
+
+// What a walk leaves out of the leaves that one record draws itself.
+#[derive(Clone, Copy)]
+pub(crate) struct LeafCull<'a> {
+    near: NearParts<'a>,
+    grid: PixelGrid,
+}
+
+impl LeafCull<'_> {
+    // Whether what a leaf draws within `bounds`, in the root's space, lies
+    // outside the region. A record's area on the screen has the same margin.
+    #[inline]
+    pub(crate) fn leaves_out(&self, bounds: Rect) -> bool {
+        PixelBox::of(bounds, self.grid).is_none_or(|pixels| !self.near.meet(pixels))
+    }
 }
 
 impl Cull<'_> {
+    // What to leave out of the `leaves` leaves that `parent` draws itself.
+    pub(crate) fn leaf_cull(
+        &self,
+        store: &SceneStore,
+        parent: RecordId,
+        leaves: usize,
+    ) -> LeafCull<'_> {
+        LeafCull {
+            near: self.near(store, parent, leaves),
+            grid: self.grid,
+        }
+    }
+
+    // The parts of the region that the `items` items of `parent` may meet.
+    #[inline]
+    fn near(&self, store: &SceneStore, parent: RecordId, items: usize) -> NearParts<'_> {
+        if items >= MANY_ITEMS
+            && let Some(parent) = self.shown_at(store, parent)
+        {
+            self.region.near(parent.pixels())
+        } else {
+            self.region.all()
+        }
+    }
+
     // How a culled walk steps into the record `id`: `None` to skip,
     // `Some(Some(self))` to cull beneath it, `Some(None)` to walk the whole
     // subtree unculled.
@@ -54,13 +97,7 @@ impl Cull<'_> {
         parent: RecordId,
         items: &[Item],
     ) -> (usize, Option<Option<&Self>>) {
-        let region = if items.len() >= MANY_ITEMS
-            && let Some(parent) = self.shown_at(store, parent)
-        {
-            self.region.near(parent.pixels())
-        } else {
-            self.region.all()
-        };
+        let region = self.near(store, parent, items.len());
         for (at, item) in items.iter().enumerate() {
             let step = match item.as_child() {
                 Some(id) => self.step_near(region, store, id),

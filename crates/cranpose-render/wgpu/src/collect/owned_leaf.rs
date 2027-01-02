@@ -13,26 +13,52 @@ use super::{
     WalkContext,
     push_content::{push_content, push_text_node, run_placement_at},
     rigid_snap::{ContentMotion, content_needs_rigid_snap, rigid_snap_anchor},
-    shown::{Drawn, outside_clip, record_drawn, record_hidden},
+    shown::{Drawn, outside_clip, record_drawn, record_hidden, with_draw_slack},
 };
 use crate::{
     scene::{ContentContext, RunDraw, SnapAnchor, TextDraw},
     scenes::{SceneBank, SceneWriter},
+    target_state::LeafCull,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LeafSnap {
+enum LeafSnap {
     Allow,
     TranslatedOnly,
 }
 
 impl LeafSnap {
     #[inline]
-    pub(super) fn for_layer(layer: LayerRef<'_>, motion: ContentMotion) -> Self {
+    fn for_layer(layer: LayerRef<'_>, motion: ContentMotion) -> Self {
         if motion == ContentMotion::Translated || !layer.motion_context_animated() {
             Self::Allow
         } else {
             Self::TranslatedOnly
+        }
+    }
+}
+
+// How a walk takes the leaves that one record draws itself.
+#[derive(Clone, Copy)]
+pub(super) struct LeafWalk<'a> {
+    snap: LeafSnap,
+    cull: Option<LeafCull<'a>>,
+}
+
+impl<'a> LeafWalk<'a> {
+    // The walk of no leaves.
+    pub(super) const EMPTY: Self = Self {
+        snap: LeafSnap::TranslatedOnly,
+        cull: None,
+    };
+
+    // The walk of the `leaves` leaves of `layer` under `context`.
+    pub(super) fn of(layer: LayerRef<'_>, leaves: usize, context: &WalkContext<'a>) -> Self {
+        Self {
+            snap: LeafSnap::for_layer(layer, ContentMotion::from(context.translated)),
+            cull: context
+                .cull
+                .map(|cull| cull.leaf_cull(layer.store(), layer.id(), leaves)),
         }
     }
 }
@@ -141,7 +167,7 @@ pub(super) fn collect_owned_leaf(
     layer: LayerRef<'_>,
     leaf: OwnedLeaf,
     (content_offset, raw_items): (Point, &[Item]),
-    (child_context, snap): (&WalkContext<'_>, LeafSnap),
+    (child_context, walk): (&WalkContext<'_>, LeafWalk<'_>),
     out: &mut SceneWriter<'_, '_>,
 ) -> bool {
     let range = leaf.item_range();
@@ -164,12 +190,17 @@ pub(super) fn collect_owned_leaf(
     {
         return wants_pixel_sensitive;
     }
+    if walk.cull.is_some_and(|cull| {
+        leaf.draws_within_bounds() && cull.leaves_out(with_draw_slack(leaf_bounds))
+    }) {
+        return wants_pixel_sensitive;
+    }
     let Some(slice) = raw_items.get(range) else {
         return wants_pixel_sensitive;
     };
     let translated = child_context.translated;
     let anchor = child_context.snap_anchor.or_else(|| {
-        (translated || (snap == LeafSnap::Allow && pixel_sensitive))
+        (translated || (walk.snap == LeafSnap::Allow && pixel_sensitive))
             .then(|| rigid_snap_anchor(leaf_bounds))
     });
     push_leaf_items(out.bank(), layer, slice, leaf_bounds, child_context, anchor);
