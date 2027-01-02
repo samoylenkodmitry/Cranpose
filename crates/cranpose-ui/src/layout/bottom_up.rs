@@ -112,20 +112,11 @@ impl PlanWalk {
 
     // What the walk finds at `ancestor`, the node `id` names; the marks it
     // clears go into `cleared`.
-    fn visit(
-        &mut self,
-        id: NodeId,
-        ancestor: &LiveLayoutNode<'_>,
-        pass: &LayoutBuilderState,
-        cleared: &mut Cleared,
-    ) -> Step {
+    fn visit(&mut self, id: NodeId, ancestor: &LiveLayoutNode<'_>, cleared: &mut Cleared) -> Step {
         if ancestor.is_virtual() {
             return Step::SlotHost(ancestor.parent());
         }
-        if ancestor.is_window_root()
-            || needs_layout_itself(ancestor.cache())
-            || pass.places_content_again(id)
-        {
+        if ancestor.is_window_root() || needs_layout_itself(ancestor.cache()) {
             return Step::WalkDown;
         }
         if self.child == self.start {
@@ -403,11 +394,16 @@ impl LayoutBuilderState {
             Some(dirty) if !dirty.window_root && dirty.node != root => dirty,
             _ => return Plan::WalkDown,
         };
+        let moves = self.content_moves();
         let mut walk = PlanWalk::new(&dirty);
         let mut next = dirty.parent;
         while let Some(id) = next {
-            let step = live_layout_node(&applier, id)
-                .map(|ancestor| walk.visit(id, &ancestor, self, cleared));
+            // The modifiers of a node whose content moves run in a walk down.
+            if moves && self.places_content_again(id) {
+                return Plan::WalkDown;
+            }
+            let step =
+                live_layout_node(&applier, id).map(|ancestor| walk.visit(id, &ancestor, cleared));
             next = match step {
                 Some(Step::Up(parent)) => {
                     walk.passed(id);

@@ -39,6 +39,12 @@ pub(super) fn mark_moved(applier: &mut MemoryApplier, node_id: NodeId) -> bool {
     reason = "the nodes whose content moves in their file"
 )]
 impl LayoutBuilderState {
+    // Whether the content of any node moves in this pass.
+    #[inline]
+    pub(super) fn content_moves(&self) -> bool {
+        !self.frame_arena.borrow().moved.is_empty()
+    }
+
     // Whether the content of `node_id` moves in this pass.
     #[inline]
     pub(super) fn places_content_again(&self, node_id: NodeId) -> bool {
