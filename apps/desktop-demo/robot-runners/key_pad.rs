@@ -1,5 +1,5 @@
 // A pad that fills a window, takes its focus and logs the keys that the window
-// gets.
+// gets, each once a press.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -25,7 +25,10 @@ pub(crate) fn KeyPad(
         modifier
             .fill_max_size()
             .on_key_event(move |event| {
-                if event.type_() == KeyEventType::KeyDown {
+                // A loaded host holds a key long enough for the system to
+                // repeat it.
+                let repeats = event.native_key_event().repeat_count > 0;
+                if event.type_() == KeyEventType::KeyDown && !repeats {
                     log.borrow_mut().push(format!("{name}: {:?}", event.key()));
                 }
                 true
