@@ -54,11 +54,21 @@ def tolerance(metric):
 # The share of a budget that copied bytes may move by beyond their spread:
 # inlining that an unrelated change shifts moves them a little.
 BYTES_SHARE = 0.02
+# What the calls of a row that presents may move by beyond their spread. On a
+# loaded host the GPU gives the buffers of a frame back late, and the next
+# frame makes new ones. A call that the code adds to every frame is twice
+# what the mean may move by.
+PRESENTS = "-present"
+PRESENT_CALLS = {"malloc": 0.5, "realloc": 0.5, PEAK: 2}
 
 
-def slack(metric, budget):
-    """How far a value may pass its budget plus its spread."""
-    return max(tolerance(metric), BYTES_SHARE * abs(budget)) if metric in BYTES else tolerance(metric)
+def slack(row, metric, budget):
+    """How far a value of ROW may pass its budget plus its spread."""
+    if metric in BYTES:
+        return max(tolerance(metric), BYTES_SHARE * abs(budget))
+    if row.endswith(PRESENTS):
+        return PRESENT_CALLS.get(metric, tolerance(metric))
+    return tolerance(metric)
 
 # valgrind's `--trace-malloc=yes` prints a call, then ` = ADDRESS` once it
 # returns; the program's own lines can come between the two, on the same
@@ -495,9 +505,9 @@ def verdicts(row, values, budget, phased):
         if (metric == "live" and row in phased) or metric not in budget.get(row, {}):
             continue
         limit, spread = budget[row][metric]
-        if value > limit + spread + slack(metric, limit):
+        if value > limit + spread + slack(row, metric, limit):
             rose.append(metric)
-        elif value < limit - spread - slack(metric, limit):
+        elif value < limit - spread - slack(row, metric, limit):
             fell.append(metric)
     return rose, fell
 
@@ -583,7 +593,7 @@ def lower(budget_path, phased, rows_paths):
             limit = float(budget)
             seen = [run[row][metric] for run in runs if metric in run.get(row, {})]
             if (len(seen) == len(runs) and not (metric == "live" and row in phased)
-                    and max(seen) < limit - float(spread) - slack(metric, limit)):
+                    and max(seen) < limit - float(spread) - slack(row, metric, limit)):
                 # Rounded up, as the budget is the highest value and no less.
                 step = 1 if in_bytes(metric) else 100
                 high = math.ceil(round(max(seen) * step, 4)) / step

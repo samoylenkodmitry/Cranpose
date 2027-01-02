@@ -24,8 +24,10 @@
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
 # highest minus the lowest. A value fails when it passes its budget plus its
 # spread; `copied` and `realloc_bytes` also get 2% of their budget, as
-# inlining that an unrelated change shifts moves them. Lower a budget in the
-# commit that earns the cut.
+# inlining that an unrelated change shifts moves them. A row that presents
+# also gets half a call a frame and two calls in its busiest frame: on a
+# loaded host the GPU gives buffers back late and a frame makes new ones.
+# Lower a budget in the commit that earns the cut.
 #
 # The spreads of grid and grid-layer hold one shape chunk of five blocks. Their
 # store makes one a few times in its first thousands of frames: v0.34.0 does

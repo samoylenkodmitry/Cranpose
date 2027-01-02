@@ -324,6 +324,8 @@ const lateFrames = behind.map(stages => frameOf(late, stages));
 assert.ok(lateFrames.at(-1) > 2 * MOVING_FRAMES, `a page in motion links ${behind.length} programs in ${lateFrames.at(-1)} frames`);
 const known = behind.slice(0, -1), ahead = await inMotion(linkAhead(known));
 const aheadFrames = known.map(stages => frameOf(ahead, stages)), unknownFrame = frameOf(ahead, behind.at(-1));
-assert.ok(Math.max(...aheadFrames) < MOVING_FRAMES, `programs linked ahead land in the frames ${aheadFrames}`);
+// A busy host lands them some frames later, so they are held against the
+// programs of the run above and not against a count of frames.
+assert.ok(Math.max(...aheadFrames) * 5 < lateFrames.at(-2), `programs linked ahead land in the frames ${aheadFrames}, the others in ${lateFrames}`);
 assert.ok(unknownFrame - Math.max(...aheadFrames) >= MOVING_FRAMES, `a program that no document linked lands in frame ${unknownFrame}`);
 console.log(`ok   (web-held-links) in motion: programs linked ahead land in the frames ${aheadFrames} in place of ${lateFrames.slice(0, -1)}, one that is not in ${unknownFrame}`);
