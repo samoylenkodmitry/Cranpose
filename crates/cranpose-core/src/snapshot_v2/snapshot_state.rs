@@ -11,6 +11,9 @@ use crate::{
     state::{ObjectId, RetiredValuesScope, StateObject},
 };
 
+// Called once with the state of the snapshot that is being disposed.
+type OnDispose = Box<dyn FnOnce(&SnapshotState)>;
+
 pub(crate) struct SnapshotState {
     pub(crate) id: Cell<SnapshotId>,
     // The ids under which this snapshot wrote before its present one, and
@@ -23,7 +26,7 @@ pub(crate) struct SnapshotState {
     pub(crate) write_observer: RefCell<Option<WriteObserver>>,
     #[expect(clippy::type_complexity, reason = "modified states by id")]
     pub(crate) modified: RefCell<HashMap<ObjectId, (Rc<dyn StateObject>, SnapshotId)>>,
-    on_dispose: Cell<Option<Box<dyn FnOnce(&Self)>>>,
+    on_dispose: Cell<Option<OnDispose>>,
     runtime_tracking: RuntimeTracking,
     pending_children: RefCell<HashSet<SnapshotId>>,
 }
