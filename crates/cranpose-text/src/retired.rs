@@ -5,8 +5,10 @@ use crate::{
     text_layout_body::{CachedBody, TextLayoutBody},
 };
 
-// The most kept items a take looks at for one nothing holds.
 const LOOKS: usize = 8;
+// The previous scene can hold a whole run of strings. Check one more
+// after a busy string, then let the next label continue the search.
+const STRING_LOOKS: usize = 2;
 // The most holders of a layout or a string that all let it go in a frame or
 // two: the text, the scene's record of it and the draw list of the CPU
 // renderer.
@@ -61,8 +63,12 @@ impl<T> Retired<T> {
 
     /// The oldest of the first kept items that `free` takes; those it
     /// refuses go to the back.
-    pub fn take(&mut self, mut free: impl FnMut(&mut T) -> bool) -> Option<T> {
-        for _ in 0..LOOKS.min(self.items.len()) {
+    pub fn take(&mut self, free: impl FnMut(&mut T) -> bool) -> Option<T> {
+        self.take_within(LOOKS, free)
+    }
+
+    fn take_within(&mut self, limit: usize, mut free: impl FnMut(&mut T) -> bool) -> Option<T> {
+        for _ in 0..limit.min(self.items.len()) {
             let mut item = self.items.pop_front()?;
             if free(&mut item) {
                 self.old = self.old.saturating_sub(1);
@@ -179,9 +185,9 @@ impl Retired<Arc<RenderString>> {
         }
         // Screen out shared strings without locking each weak count. Only
         // get_mut can confirm that the selected string is still free.
-        if let Some(mut content) =
-            self.take(|content| Arc::strong_count(content) == 1 && Arc::weak_count(content) == 0)
-            && let Some(render) = Arc::get_mut(&mut content)
+        if let Some(mut content) = self.take_within(STRING_LOOKS, |content| {
+            Arc::strong_count(content) == 1 && Arc::weak_count(content) == 0
+        }) && let Some(render) = Arc::get_mut(&mut content)
         {
             match text {
                 Plain::Hashed(text) => render.refill_hashed_plain(text),
