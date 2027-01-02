@@ -83,7 +83,7 @@ fn try_update_kept_owned_in_place(
                     ((container, idx), old_item, leaf),
                     leaf.item_start(),
                 ) {
-                    store.update_owned_leaf(container, idx, updated);
+                    store.update_retexted_leaf(container, idx, updated);
                     dirty_nodes.take(placed.id);
                     placed.kept = KeptChild::Moved;
                     mutated = true;

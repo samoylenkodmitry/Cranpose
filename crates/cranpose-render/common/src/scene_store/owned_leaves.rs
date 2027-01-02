@@ -556,6 +556,12 @@ impl SceneStore {
         self.owned_leaves.update_slot(parent, slot, leaf);
     }
 
+    // Updates the metadata of an owned leaf whose text [`Self::leaf_text_mut`]
+    // handed out just before.
+    pub(crate) fn update_retexted_leaf(&mut self, parent: RecordId, slot: usize, leaf: OwnedLeaf) {
+        self.owned_leaves.update_slot(parent, slot, leaf);
+    }
+
     // Shifts every owned leaf's `item_start` in `parent` by `delta` after
     // `parent`'s own draws before children changed length. Returns `false` if
     // any start would overflow `u16`.
