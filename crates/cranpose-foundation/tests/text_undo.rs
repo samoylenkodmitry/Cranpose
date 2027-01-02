@@ -197,10 +197,13 @@ fn a_change_after_an_undo_drops_the_redo() {
 #[test]
 fn undo_leaves_a_text_alone_that_lost_the_edit() {
     with_field("старт", |state| {
-        let snapshot = take_mutable_snapshot(None, None);
-        snapshot.enter(|| type_each(state, " и ещё"));
-        snapshot.dispose();
-        assert_eq!(state.text(), "старт", "the snapshot took its edit along");
+        let never_applied = take_mutable_snapshot(None, None);
+        never_applied.enter(|| type_each(state, " и ещё"));
+        assert_eq!(
+            state.text(),
+            "старт",
+            "the edit stands in the snapshot alone"
+        );
         assert!(!state.undo());
         assert_eq!(state.text(), "старт");
         type_each(state, "!");
