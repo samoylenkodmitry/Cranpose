@@ -1109,6 +1109,7 @@ stand-in-tiles   live                         0.00       0.00
 stand-in-tiles   copied                    7127764          0
 stand-in-tiles   realloc_bytes                   0          0
 stand-in-tiles   peak_malloc                 39.00       0.00
+stand-in-tiles   instructions          14007987.00       0.00
 scene-meshes     malloc                      48.02       0.02
 scene-meshes     realloc                      6.00       0.00
 scene-meshes     live                        0.00       0.00
