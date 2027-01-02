@@ -42,6 +42,7 @@ pub enum Scenario {
     Paragraph,
     Labels,
     AtlasLabels,
+    Words,
     Flings,
     Workspace,
     Gauntlet,
@@ -52,7 +53,7 @@ pub enum Scenario {
 impl Scenario {
     // Each scenario with the name that a launch gives and the title of its
     // screen.
-    const ALL: [(Self, &'static str, &'static str); 25] = [
+    const ALL: [(Self, &'static str, &'static str); 26] = [
         (Self::Feed, "feed", "Cranpose · feed"),
         (Self::Ticker, "ticker", "Cranpose · ticker"),
         (Self::Particles, "particles", "Cranpose · particles"),
@@ -77,6 +78,7 @@ impl Scenario {
         (Self::Paragraph, "paragraph", "Cranpose · paragraph"),
         (Self::Labels, "labels", "Cranpose · labels"),
         (Self::AtlasLabels, "atlas-labels", "Cranpose · atlas labels"),
+        (Self::Words, "words", "Cranpose · words"),
         (Self::Flings, "flings", "Cranpose · flings"),
         (Self::Workspace, "workspace", "Cranpose · trading workspace"),
         // Both apps title it alike: the two pictures are compared.
@@ -364,6 +366,7 @@ fn ScenarioScreen(launch: Launch) {
             };
             screens::labels::LabelsScreen(launch.rows, launch.columns, cell);
         }
+        Scenario::Words => screens::words::WordsScreen(launch.paragraph.words),
         Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
         Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
         Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),

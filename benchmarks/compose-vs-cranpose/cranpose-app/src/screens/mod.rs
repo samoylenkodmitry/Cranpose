@@ -19,6 +19,7 @@ pub mod patchwork;
 pub mod shadows;
 pub mod ticker;
 pub mod wall;
+pub mod words;
 pub mod workspace;
 
 use cranpose::prelude::*;
