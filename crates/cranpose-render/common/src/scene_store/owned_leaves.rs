@@ -455,6 +455,8 @@ impl SceneStore {
                 leaf.node_id(),
             );
         }
+        #[cfg(feature = "window-damage")]
+        self.tree[parent.index()].states.invalidate_own();
         super::facts::forget_own(self, parent.index());
     }
 
@@ -529,7 +531,7 @@ impl SceneStore {
 
     // Updates metadata of one owned leaf in place without changing slot layout.
     pub(crate) fn update_owned_leaf(&mut self, parent: RecordId, slot: usize, leaf: OwnedLeaf) {
-        self.prepare_own_redraw(parent);
+        self.prepare_leaf_redraw(parent, slot);
         self.owned_leaves.update_slot(parent, slot, leaf);
     }
 
@@ -560,7 +562,7 @@ impl SceneStore {
         new_items: &[Item],
         new_leaf: OwnedLeaf,
     ) {
-        self.prepare_own_redraw(parent);
+        self.prepare_leaf_redraw(parent, slot);
         let range = self.owned_leaves.slice(parent)[slot].item_range();
         debug_assert_eq!(
             range.len(),

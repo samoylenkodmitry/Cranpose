@@ -10,7 +10,7 @@ use cranpose_core::{RecordId, RecordRef, collections::map::HashMap};
 use cranpose_ui::{Point, Rect};
 
 use super::{
-    LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, Span, SpanPool,
+    ItemRef, LayerRef, Reach, RecordEvent, RecordFlags, RecordKind, SceneStore, Span, SpanPool,
     content_hash, reach,
 };
 
@@ -39,6 +39,36 @@ pub(crate) struct OwnMark {
     reach: Reach,
 }
 
+impl OwnMark {
+    // The mark of `item`, drawn at `origin` when it belongs to an owned leaf;
+    // `None` for a child.
+    fn of(item: ItemRef<'_>, origin: Option<Point>, over_children: bool) -> Option<Self> {
+        let print = content_hash::own_draw_print(item)?;
+        let reach = reach::own_draw_reach(item)?;
+        let Some(origin) = origin else {
+            return Some(Self {
+                print,
+                over_children,
+                reach,
+            });
+        };
+        let origin_mix = u64::from(origin.x.to_bits()).rotate_left(17)
+            ^ u64::from(origin.y.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Some(Self {
+            print: print ^ origin_mix,
+            over_children,
+            reach: reach.mapped(|rect| rect.translate(origin.x, origin.y)),
+        })
+    }
+}
+
+// An owned leaf of `parent` that the update in progress may have changed.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TouchedLeaf {
+    parent: RecordId,
+    slot: u32,
+}
+
 // The store's part that keeps the marks.
 #[derive(Clone, Default)]
 pub(crate) struct Marks {
@@ -46,6 +76,9 @@ pub(crate) struct Marks {
     // The records whose own draws the update in progress may have changed,
     // which its end compares with what they drew before.
     pub(super) redrawn: Vec<RecordRef>,
+    // The owned leaves that the update in progress may have changed one by
+    // one, which its end marks anew without their parents' other draws.
+    touched: Vec<TouchedLeaf>,
     // The marks of the own draws of the record whose end of update is
     // being worked out.
     scratch: Vec<OwnMark>,
@@ -118,6 +151,7 @@ impl Marks {
     pub(super) fn clear(&mut self) {
         self.pool.clear();
         self.redrawn.clear();
+        self.touched.clear();
         self.changed_scratch.clear();
         self.entries.clear();
         self.tracks_redrawn_reach = false;
@@ -127,6 +161,7 @@ impl Marks {
         self.pool.heap_bytes()
             + size_of_val(self.scratch.as_slice())
             + size_of_val(self.changed_scratch.as_slice())
+            + self.touched.capacity() * size_of::<TouchedLeaf>()
             + self.entries.capacity() * (size_of::<(RecordId, RecordMarks)>() + 1)
     }
 }
@@ -135,9 +170,28 @@ impl Marks {
 // reader follows redrawn reach. Drops stale marks when no reader follows it.
 #[inline]
 pub(super) fn ensure_baseline(store: &mut SceneStore, id: RecordId) {
-    let index = id.index();
-    let tree = &mut store.tree[index];
-    tree.states.invalidate_own();
+    store.tree[id.index()].states.invalidate_own();
+    hold_baseline(store, id);
+}
+
+// Snapshots the own draws of `parent` as [`ensure_baseline`] does, before an
+// edit of its owned leaf `slot` alone.
+pub(super) fn ensure_leaf_baseline(store: &mut SceneStore, parent: RecordId, slot: usize) {
+    let index = parent.index();
+    store.tree[index].states.invalidate_own_reach();
+    hold_baseline(store, parent);
+    if store.marks.tracks_redrawn_reach {
+        store.marks.touched.push(TouchedLeaf {
+            parent,
+            slot: u32::try_from(slot).expect("fewer than 2^32 owned leaves in one parent"),
+        });
+        store.redraw_pending(index);
+    }
+}
+
+#[inline]
+fn hold_baseline(store: &mut SceneStore, id: RecordId) {
+    let tree = &store.tree[id.index()];
     if tree.flags.contains(RecordFlags::OWN_MARKS_HELD) != store.marks.tracks_redrawn_reach {
         sync_baseline(store, id);
     }
@@ -224,11 +278,15 @@ pub(super) fn settle(store: &mut SceneStore) {
 fn settle_redrawn(store: &mut SceneStore, follow: bool) {
     let mut redrawn = std::mem::take(&mut store.marks.redrawn);
     let mut changed = std::mem::take(&mut store.marks.changed_scratch);
+    let mut touched = std::mem::take(&mut store.marks.touched);
+    touched.sort_unstable();
+    touched.dedup();
     for record in redrawn.drain(..) {
         let Some(id) = store.resolve(record) else {
             continue;
         };
         let index = id.index();
+        let any_own = store.tree[index].states.take_own_redrawn();
         let flags = store.tree[index].flags;
         if !flags.contains(RecordFlags::REDRAW_PENDING) {
             continue;
@@ -251,9 +309,13 @@ fn settle_redrawn(store: &mut SceneStore, follow: bool) {
             continue;
         }
         changed.clear();
-        remark(store, id, |old, new| {
-            collect_changed(old, new, &mut changed);
-        });
+        if any_own {
+            remark(store, id, |old, new| {
+                collect_changed(old, new, &mut changed);
+            });
+        } else {
+            remark_leaves(store, id, leaves_of(&touched, id), &mut changed);
+        }
         if !changed.is_empty() {
             let clip = LayerRef::new(store, id).visual_clip_rect();
             let reach_before =
@@ -277,6 +339,8 @@ fn settle_redrawn(store: &mut SceneStore, follow: bool) {
             }
         }
     }
+    touched.clear();
+    store.marks.touched = touched;
     store.marks.changed_scratch = changed;
     store.marks.redrawn = redrawn;
 }
@@ -334,26 +398,9 @@ fn remark<R>(
                 let origin = leaf.origin();
                 Point::new(origin.x + content_offset.x, origin.y + content_offset.y)
             });
-        match (
-            content_hash::own_draw_print(item),
-            reach::own_draw_reach(item),
-        ) {
-            (Some(mut print), Some(reach)) => {
-                let reach = if let Some(origin) = owned_origin {
-                    let origin_mix = u64::from(origin.x.to_bits()).rotate_left(17)
-                        ^ u64::from(origin.y.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    print ^= origin_mix;
-                    reach.mapped(|rect| rect.translate(origin.x, origin.y))
-                } else {
-                    reach
-                };
-                marks.push(OwnMark {
-                    print,
-                    over_children,
-                    reach,
-                });
-            }
-            _ => over_children = true,
+        match OwnMark::of(item, owned_origin, over_children) {
+            Some(mark) => marks.push(mark),
+            None => over_children = true,
         }
     }
     let span = store.marks.own_marks_span(id);
@@ -366,6 +413,50 @@ fn remark<R>(
     }
     store.marks.scratch = marks;
     read
+}
+
+// The touched leaves of `parent` among `touched`, in order.
+fn leaves_of(touched: &[TouchedLeaf], parent: RecordId) -> &[TouchedLeaf] {
+    let from = touched.partition_point(|leaf| leaf.parent < parent);
+    let own = &touched[from..];
+    &own[..own.partition_point(|leaf| leaf.parent == parent)]
+}
+
+// Marks the draws of the `touched` owned leaves of `id` anew, and collects
+// where they changed. Its other draws keep their marks.
+fn remark_leaves(
+    store: &mut SceneStore,
+    id: RecordId,
+    touched: &[TouchedLeaf],
+    changed: &mut Vec<Reach>,
+) {
+    let marks = store.marks.own_marks_span(id);
+    let mut children = 0;
+    let mut counted = 0;
+    for leaf in touched {
+        let layer = LayerRef::new(store, id);
+        let leaf = layer.owned_leaves()[leaf.slot as usize];
+        let (origin, offset) = (leaf.origin(), layer.content_offset());
+        let origin = Point::new(origin.x + offset.x, origin.y + offset.y);
+        let range = leaf.item_range();
+        // A child among the items has no mark.
+        children += store.items(id)[counted..range.start]
+            .iter()
+            .filter(|item| item.as_child().is_some())
+            .count();
+        counted = range.start;
+        for at in range {
+            let layer = LayerRef::new(store, id);
+            let item = layer.resolve_item(store.items(id)[at]);
+            let new = OwnMark::of(item, Some(origin), children > 0)
+                .expect("an owned leaf holds own draws alone");
+            let mark = &mut store.marks.pool.span_mut(marks)[at - children];
+            if !marks_alike(mark, &new) {
+                push_pair_change(changed, mark.reach, new.reach);
+                *mark = new;
+            }
+        }
+    }
 }
 
 const MAX_SEPARATE_CHANGES: usize = 128;

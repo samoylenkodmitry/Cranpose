@@ -59,8 +59,17 @@ impl Cull<'_> {
         parent: RecordId,
         leaves: usize,
     ) -> LeafCull<'_> {
+        // A changed record may draw a leaf where it drew nothing before.
+        let changed = self
+            .marks
+            .get(parent.index())
+            .is_some_and(|&packed| marked(packed, self.stamp).is_some());
         LeafCull {
-            near: self.near(store, parent, leaves),
+            near: if changed {
+                self.region.all()
+            } else {
+                self.near(store, parent, leaves)
+            },
             grid: self.grid,
         }
     }

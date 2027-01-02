@@ -105,6 +105,9 @@ impl RowStates {
     const OWN_SHIFT: u8 = 2;
     const OWN_MASK: u8 = 0b11 << Self::OWN_SHIFT;
     const OWN_VALID: u8 = 1 << 4;
+    // The update in progress may have changed any own draw of the row, and
+    // not only the owned leaves it names.
+    const OWN_REDRAWN: u8 = 1 << 7;
 
     #[inline]
     pub(crate) fn reach(self) -> ReachState {
@@ -142,7 +145,20 @@ impl RowStates {
 
     #[inline]
     pub(crate) fn invalidate_own(&mut self) {
+        self.0 = (self.0 & !Self::OWN_VALID) | Self::OWN_REDRAWN;
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_own_reach(&mut self) {
         self.0 &= !Self::OWN_VALID;
+    }
+
+    // Whether any own draw of the row may have changed, which it then forgets.
+    #[inline]
+    pub(crate) fn take_own_redrawn(&mut self) -> bool {
+        let redrawn = self.0 & Self::OWN_REDRAWN != 0;
+        self.0 &= !Self::OWN_REDRAWN;
+        redrawn
     }
 }
 

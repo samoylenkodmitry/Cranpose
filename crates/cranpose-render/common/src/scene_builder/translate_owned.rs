@@ -80,7 +80,7 @@ fn try_update_kept_owned_in_place(
                 if let Some(updated) = retext_kept_owned_leaf(
                     applier,
                     store,
-                    (container, old_item, leaf),
+                    ((container, idx), old_item, leaf),
                     leaf.item_start(),
                 ) {
                     store.update_owned_leaf(container, idx, updated);
@@ -512,7 +512,11 @@ fn reconcile_kept_owned(
         KeptChild::Retexted if old_range.len() == 1 => retext_kept_owned_leaf(
             applier,
             store,
-            (container, parts.all_items()[old_range.start], old_leaf),
+            (
+                (container, idx),
+                parts.all_items()[old_range.start],
+                old_leaf,
+            ),
             list_start,
         )
         .inspect(|_| {

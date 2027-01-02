@@ -218,6 +218,14 @@ impl SceneStore {
         own_marks::ensure_baseline(self, _id);
     }
 
+    // Snapshots `parent`'s own-draw marks before an edit of its owned leaf
+    // `slot` alone, which spares the update's end a look at its other draws.
+    #[inline]
+    pub(super) fn prepare_leaf_redraw(&mut self, _parent: RecordId, _slot: usize) {
+        #[cfg(feature = "window-damage")]
+        own_marks::ensure_leaf_baseline(self, _parent, _slot);
+    }
+
     /// The changes of the store's records in the updates after `read`, the
     /// version of the store a reader read last. Lost for no version, a
     /// version of another store or one older than the store keeps.
@@ -722,6 +730,17 @@ impl SceneStore {
     #[inline]
     pub(crate) fn text_mut(&mut self, record: RecordId, item: Item) -> &mut TextPrimitiveNode {
         self.prepare_own_redraw(record);
+        &mut self.texts[item.index()]
+    }
+
+    // The text of `item`, which the owned leaf `slot` of `parent` draws.
+    #[inline]
+    pub(crate) fn leaf_text_mut(
+        &mut self,
+        (parent, slot): (RecordId, usize),
+        item: Item,
+    ) -> &mut TextPrimitiveNode {
+        self.prepare_leaf_redraw(parent, slot);
         &mut self.texts[item.index()]
     }
 
