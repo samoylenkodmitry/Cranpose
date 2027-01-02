@@ -62,7 +62,8 @@ impl CameraSession {
                 devices
             };
             if let Some(lens) = lenses.iter().find(|lens| lens.facing == facing) {
-                let _ = camera.use_lens(&lens.id);
+                // Where the switch fails, the camera's own lens stays.
+                let _: bool = camera.use_lens(&lens.id);
             }
         }
         start(&camera)?;
