@@ -4,8 +4,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cranpose_core::{
-    DefaultScheduler, MutableState, OwnedMutableState, Runtime, derivedStateOf,
-    ownedMutableStateOf, run_in_mutable_snapshot, scheduler_ref,
+    DefaultScheduler, MutableState, OwnedMutableState, Runtime, ownedMutableStateOf,
+    run_in_mutable_snapshot, scheduler_ref,
     snapshot_v2::{
         GlobalSnapshot, SnapshotApplyResult, advance_global_snapshot, allocate_record_id,
         take_mutable_snapshot,
