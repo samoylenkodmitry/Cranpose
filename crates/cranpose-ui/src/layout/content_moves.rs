@@ -10,6 +10,14 @@ use cranpose_core::{MemoryApplier, NodeError, NodeId};
 use super::{LayoutBuilderState, MeasuredNode, live_layout_node::live_layout_node};
 use crate::widgets::nodes::{LayoutNode, LayoutParts, NodeCache, PolicyAnswer};
 
+// Runs the modifiers of a node whose content moves. The first request names the
+// function, so an application that scrolls nothing does not link it.
+pub(crate) type PlaceContent = fn(
+    &Rc<LayoutBuilderState>,
+    NodeId,
+    &Rc<LayoutParts>,
+) -> Result<Option<MeasuredNode>, NodeError>;
+
 // Marks `node_id` for the next pass. Whether its content alone moves: a node
 // that needs a measure anyway gets one. One whose content moves is marked as a
 // node with a changed child, so that a pass keeps its measurement.
@@ -56,7 +64,7 @@ impl LayoutBuilderState {
     // it measured with. `None` when it has to measure.
     #[cold]
     #[inline(never)]
-    pub(super) fn place_content_again(
+    pub(crate) fn place_content_again(
         self: &Rc<Self>,
         node_id: NodeId,
         parts: &Rc<LayoutParts>,

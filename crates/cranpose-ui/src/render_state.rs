@@ -47,6 +47,7 @@ struct RenderState {
     // The nodes whose content moves in the layout pass that runs, in ascending
     // order.
     moved_nodes: RefCell<Vec<NodeId>>,
+    place_content: Cell<Option<crate::layout::PlaceContent>>,
     measure_repasses: RefCell<DirtyNodeSet>,
     draw_repasses: RefCell<DirtyNodeSet>,
     layer_property_repasses: RefCell<DirtyNodeSet>,
@@ -120,6 +121,7 @@ impl RenderState {
         Self {
             layout_repasses: RefCell::new(DirtyNodeSet::default()),
             moved_nodes: RefCell::new(Vec::new()),
+            place_content: Cell::new(None),
             measure_repasses: RefCell::new(DirtyNodeSet::default()),
             draw_repasses: RefCell::new(DirtyNodeSet::default()),
             layer_property_repasses: RefCell::new(DirtyNodeSet::default()),

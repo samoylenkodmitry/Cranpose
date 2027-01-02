@@ -47,6 +47,7 @@ use alignment_line_reads::ReadPass;
 pub(crate) use apparent_size::AnsweredSizes;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
+pub(crate) use content_moves::PlaceContent;
 use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,

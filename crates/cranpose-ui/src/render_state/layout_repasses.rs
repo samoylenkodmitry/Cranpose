@@ -8,6 +8,7 @@ use cranpose_core::NodeId;
 use super::{
     AppContext, dirty_node_set::LayoutRepass, request_render_invalidation, with_render_state,
 };
+use crate::layout::{LayoutBuilderState, PlaceContent};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -34,6 +35,12 @@ impl AppContext {
         &self.state.moved_nodes
     }
 
+    // What runs the modifiers of those nodes, once a node has asked for it.
+    #[inline]
+    pub(crate) fn place_content(&self) -> Option<PlaceContent> {
+        self.state.place_content.get()
+    }
+
     // Takes the nodes that place their content elsewhere into `placed`, and
     // gives those that measure again.
     pub(crate) fn take_layout_repasses(&self, placed: &mut Vec<NodeId>) -> Vec<NodeId> {
@@ -46,6 +53,9 @@ impl AppContext {
 // node that measures differently asks with `schedule_layout_repass`.
 pub(crate) fn schedule_content_placement(node_id: NodeId) {
     with_render_state(|state| {
+        state
+            .place_content
+            .set(Some(LayoutBuilderState::place_content_again));
         state
             .layout_repasses
             .borrow_mut()
