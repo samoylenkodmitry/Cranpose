@@ -10,21 +10,34 @@ use cranpose_ui_layout::ParentData;
 pub(crate) struct SharedParentData(Option<Rc<ParentData>>);
 
 impl SharedParentData {
-    // The chain clears default data separately. Consecutive children often
-    // request the same fill. Custom layout data belongs to its own child.
-    pub(in crate::modifier) fn set(&mut self, data: ParentData, previous: Option<&Self>) {
-        if let Some(held) = self.0.as_mut().and_then(Rc::get_mut) {
-            *held = data;
-        } else if data.layout_data.is_none()
-            && let Some(other) = previous.and_then(|previous| previous.0.as_ref())
+    pub(in crate::modifier) const NONE: Self = Self(None);
+
+    // The chain clears default data separately. Children made one after the
+    // other often request the same fill, so `last` holds the data that a chain
+    // was given last. Custom layout data belongs to its own child.
+    pub(in crate::modifier) fn set(&mut self, data: ParentData, last: &mut Self) {
+        let shares = data.layout_data.is_none();
+        if shares
+            && let Some(other) = &last.0
             && other.weight.to_bits() == data.weight.to_bits()
             && other.fill_width_fraction.to_bits() == data.fill_width_fraction.to_bits()
             && other.fill_height_fraction.to_bits() == data.fill_height_fraction.to_bits()
             && **other == data
         {
             self.0 = Some(Rc::clone(other));
+            return;
+        }
+        if self.same(last) {
+            // Else the chain could not write into its own block.
+            *last = Self::NONE;
+        }
+        if let Some(held) = self.0.as_mut().and_then(Rc::get_mut) {
+            *held = data;
         } else {
             self.0 = Some(Rc::new(data));
+        }
+        if shares {
+            *last = self.clone();
         }
     }
 
