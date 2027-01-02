@@ -634,7 +634,6 @@ fn fractional_offscreen_draw_and_text_root(
                         layout: prepared.layout.clone(),
                         text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                         font_size: 14.0,
-                        overflow: TextOverflow::Clip,
                         clip: None,
                         paint: Default::default(),
                     },

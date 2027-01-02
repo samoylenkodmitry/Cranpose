@@ -278,14 +278,14 @@ fn a_homogeneous_matrix_is_scaled_to_a_last_entry_of_one() {
 }
 
 #[test]
-fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes() {
+fn text_primitive_preserves_clips_large_node_ids_and_custom_font_sizes() {
     let rect = Rect {
         x: 12.0,
         y: 8.5,
         width: 40.0,
         height: 16.0,
     };
-    let make = |node_id, overflow, clip, font_size| {
+    let make = |node_id, clip, font_size| {
         TextPrimitiveNode::new(TextPrimitiveSpec {
             node_id,
             rect,
@@ -295,7 +295,6 @@ fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes
             layout: cranpose_text::TextLayout::default(),
             text_style: SharedTextStyle::default(),
             font_size,
-            overflow,
             clip,
             paint: Default::default(),
         })
@@ -322,19 +321,9 @@ fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes
     let default_font_size =
         SharedTextStyle::default().resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
 
-    let mut node = make(
-        NodeId(42),
-        TextOverflow::Clip,
-        padded_clip,
-        default_font_size,
-    );
+    let mut node = make(NodeId(42), padded_clip, default_font_size);
     assert_eq!(node.node_id(), NodeId(42), "inline node id round-trips");
     assert_eq!(node.clip(), padded_clip, "padded Q16 clip round-trips");
-    assert_eq!(
-        node.overflow(),
-        TextOverflow::Clip,
-        "inline overflow round-trips"
-    );
     assert_eq!(
         node.font_size(),
         default_font_size,
@@ -354,35 +343,19 @@ fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes
     node.set_node_id(large_id);
     assert_eq!(node.node_id(), large_id, "large node id spills cleanly");
 
-    let scaled = TextOverflow::ScaleDown {
-        min_font_size_sp: 9.5,
-    };
-    node.set_overflow(scaled);
-    assert_eq!(
-        node.overflow(),
-        scaled,
-        "ScaleDown min_font_size_sp round-trips"
-    );
-
     node.set_clip(None);
-    node.set_overflow(TextOverflow::Clip);
     node.set_node_id(NodeId(42));
     assert_eq!(
         node,
-        make(NodeId(42), TextOverflow::Clip, None, default_font_size),
+        make(NodeId(42), None, default_font_size),
         "clearing rare state restores canonical equality"
     );
 
-    let custom = make(NodeId(7), TextOverflow::Ellipsis, None, 21.5);
+    let custom = make(NodeId(7), None, 21.5);
     assert_eq!(
         custom.font_size(),
         21.5,
         "custom font size diverges from style cleanly"
-    );
-    assert_eq!(
-        custom.overflow(),
-        TextOverflow::Ellipsis,
-        "ellipsis overflow preserved"
     );
 }
 

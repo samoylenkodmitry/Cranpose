@@ -4,10 +4,7 @@
 
 use cranpose_core::NodeId;
 use cranpose_render_common::graph::TextPrimitiveNode;
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{AnnotatedString, FontStyle, FontWeight, SpanStyle, TextStyle, TextUnit},
-};
+use cranpose_ui::text::{AnnotatedString, FontStyle, FontWeight, SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{Color, Point, Rect};
 
 use crate::support;
@@ -36,7 +33,6 @@ fn text_at(text: &str, span: &SpanStyle, origin: Point) -> TextPrimitiveNode {
             render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
             text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(style)),
             font_size: 18.0,
-            overflow: TextLayoutOptions::default().overflow,
             clip: None,
             paint: Default::default(),
             layout: Default::default(),

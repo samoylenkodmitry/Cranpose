@@ -8,7 +8,6 @@ use cranpose_render_common::{
     layer_shadow::layer_shadow_geometry,
     scene_store::SceneStore,
 };
-use cranpose_ui::TextLayoutOptions;
 use cranpose_ui_graphics::{
     CornerRadii, DrawPrimitive, ImageBitmap, ImageSampling, LayerShape, RoundedCornerShape, Size,
 };
@@ -43,7 +42,6 @@ fn push_text_style_draws_for_test(
         layout: prepared.layout.clone(),
         text_style: text_style.clone().into(),
         font_size: 14.0,
-        overflow: TextLayoutOptions::default().overflow,
         clip,
         paint: Default::default(),
     });
@@ -124,7 +122,6 @@ fn snapped_text_leaf_root(animated: bool, translated_content_context: bool) -> L
                             .clone(),
                         text_style: Default::default(),
                         font_size: 14.0,
-                        overflow: TextLayoutOptions::default().overflow,
                         clip: None,
                         paint: Default::default(),
                     },

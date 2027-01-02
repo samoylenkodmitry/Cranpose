@@ -3,10 +3,7 @@ use cranpose_render_common::graph::{
     CachePolicy, DrawRunNode, LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase,
     ProjectiveTransform, RenderNode, TextPrimitiveNode,
 };
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{AnnotatedString, SpanStyle, TextStyle, TextUnit},
-};
+use cranpose_ui::text::{AnnotatedString, SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{
     BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, GraphicsLayer,
     ImageBitmap, ImageSampling, LayerShape, Point, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
@@ -419,7 +416,6 @@ fn label_in(text: &str, size: f32, rect: Rect, clip: Option<Rect>) -> RenderNode
                     style,
                 )),
                 font_size: size,
-                overflow: TextLayoutOptions::default().overflow,
                 clip,
                 paint: Default::default(),
                 layout: Default::default(),
@@ -1162,7 +1158,6 @@ fn text_shadow_node() -> RenderNode {
                     style,
                 )),
                 font_size: 18.0,
-                overflow: TextLayoutOptions::default().overflow,
                 clip: None,
                 paint: Default::default(),
                 layout: Default::default(),

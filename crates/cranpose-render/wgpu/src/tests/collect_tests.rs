@@ -1018,7 +1018,6 @@ fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, cranpose_ui::text::Sh
                 layout: Default::default(),
                 text_style: style.clone(),
                 font_size: 14.0,
-                overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                 clip: None,
                 paint: Default::default(),
             },

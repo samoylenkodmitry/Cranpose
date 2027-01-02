@@ -8,12 +8,9 @@ use cranpose_render_common::{
     image_compare::{image_difference_stats, normalize_rgba_region, sample_pixel},
 };
 use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{
-        AnnotatedString, FontStyle, FontWeight, SpanStyle, TextDecoration, TextDrawStyle,
-        TextStyle, TextUnit,
-    },
+use cranpose_ui::text::{
+    AnnotatedString, FontStyle, FontWeight, SpanStyle, TextDecoration, TextDrawStyle, TextStyle,
+    TextUnit,
 };
 use cranpose_ui_graphics::{
     BlendMode, Brush, Color, CompositingStrategy, DrawPrimitive, GraphicsLayer, ImageBitmap,
@@ -2806,7 +2803,6 @@ fn translation_only_wrapper_with_plain_text_only_fixture(wrapper_translation: Po
                         }),
                     ),
                     font_size: 16.0,
-                    overflow: TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),
@@ -3092,7 +3088,6 @@ fn translation_only_wrapper_with_text_style_fixture(
                         render_text: cranpose_ui::text::shared_plain_render_string("Text"),
                         text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                         font_size: 14.0,
-                        overflow: TextLayoutOptions::default().overflow,
                         clip: None,
                         paint: Default::default(),
                         layout: Default::default(),
@@ -3168,7 +3163,6 @@ fn translation_only_wrapper_with_multispan_showcase_text_fixture(
                         TextStyle::from_span_style(SpanStyle::default()),
                     ),
                     font_size: 16.0,
-                    overflow: TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),
@@ -3251,7 +3245,6 @@ fn showcase_card_wrapper(wrapper_translation: Point) -> LayerNode {
                             TextStyle::from_span_style(SpanStyle::default()),
                         ),
                         font_size: 16.0,
-                        overflow: TextLayoutOptions::default().overflow,
                         clip: None,
                         paint: Default::default(),
                         layout: Default::default(),
@@ -3321,7 +3314,6 @@ fn translation_only_wrapper_with_padded_multispan_showcase_text_fixture(
                         TextStyle::from_span_style(SpanStyle::default()),
                     ),
                     font_size: 16.0,
-                    overflow: TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),
@@ -3394,7 +3386,6 @@ fn gradient_stroke_text_fixture() -> LayerNode {
                         }),
                     ),
                     font_size: 20.0,
-                    overflow: TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),
