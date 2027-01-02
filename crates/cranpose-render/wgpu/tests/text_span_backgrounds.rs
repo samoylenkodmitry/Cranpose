@@ -3,10 +3,7 @@
 
 use cranpose_core::NodeId;
 use cranpose_render_common::graph::TextPrimitiveNode;
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{AnnotatedString, SpanStyle, TextStyle, TextUnit},
-};
+use cranpose_ui::text::{AnnotatedString, SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{Color, Rect};
 
 use crate::support;
@@ -47,7 +44,6 @@ fn a_spans_background_draws_in_a_text_of_a_plain_style() {
             render_text: std::sync::Arc::clone(text.render_string()),
             text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(style)),
             font_size: 18.0,
-            overflow: TextLayoutOptions::default().overflow,
             clip: None,
             paint: Default::default(),
             layout: Default::default(),

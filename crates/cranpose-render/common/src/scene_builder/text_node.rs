@@ -153,7 +153,6 @@ fn text_primitive_from_drawn(node_id: NodeId, drawn: DrawnText) -> TextPrimitive
         layout: drawn.layout,
         text_style: drawn.visual_style,
         font_size,
-        overflow: placement.overflow,
         clip: placement.clip,
         paint,
     })
@@ -210,7 +209,6 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &mut TextN
         drawn.render_text = text.text;
     }
     drawn.set_layout_rect_and_clip(text.layout, placement.rect, placement.clip);
-    drawn.set_overflow(placement.overflow);
     true
 }
 
@@ -218,7 +216,6 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &mut TextN
 struct TextPlacement {
     rect: Rect,
     clip: Option<Rect>,
-    overflow: TextOverflow,
 }
 
 impl TextPlacement {
@@ -227,7 +224,6 @@ impl TextPlacement {
     #[inline]
     fn of(text: &DrawnText) -> Self {
         let text_rect = text.rect;
-        let overflow = text.overflow;
         let pan = text
             .pan
             .as_ref()
@@ -253,13 +249,9 @@ impl TextPlacement {
                 || text.layout.did_overflow_width()
                 || text.layout.did_overflow_height()
         };
-        let clip = (pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
+        let clip = (pan.is_some() || (text.overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));
-        Self {
-            rect,
-            clip,
-            overflow,
-        }
+        Self { rect, clip }
     }
 }
 

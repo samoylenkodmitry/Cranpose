@@ -3,7 +3,7 @@ use cranpose_render_common::{
     graph::{DrawPrimitiveNode, PrimitiveNode, TextPrimitiveNode},
     scene_store::OverlayLayer,
 };
-use cranpose_ui::{TextLayoutOptions, TextOverflow, TextStyle};
+use cranpose_ui::{TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Point, Rect, Size, Stroke};
 
 use super::{InspectorAction, InspectorControl, InspectorMode, InspectorState};
@@ -97,7 +97,6 @@ impl Canvas {
                     layout: prepared.layout.clone(),
                     text_style: prepared.visual_style.clone(),
                     font_size,
-                    overflow: TextOverflow::Clip,
                     clip: Some(rect),
                     paint: Default::default(),
                 },

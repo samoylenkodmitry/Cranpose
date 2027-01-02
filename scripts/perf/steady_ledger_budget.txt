@@ -742,6 +742,13 @@ words-present    copied                     37878          2
 words-present    realloc_bytes               4186          0
 words-present    peak_malloc                39.00       1.00
 words-present    instructions           330446.43       0.00
+words-glow-present malloc                  69.10       0.02
+words-glow-present realloc                  0.52       0.00
+words-glow-present live                    15.03       1.10
+words-glow-present copied                  68317         42
+words-glow-present realloc_bytes            5260          0
+words-glow-present peak_malloc             78.00       7.00
+words-glow-present instructions        550082.00       0.00
 labels-present   malloc                    1240.05       0.02
 labels-present   realloc                      0.00       0.00
 labels-present   live                         0.00       1.20

@@ -61,7 +61,6 @@ pub(crate) fn text_graph(
                     layout: prepared.layout.clone(),
                     font_size: style.resolve_font_size(10.0),
                     text_style: SharedTextStyle::new(style),
-                    overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                     clip: Some(viewport),
                     paint: Default::default(),
                 },

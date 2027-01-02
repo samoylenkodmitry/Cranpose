@@ -9,7 +9,7 @@ use cranpose_render_common::graph::{
     LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode, TextPrimitiveNode,
     TextPrimitiveSpec,
 };
-use cranpose_ui::text::{AnnotatedString, SharedTextStyle, SpanStyle, TextLayoutOptions, TextUnit};
+use cranpose_ui::text::{AnnotatedString, SharedTextStyle, SpanStyle, TextUnit};
 use cranpose_ui_graphics::Rect;
 
 use crate::support::{
@@ -77,7 +77,6 @@ fn text_template(
         render_text: Arc::clone(AnnotatedString::from(text).render_string()),
         text_style: SharedTextStyle::new(TextStyle::from_span_style(style)),
         font_size: size,
-        overflow: TextLayoutOptions::default().overflow,
         clip: None,
         paint: Default::default(),
         layout: Default::default(),

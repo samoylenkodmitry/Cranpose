@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui::{
-    GraphicsLayer, ModifierNodeSlices, Rect, TextOverflow,
+    GraphicsLayer, ModifierNodeSlices, Rect,
     text::{RenderString, SharedTextStyle},
 };
 pub use cranpose_ui_graphics::transform::{FrontPolygon, ProjectiveTransform, quad_bounds};
@@ -109,24 +109,15 @@ pub struct DrawPrimitiveNode {
 }
 
 const TEXT_RECT_KIND_SHIFT: u32 = 25;
-const TEXT_OVERFLOW_SHIFT: u32 = 27;
-const TEXT_CLIP_KIND_SHIFT: u32 = 30;
+const TEXT_CLIP_KIND_SHIFT: u32 = 27;
 const TEXT_NODE_ID_MASK: u32 = (1 << 25) - 1;
 const TEXT_RECT_KIND_MASK: u32 = 0b11 << TEXT_RECT_KIND_SHIFT;
-const TEXT_OVERFLOW_MASK: u32 = 0b111 << TEXT_OVERFLOW_SHIFT;
 const TEXT_CLIP_KIND_MASK: u32 = 0b11 << TEXT_CLIP_KIND_SHIFT;
 const TEXT_NODE_ID_IN_RARE: u32 = TEXT_NODE_ID_MASK;
 
 const TEXT_RECT_ORIGIN: u32 = 0;
 const TEXT_RECT_INLINE_XY: u32 = 1;
 const TEXT_RECT_RARE: u32 = 2;
-
-const TEXT_OVERFLOW_CLIP: u32 = 0;
-const TEXT_OVERFLOW_ELLIPSIS: u32 = 1;
-const TEXT_OVERFLOW_VISIBLE: u32 = 2;
-const TEXT_OVERFLOW_START_ELLIPSIS: u32 = 3;
-const TEXT_OVERFLOW_MIDDLE_ELLIPSIS: u32 = 4;
-const TEXT_OVERFLOW_SCALE_DOWN: u32 = 5;
 
 const TEXT_CLIP_NONE: u32 = 0;
 const TEXT_CLIP_PADDED_WH: u32 = 1;
@@ -142,22 +133,8 @@ const TEXT_XY_SCALE: f32 = 80.0;
 struct TextPrimitiveRare {
     clip: Option<Rect>,
     custom_rect: Option<Rect>,
-    scale_down_min_sp: f32,
     overflow_node_id: Option<NodeId>,
     custom_font_size: Option<f32>,
-}
-
-fn encode_overflow(overflow: TextOverflow) -> (u32, f32) {
-    match overflow {
-        TextOverflow::Clip => (TEXT_OVERFLOW_CLIP, 0.0),
-        TextOverflow::Ellipsis => (TEXT_OVERFLOW_ELLIPSIS, 0.0),
-        TextOverflow::Visible => (TEXT_OVERFLOW_VISIBLE, 0.0),
-        TextOverflow::StartEllipsis => (TEXT_OVERFLOW_START_ELLIPSIS, 0.0),
-        TextOverflow::MiddleEllipsis => (TEXT_OVERFLOW_MIDDLE_ELLIPSIS, 0.0),
-        TextOverflow::ScaleDown { min_font_size_sp } => {
-            (TEXT_OVERFLOW_SCALE_DOWN, min_font_size_sp)
-        }
-    }
 }
 
 fn encode_node_id(node_id: NodeId) -> (u32, Option<NodeId>) {
@@ -259,8 +236,6 @@ pub struct TextPrimitiveSpec {
     pub text_style: SharedTextStyle,
     /// Resolved font size in logical pixels.
     pub font_size: f32,
-    /// How the text was laid out to handle text that does not fit.
-    pub overflow: TextOverflow,
     /// Rectangle that cuts the glyphs: the node's box when the layout overflows it and overflow
     /// is not visible, or when the text pans; `None` otherwise, as Compose cuts a text.
     pub clip: Option<Rect>,
@@ -285,17 +260,16 @@ pub struct TextPrimitiveNode {
     /// What a renderer reads of `text_style` and `render_text`'s spans to draw the
     /// glyphs, so that drawing a plain text does not load the style.
     pub paint: TextPaintCache,
-    // Rare overflow state (panned/custom rect, panned/non-Q16 clip, ScaleDown
-    // min size, >= 2^25-1 node id, or custom font size diverging from
-    // `text_style`): None for standard unpanned texts.
+    // Rare state (panned/custom rect, panned/non-Q16 clip, >= 2^25-1 node id,
+    // or custom font size diverging from `text_style`): None for standard
+    // unpanned texts.
     rare: Option<Box<TextPrimitiveRare>>,
     // Inline scaled pair: `[x, y]` in 1/80 px when `TEXT_RECT_INLINE_XY`
     // (unclipped padded text), or clip `[w, h]` in 1/16 px when clipped.
     xy_or_clip_wh: [u16; 2],
     // Bits 0..=24: `NodeId` (`TEXT_NODE_ID_IN_RARE` spills to `rare`).
     // Bits 25..=26: `TEXT_RECT_*` tag.
-    // Bits 27..=29: `TEXT_OVERFLOW_*` tag.
-    // Bits 30..=31: `TEXT_CLIP_*` tag.
+    // Bits 27..=28: `TEXT_CLIP_*` tag.
     node_id_and_tags: u32,
 }
 
@@ -317,7 +291,6 @@ impl From<TextPrimitiveSpec> for TextPrimitiveNode {
 impl TextPrimitiveNode {
     /// Constructs a text primitive from `spec`.
     pub fn new(spec: TextPrimitiveSpec) -> Self {
-        let (overflow_tag, scale_down_min_sp) = encode_overflow(spec.overflow);
         let (packed_node_id, overflow_node_id) = encode_node_id(spec.node_id);
         let (rect_kind, clip_kind, xy_or_clip_wh, custom_rect, rare_clip) =
             encode_rect_and_clip(spec.rect, &spec.layout, spec.clip);
@@ -335,14 +308,12 @@ impl TextPrimitiveNode {
         };
         let rare = (rare_clip.is_some()
             || custom_rect.is_some()
-            || overflow_tag == TEXT_OVERFLOW_SCALE_DOWN
             || overflow_node_id.is_some()
             || custom_font_size.is_some())
         .then(|| {
             Box::new(TextPrimitiveRare {
                 clip: rare_clip,
                 custom_rect,
-                scale_down_min_sp,
                 overflow_node_id,
                 custom_font_size,
             })
@@ -356,7 +327,6 @@ impl TextPrimitiveNode {
             xy_or_clip_wh,
             node_id_and_tags: packed_node_id
                 | (rect_kind << TEXT_RECT_KIND_SHIFT)
-                | (overflow_tag << TEXT_OVERFLOW_SHIFT)
                 | (clip_kind << TEXT_CLIP_KIND_SHIFT),
         }
     }
@@ -437,7 +407,6 @@ impl TextPrimitiveNode {
             self.rare = Some(Box::new(TextPrimitiveRare {
                 clip: rare_clip,
                 custom_rect,
-                scale_down_min_sp: 0.0,
                 overflow_node_id: None,
                 custom_font_size: None,
             }));
@@ -469,24 +438,6 @@ impl TextPrimitiveNode {
         }
         self.text_style
             .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE)
-    }
-
-    /// How the text was laid out to handle text that does not fit.
-    #[inline]
-    pub fn overflow(&self) -> TextOverflow {
-        match (self.node_id_and_tags & TEXT_OVERFLOW_MASK) >> TEXT_OVERFLOW_SHIFT {
-            TEXT_OVERFLOW_CLIP => TextOverflow::Clip,
-            TEXT_OVERFLOW_ELLIPSIS => TextOverflow::Ellipsis,
-            TEXT_OVERFLOW_VISIBLE => TextOverflow::Visible,
-            TEXT_OVERFLOW_START_ELLIPSIS => TextOverflow::StartEllipsis,
-            TEXT_OVERFLOW_MIDDLE_ELLIPSIS => TextOverflow::MiddleEllipsis,
-            _ => TextOverflow::ScaleDown {
-                min_font_size_sp: self
-                    .rare
-                    .as_deref()
-                    .map_or(0.0, |rare| rare.scale_down_min_sp),
-            },
-        }
     }
 
     /// Rectangle that cuts the glyphs, or `None` when the text is not clipped.
@@ -532,27 +483,7 @@ impl TextPrimitiveNode {
             self.rare = Some(Box::new(TextPrimitiveRare {
                 clip: None,
                 custom_rect: None,
-                scale_down_min_sp: 0.0,
                 overflow_node_id,
-                custom_font_size: None,
-            }));
-        }
-    }
-
-    /// Updates the overflow mode recorded on the text primitive.
-    pub fn set_overflow(&mut self, overflow: TextOverflow) {
-        let (overflow_tag, scale_down_min_sp) = encode_overflow(overflow);
-        self.node_id_and_tags =
-            (self.node_id_and_tags & !TEXT_OVERFLOW_MASK) | (overflow_tag << TEXT_OVERFLOW_SHIFT);
-        if let Some(rare) = self.rare.as_deref_mut() {
-            rare.scale_down_min_sp = scale_down_min_sp;
-            self.prune_rare_if_empty();
-        } else if overflow_tag == TEXT_OVERFLOW_SCALE_DOWN {
-            self.rare = Some(Box::new(TextPrimitiveRare {
-                clip: None,
-                custom_rect: None,
-                scale_down_min_sp,
-                overflow_node_id: None,
                 custom_font_size: None,
             }));
         }
@@ -562,8 +493,6 @@ impl TextPrimitiveNode {
         let keep = self.rare.as_deref().is_some_and(|rare| {
             rare.clip.is_some()
                 || rare.custom_rect.is_some()
-                || ((self.node_id_and_tags & TEXT_OVERFLOW_MASK) >> TEXT_OVERFLOW_SHIFT)
-                    == TEXT_OVERFLOW_SCALE_DOWN
                 || rare.overflow_node_id.is_some()
                 || rare.custom_font_size.is_some()
         });
@@ -584,21 +513,11 @@ impl TextPrimitiveNode {
     }
 
     /// Conservative bounds for the emitted glyphs and paint: the clip, or
-    /// the layout rectangle and wherever the ink of a glyph, a stroke's
-    /// included, reaches past it. Returns `None` when an unclipped layout or
-    /// style can draw beyond both: a visible overflow, a shadow of the style
-    /// or a span, or a baseline shift.
-    pub fn draw_bounds(&self) -> Option<Rect> {
-        if let Some(clip) = self.clip() {
-            return Some(clip);
-        }
-        if matches!(self.overflow(), TextOverflow::Visible) {
-            return None;
-        }
-        // The paint, kept in the node, tells this without loading the style.
-        let paint = self.paint();
-        (!paint.casts_shadow && paint.baseline_shift == 0.0)
-            .then(|| glyph_bounds(self.rect(), &self.layout, paint.spread))
+    /// the box of the laid-out text and wherever the ink of a glyph, a
+    /// stroke's included, or a shadow reaches past it.
+    pub fn draw_bounds(&self) -> Rect {
+        self.clip()
+            .unwrap_or_else(|| glyph_bounds(self.rect(), &self.layout, self.paint().spread))
     }
 
     /// Bounds for the glyphs of a text that draws nothing else, within
@@ -607,23 +526,20 @@ impl TextPrimitiveNode {
     /// ([`cranpose_text::TextLayout::outline_box`]). A glyph rounds its
     /// origin to a whole device pixel and covers the pixels its outline's
     /// edge crosses, so a renderer that tests pixels against these bounds
-    /// grows them by two device pixels. Returns `None` where
-    /// [`Self::draw_bounds`] does, for a text that draws a background or a
-    /// decoration, for a layout without an outline box, and for glyphs the
-    /// clip cuts whole.
+    /// grows them by two device pixels. Returns `None` for a text that draws
+    /// a background or a decoration, for a layout without an outline box, and
+    /// for glyphs the clip cuts whole.
     pub fn ink_bounds(&self) -> Option<Rect> {
-        let bounds = self.draw_bounds()?;
         let paint = self.paint();
         if !paint.glyphs_only {
             return None;
         }
-        outline_bounds(self.rect(), &self.layout, paint.spread)?.intersect(bounds)
+        outline_bounds(self.rect(), &self.layout, paint.spread)?.intersect(self.draw_bounds())
     }
 
     #[cfg(feature = "window-damage")]
     pub(crate) fn draws_within(&self, bounds: Rect) -> bool {
-        self.draw_bounds()
-            .is_some_and(|drawn| rect_within(drawn, bounds))
+        rect_within(self.draw_bounds(), bounds)
     }
 }
 

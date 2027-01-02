@@ -200,6 +200,7 @@ struct Launch {
     charts: screens::charts::ChartsLoad,
     article: screens::article::ArticleLoad,
     paragraph: screens::paragraph::ParagraphLoad,
+    words: screens::words::WordsLoad,
     flings: screens::flings::FlingLoad,
     workspace: screens::workspace::WorkspaceMode,
     gauntlet: screens::gauntlet::GauntletLoad,
@@ -251,6 +252,10 @@ impl Launch {
             paragraph: screens::paragraph::ParagraphLoad {
                 words: count("words", 1800),
                 size_sp: args.float("size").unwrap_or(10.0),
+            },
+            words: screens::words::WordsLoad {
+                words: count("words", 1800),
+                glow: args.boolean("glow").unwrap_or(false),
             },
             flings: screens::flings::FlingLoad {
                 kind: screens::flings::FlingKind::from_name(args.string("mode").unwrap_or("grid")),
@@ -366,7 +371,7 @@ fn ScenarioScreen(launch: Launch) {
             };
             screens::labels::LabelsScreen(launch.rows, launch.columns, cell);
         }
-        Scenario::Words => screens::words::WordsScreen(launch.paragraph.words),
+        Scenario::Words => screens::words::WordsScreen(launch.words),
         Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
         Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
         Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
