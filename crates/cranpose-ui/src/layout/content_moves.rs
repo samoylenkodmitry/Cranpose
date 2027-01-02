@@ -6,7 +6,6 @@
 use std::rc::Rc;
 
 use cranpose_core::{MemoryApplier, NodeError, NodeId};
-use cranpose_ui_layout::Constraints;
 
 use super::{LayoutBuilderState, MeasuredNode, live_layout_node::live_layout_node};
 use crate::widgets::nodes::{LayoutNode, LayoutParts, NodeCache, PolicyAnswer};
@@ -50,20 +49,19 @@ impl LayoutBuilderState {
             .is_ok()
     }
 
-    // Runs the modifiers of a node whose content moves, at the constraints of
-    // its last measure. `None` when it has to measure.
+    // Runs the modifiers of a node whose content moves, at the constraints that
+    // it measured with. `None` when it has to measure.
     #[cold]
     #[inline(never)]
     pub(super) fn place_content_again(
         self: &Rc<Self>,
-        (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        constraints: Constraints,
+        node_id: NodeId,
+        parts: &Rc<LayoutParts>,
     ) -> Result<Option<MeasuredNode>, NodeError> {
         let cache = parts.cache();
-        if cache.measured_constraints() != Some(constraints) {
-            return Ok(None);
-        }
-        let Some(answer) = cache.policy_answer() else {
+        let (Some(constraints), Some(answer)) =
+            (cache.measured_constraints(), cache.policy_answer())
+        else {
             return Ok(None);
         };
         let runtime_state = parts.runtime_state().borrow();

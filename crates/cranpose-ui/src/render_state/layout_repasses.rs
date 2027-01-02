@@ -12,6 +12,16 @@ use super::{
     reason = "the nodes that wait for a layout pass"
 )]
 impl AppContext {
+    /// Appends the nodes that wait for a layout repass and measure in it,
+    /// sorted, to `nodes`. A node whose content alone moves, as a scrolled
+    /// one, is not named: the pass notes its geometry if it moved.
+    pub fn pending_layout_repass_nodes_into(&self, nodes: &mut Vec<NodeId>) {
+        self.state
+            .layout_repasses
+            .borrow()
+            .append_measured_sorted(nodes);
+    }
+
     pub(crate) fn take_layout_repass_nodes(&self) -> Vec<NodeId> {
         self.state.layout_repasses.borrow_mut().take_dirty_nodes()
     }

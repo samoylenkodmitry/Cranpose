@@ -51,7 +51,10 @@ pub(super) struct PlacedChild {
 
 #[derive(Default)]
 pub(super) struct TranslateChildrenScratch {
+    // Empty for children taken as they are.
     pub(super) placed_fresh: Vec<PlacedChild>,
+    // Whether the step takes the children as they are, none of them read.
+    pub(super) left: bool,
     // Whether a child of `placed_fresh` enters or is a kept label that takes
     // its text again: slices the store has not seen.
     pub(super) fresh_slices: bool,
@@ -80,6 +83,7 @@ impl TranslateChildrenScratch {
     // Takes the children of a container as they are, none of them read.
     pub(super) fn leave(&mut self) {
         self.placed_fresh.clear();
+        self.left = true;
         self.fresh_slices = false;
         self.in_order = true;
         self.may_demote = false;
@@ -98,6 +102,7 @@ impl TranslateChildrenScratch {
         fresh_children: SnapshotChildren<'_>,
         dirty_nodes: &mut DirtyNodes,
     ) -> Option<()> {
+        self.left = false;
         let mut layouts = applier.typed_nodes::<LayoutNode>();
         let mut walk = held.in_range(children_range).peekable();
         let mut fresh_slices = false;

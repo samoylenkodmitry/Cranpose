@@ -59,6 +59,19 @@ impl DirtyNodeSet<LayoutRepass> {
         self.nodes.clear_for(self.nodes.len());
         measured
     }
+
+    // Appends the nodes that measure again, sorted, to `nodes`; they stay in
+    // the set.
+    pub(super) fn append_measured_sorted(&self, nodes: &mut Vec<NodeId>) {
+        let start = nodes.len();
+        nodes.extend(
+            self.nodes
+                .places()
+                .map(|place| self.nodes.at(place))
+                .filter_map(|(node, repass)| (*repass == LayoutRepass::Measure).then_some(node)),
+        );
+        nodes[start..].sort_unstable();
+    }
 }
 
 #[expect(

@@ -175,7 +175,7 @@ impl LayoutBuilderState {
         }
         if self.places_content_again(node_id) {
             return if kept_for == KeptFor::Held {
-                self.place_content_again((node_id, &parts), constraints)
+                self.place_content_again(node_id, &parts)
             } else {
                 Ok(None)
             };

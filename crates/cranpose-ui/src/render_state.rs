@@ -396,11 +396,6 @@ impl AppContext {
         self.state.layout_repasses.borrow_mut().has_pending_repass()
     }
 
-    /// Appends the nodes waiting for a layout repass, sorted, to `nodes`.
-    pub fn pending_layout_repass_nodes_into(&self, nodes: &mut Vec<NodeId>) {
-        self.state.layout_repasses.borrow().append_sorted(nodes);
-    }
-
     /// Whether a measure repass waits, as [`has_pending_measure_repasses`]
     /// says in the current context.
     pub fn has_pending_measure_repasses(&self) -> bool {

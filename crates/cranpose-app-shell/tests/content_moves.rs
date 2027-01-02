@@ -19,13 +19,15 @@ use cranpose_ui::{
     LayoutModifierMeasureResult, Measurable, Modifier, Row, RowSpec, ScrollState, SemanticsNode,
     rememberScrollState, schedule_layout_repass,
 };
-use cranpose_ui_graphics::Size;
+use cranpose_ui_graphics::{Color, GraphicsLayer, Size};
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, Measurables, MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
 
 mod support;
 use support::{CheckingRenderer, SceneChecks, checking_shell};
+
+const GREY: Color = Color(0.5, 0.5, 0.5, 1.0);
 
 // What the screen is at: two scrolls and a height that a part of it follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,7 +293,7 @@ impl ModifierNodeElement for BaselineAt40 {
 fn Labels(count: usize, width: f32, height: f32) {
     for _ in 0..count {
         Layout(
-            Modifier::empty().clickable(|_| {}),
+            Modifier::empty().background(GREY).clickable(|_| {}),
             Label { width, height },
             || {},
         );
@@ -337,6 +339,43 @@ impl MeasurePolicy for ShownOver25 {
     }
 }
 
+// Labels in layers of their own: turned, moved, and in a container.
+#[composable]
+fn Layers() {
+    let label = Label {
+        width: 40.0,
+        height: 20.0,
+    };
+    let turned = GraphicsLayer {
+        rotation_z: 20.0,
+        scale_x: 1.5,
+        ..GraphicsLayer::default()
+    };
+    let moved = GraphicsLayer {
+        translation_x: 3.0,
+        translation_y: 2.5,
+        alpha: 0.5,
+        ..GraphicsLayer::default()
+    };
+    for layer in [turned, moved] {
+        let inner = label.clone();
+        Box(
+            Modifier::empty()
+                .graphics_layer_value(layer)
+                .background(GREY),
+            BoxSpec::default(),
+            move || {
+                Layout(Modifier::empty().background(GREY), inner.clone(), || {});
+            },
+        );
+    }
+    Column(
+        Modifier::empty().background(GREY),
+        ColumnSpec::default(),
+        || Labels(2, 30.0, 10.0),
+    );
+}
+
 // The third label follows the height of the screen, and one more comes over
 // 45.
 #[composable]
@@ -346,6 +385,7 @@ fn Rows(height: MutableState<f32>) {
     if height.get() > 45.0 {
         Labels(1, 80.0, 12.0);
     }
+    Layers();
     Labels(12, 60.0, 30.0);
 }
 
@@ -361,7 +401,11 @@ fn Scrolled(scroll: ScrollState) {
             .fill_max_size()
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
-        || Labels(14, 60.0, 30.0),
+        || {
+            Labels(7, 60.0, 30.0);
+            Layers();
+            Labels(7, 60.0, 30.0);
+        },
     );
 }
 
@@ -565,7 +609,9 @@ fn a_scrolled_layout_is_the_one_a_new_composition_has_there() {
         at(61.0, 20.0, 24.0),
         at(30.0, 5.0, 24.0),
         at(30.0, 5.0, 40.0),
+        // A scroll in the frame that hides what scrolls, then no scroll.
         at(33.0, 5.0, 24.0),
+        at(33.0, 5.0, 40.0),
         // Past the end.
         at(9000.0, 9000.0, 24.0),
         at(9000.0, 9000.0, 60.0),
@@ -698,6 +744,8 @@ impl MeasurePolicy for Told {
 enum Asks {
     ScrollThenMeasure,
     MeasureThenScroll,
+    MeasureAndHide,
+    ScrollAndShow,
 }
 
 #[composable]
@@ -712,9 +760,17 @@ fn ToldScreen(
         width: 120.0,
         height: 100.0,
     });
-    let node = Layout(whole.vertical_scroll(scroll, false), told, || {
-        Labels(1, 60.0, 30.0);
+    let shown = rememberMutableStateOf(|| 30.0);
+    let node = Rc::new(Cell::new(None));
+    let found = Rc::clone(&node);
+    Layout(Modifier::empty(), ShownOver25(shown), move || {
+        found.set(Some(Layout(
+            whole.clone().vertical_scroll(scroll, false),
+            told.clone(),
+            || Labels(1, 60.0, 30.0),
+        )));
     });
+    let node = node.get().expect("the layout is composed");
     let asks = asks.get();
     SideEffect(move || match asks {
         Some((Asks::ScrollThenMeasure, to)) => {
@@ -725,12 +781,20 @@ fn ToldScreen(
             schedule_layout_repass(node);
             scroll.scroll_to(to);
         }
+        Some((Asks::MeasureAndHide, _)) => {
+            schedule_layout_repass(node);
+            shown.set(0.0);
+        }
+        Some((Asks::ScrollAndShow, to)) => {
+            scroll.scroll_to(to);
+            shown.set(30.0);
+        }
         None => {}
     });
 }
 
 #[test]
-fn a_measure_asked_for_in_the_frame_of_a_scroll_runs() {
+fn a_scroll_takes_no_measure_away() {
     for order in [Asks::ScrollThenMeasure, Asks::MeasureThenScroll] {
         let told = Told(Rc::new(Cell::new(300.0)));
         let scroll = Rc::new(Cell::new(None));
@@ -757,5 +821,15 @@ fn a_measure_asked_for_in_the_frame_of_a_scroll_runs() {
                 "{order:?} at the height {height}"
             );
         }
+        // No measure reaches the layout in the frame that asks for it.
+        told.0.set(700.0);
+        for asks in [Asks::MeasureAndHide, Asks::ScrollAndShow] {
+            ask.set(Some((asks, 52.0)));
+            shell.update();
+        }
+        assert_eq!(
+            (scroll.value_non_reactive(), scroll.max_value()),
+            (52.0, 600.0)
+        );
     }
 }
