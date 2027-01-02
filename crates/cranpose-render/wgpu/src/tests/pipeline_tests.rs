@@ -76,7 +76,6 @@ fn text_node(
         layout: prepared.layout.clone(),
         text_style: SharedTextStyle::new(text_style.clone()),
         font_size,
-        overflow: layout_options.overflow,
         clip: None,
         paint: Default::default(),
     })

@@ -5,10 +5,7 @@ use cranpose_render_common::graph::{
     DrawRunNode, LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase, ProjectiveTransform,
     RenderNode, TextPrimitiveNode,
 };
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{AnnotatedString, SpanStyle, TextStyle, TextUnit},
-};
+use cranpose_ui::text::{AnnotatedString, SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{
     Color, CompositingStrategy, DrawPrimitive, DrawTextStyle, GraphicsLayer, Rect, TextPrimitive,
 };
@@ -59,7 +56,6 @@ fn hidden_text_at(rect: Rect, clip: Option<Rect>) -> RenderNode {
                     },
                 )),
                 font_size: 18.0,
-                overflow: TextLayoutOptions::default().overflow,
                 clip,
                 paint: Default::default(),
                 layout: Default::default(),

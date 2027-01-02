@@ -2,7 +2,7 @@
 
 use cranpose_core::NodeId;
 use cranpose_ui::{
-    TextOverflow, TextStyle,
+    TextStyle,
     text::{ParagraphStyle, SpanStyle, TextAlign, TextDecoration, TextUnit},
 };
 use cranpose_ui_graphics::{Brush, Color, Point, Rect};
@@ -54,7 +54,6 @@ pub(super) fn gradient_decorations_fixture() -> RenderFixture {
         layout: prepared.layout.clone(),
         text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
         font_size: 40.0,
-        overflow: TextOverflow::Clip,
         clip: None,
         paint: Default::default(),
     });

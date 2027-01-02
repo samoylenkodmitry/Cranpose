@@ -7,10 +7,7 @@ use cranpose_render_common::{
     image_compare::image_difference_stats,
 };
 use cranpose_render_wgpu::CapturedFrame;
-use cranpose_ui::{
-    TextLayoutOptions,
-    text::{SpanStyle, TextStyle, TextUnit},
-};
+use cranpose_ui::text::{SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{
     BlendMode, Brush, Color, CompositingStrategy, DrawPrimitive, GraphicsLayer, ImageBitmap,
     ImageSampling, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader, ShadowPrimitive,
@@ -86,7 +83,6 @@ fn straddling_page() -> Vec<RenderNode> {
                     render_text: cranpose_ui::text::shared_plain_render_string("Straddle"),
                     text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                     font_size: 18.0,
-                    overflow: TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),

@@ -6,7 +6,7 @@ use cranpose_render_common::{
         ProjectiveTransform, RenderNode, TextPrimitiveNode,
     },
 };
-use cranpose_ui::{TextLayoutOptions, TextStyle, text::SpanStyle};
+use cranpose_ui::{TextStyle, text::SpanStyle};
 use cranpose_ui_graphics::{Brush, Color, DrawPlacement, Rect, RenderEffect};
 
 use crate::support;
@@ -441,7 +441,6 @@ fn text_layer(node_id: NodeId, x: f32, y: f32, text_value: &str) -> LayerNode {
                     },
                 )),
                 font_size: 14.0,
-                overflow: TextLayoutOptions::default().overflow,
                 clip: None,
                 paint: Default::default(),
                 layout: Default::default(),

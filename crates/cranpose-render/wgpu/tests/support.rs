@@ -1563,7 +1563,6 @@ pub(crate) fn text_node_in(
                     render_text: cranpose_ui::text::shared_plain_render_string(text),
                     text_style: cranpose_ui::text::SharedTextStyle::new(style),
                     font_size,
-                    overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                     clip: None,
                     paint: Default::default(),
                     layout: Default::default(),

@@ -89,7 +89,6 @@ pub fn build_fps_overlay(
                     font_size: overlay
                         .visual_style
                         .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE),
-                    overflow: cranpose_ui::TextOverflow::Clip,
                     clip: None,
                     paint: Default::default(),
                 },

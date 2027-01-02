@@ -119,7 +119,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from app_size import artifact_bytes
+from app_size import artifact_files
 from browser import FIRST_FRAME_READER_VERSION, PAGE_FILES
 import cpu_counters
 import desktop
@@ -195,27 +195,43 @@ def install_source(name):
     return executable
 
 
-def app_bytes(name):
-    """Logical bytes in `name`'s Linux build and the loose resources supplied
-    to it, measured before any leg runs."""
+def app_files(name):
+    """The files of `name`'s Linux build and the loose resources supplied to it."""
     if name != 'web':
         executable = Path(APPS[name][0])
         if not executable.exists() and not shutil.which(str(executable)):
             raise FileNotFoundError(executable)
     if name == 'makepad':
         executable = Path(APPS[name][0])
-        size = artifact_bytes(executable)
         resources = executable.parent / 'makepad'
-        if resources.is_dir():
-            size += artifact_bytes(resources)
-        return size
-    size = sum(file.stat().st_size for file in desktop.FONTS.glob('*.ttf'))
-    size += sum((desktop.CHAT_ASSETS / file).stat().st_size for file in ('spin.gif', 'progress.svg'))
+        return artifact_files(executable) + (artifact_files(resources) if resources.is_dir() else [])
+    files = [*desktop.FONTS.glob('*.ttf'), *(desktop.CHAT_ASSETS / file for file in ('spin.gif', 'progress.svg'))]
     if name in PAGE_APPS:
-        size += artifact_bytes(HERE / 'web-app/www')
+        files += artifact_files(HERE / 'web-app/www')
     if name != 'web':
-        size += artifact_bytes(install_source(name))
-    return size
+        files += artifact_files(install_source(name))
+    return files
+
+
+def app_bytes(name):
+    """Logical bytes in `app_files`, measured before any leg runs."""
+    return sum(file.stat().st_size for file in app_files(name))
+
+
+def read_app_files(name):
+    """Reads `app_files` into the page cache, where an install leaves the
+    files it writes. Without it an app that had not run for a while read its
+    program from the disk within its first start, and the repeat of a start
+    that the disk disturbed did not."""
+    try:
+        files = app_files(name)
+    except FileNotFoundError:
+        # The app's leg tells why it is not built.
+        return
+    for file in files:
+        with file.open('rb', buffering=0) as content:
+            while content.read(MB):
+                pass
 
 
 def measured_sizes(apps):
@@ -1574,6 +1590,7 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
             clear_app_state()
             shutil.rmtree(home, ignore_errors=True)
             home.mkdir(parents=True)
+            read_app_files(name)
         try:
             leg = measure(name, args, server, stage, f'{label}-{attempt + 1}', home)
         except (RuntimeError, OSError, subprocess.SubprocessError) as failure:
