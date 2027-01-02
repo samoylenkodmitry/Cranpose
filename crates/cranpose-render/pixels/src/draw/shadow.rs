@@ -72,7 +72,7 @@ pub(super) fn draw_shadow<P: Pixel>(
     let mut flat_paint: Option<FlatPaint<P>> = None;
     for start in (bounds.min_x..bounds.max_x).step_by(band) {
         let end = bounds.max_x.min(start + band as i32);
-        let len = (end - start) as usize;
+        let len = end.abs_diff(start) as usize;
         let mut computed = None;
         let mut flat = FlatRun::EMPTY;
         for py in bounds.min_y..bounds.max_y {

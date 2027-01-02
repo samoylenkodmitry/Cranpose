@@ -351,7 +351,8 @@ fn rows_and_columns_alike_take_one_coverage() {
         let covering = ShadowCoverage::new(*shadow, ShadowRamp::Elevation);
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
         let first = shadow.bounds.x.floor() as i32;
-        let len = ((shadow.bounds.x + shadow.bounds.width).ceil() as i32 - first) as usize;
+        let end = (shadow.bounds.x + shadow.bounds.width).ceil() as i32;
+        let len = end.abs_diff(first) as usize;
         for &y in &rows {
             if let Some(most) = covering.most_beside() {
                 // Panics where more pixels than announced lie beside the run.
