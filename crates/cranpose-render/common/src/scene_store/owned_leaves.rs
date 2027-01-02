@@ -11,6 +11,7 @@ use cranpose_ui::{Point, Rect, Size};
 use super::{
     Item, RecordEvent, RecordKind, SceneStore, Span, SpanPool, node_records::LookupTarget,
 };
+use crate::graph::TextPrimitiveNode;
 
 const LEN_MASK: u16 = 0x3FFF;
 const PIXEL_SENSITIVE_BIT: u16 = 1 << 14;
@@ -361,6 +362,26 @@ impl OwnedLeaves {
     reason = "owned leaf storage lives in its own module to keep store.rs concise"
 )]
 impl SceneStore {
+    // Snapshots `parent`'s own-draw marks before an edit of its owned leaf
+    // `slot` alone, which spares the update's end a look at its other draws.
+    #[inline]
+    fn prepare_leaf_redraw(&mut self, _parent: RecordId, _slot: usize) {
+        #[cfg(feature = "window-damage")]
+        super::own_marks::ensure_leaf_baseline(self, _parent, _slot);
+    }
+
+    // The text of `item`, which the owned leaf `slot` of `parent` draws.
+    #[inline]
+    pub(crate) fn leaf_text_mut(
+        &mut self,
+        parent: RecordId,
+        slot: usize,
+        item: Item,
+    ) -> &mut TextPrimitiveNode {
+        self.prepare_leaf_redraw(parent, slot);
+        &mut self.texts[item.index()]
+    }
+
     // Locates `node`: either its own record row or a generation-checked slot in
     // its parent record's owned-leaf span.
     #[inline]
@@ -455,6 +476,8 @@ impl SceneStore {
                 leaf.node_id(),
             );
         }
+        #[cfg(feature = "window-damage")]
+        self.tree[parent.index()].states.invalidate_own();
         super::facts::forget_own(self, parent.index());
     }
 
@@ -529,7 +552,13 @@ impl SceneStore {
 
     // Updates metadata of one owned leaf in place without changing slot layout.
     pub(crate) fn update_owned_leaf(&mut self, parent: RecordId, slot: usize, leaf: OwnedLeaf) {
-        self.prepare_own_redraw(parent);
+        self.prepare_leaf_redraw(parent, slot);
+        self.owned_leaves.update_slot(parent, slot, leaf);
+    }
+
+    // Updates the metadata of an owned leaf whose text [`Self::leaf_text_mut`]
+    // handed out just before.
+    pub(crate) fn update_retexted_leaf(&mut self, parent: RecordId, slot: usize, leaf: OwnedLeaf) {
         self.owned_leaves.update_slot(parent, slot, leaf);
     }
 
@@ -560,7 +589,7 @@ impl SceneStore {
         new_items: &[Item],
         new_leaf: OwnedLeaf,
     ) {
-        self.prepare_own_redraw(parent);
+        self.prepare_leaf_redraw(parent, slot);
         let range = self.owned_leaves.slice(parent)[slot].item_range();
         debug_assert_eq!(
             range.len(),

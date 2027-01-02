@@ -2,7 +2,7 @@
 // record areas to whole target pixels.
 
 use cranpose_render_common::scene_store::BLUR_PIXEL_SLACK;
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Point, Rect, Size};
 
 use super::TargetSetting;
 use crate::frame::{DamageRects, DeviceRect, MAX_DAMAGE_RECTS};
@@ -64,6 +64,42 @@ impl PixelGrid {
             width_u16,
             height_u16,
         }
+    }
+
+    // The edges around the rects that may have a box in `area` once `slack`
+    // widens them, in a space whose origin is at `place` in the root's space.
+    // A pixel more on each side takes the rounding of the numbers.
+    pub(super) fn edges_around(self, area: PixelBox, slack: f32, place: Point) -> Edges {
+        let past = self.margin + 1.0;
+        let low = |pixel: u16| (f32::from(pixel) - past) / self.scale - slack;
+        let high = |pixel: u16| (f32::from(pixel) + past) / self.scale + slack;
+        Edges {
+            left: low(area.x0) - place.x,
+            top: low(area.y0) - place.y,
+            right: high(area.x1) - place.x,
+            bottom: high(area.y1) - place.y,
+        }
+    }
+}
+
+// The edges of an area in logical units.
+#[derive(Clone, Copy)]
+pub(super) struct Edges {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Edges {
+    // Whether the rect of `size` at `origin` lies outside. One branch takes the
+    // four comparisons, which no branch predictor tells apart.
+    #[inline]
+    pub(super) fn leave_out(self, origin: Point, size: Size) -> bool {
+        (origin.x + size.width < self.left)
+            | (origin.y + size.height < self.top)
+            | (origin.x > self.right)
+            | (origin.y > self.bottom)
     }
 }
 
@@ -229,6 +265,18 @@ impl LaneLimits {
         Self(lanes(x1, y1, MOST_PIXEL - x0, MOST_PIXEL - y0))
     }
 
+    // The box that the limits are of.
+    fn area(self) -> PixelBox {
+        let [x1, y1, x0, y0] = [0, 16, 32, 48]
+            .map(|shift| u16::try_from(self.0 >> shift & 0xffff).expect("a lane has sixteen bits"));
+        PixelBox {
+            x0: MOST_PIXEL - x0,
+            y0: MOST_PIXEL - y0,
+            x1,
+            y1,
+        }
+    }
+
     #[inline]
     fn overlaps(self, topped: ToppedLanes) -> bool {
         topped.0.wrapping_sub(self.0) & TOP_BITS == 0
@@ -335,6 +383,11 @@ pub(super) struct NearParts<'a> {
 }
 
 impl NearParts<'_> {
+    // The box around the parts, or around the whole region's.
+    pub(super) fn union(&self) -> PixelBox {
+        self.union.area()
+    }
+
     #[inline]
     pub(super) fn meet(&self, pixels: PixelBox) -> bool {
         let lanes = ToppedLanes::of(pixels);

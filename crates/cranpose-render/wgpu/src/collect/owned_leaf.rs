@@ -18,6 +18,7 @@ use super::{
 use crate::{
     scene::{ContentContext, RunDraw, SnapAnchor, TextDraw},
     scenes::{SceneBank, SceneWriter},
+    target_state::LeafCull,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +137,35 @@ fn push_leaf_items(
     }
 }
 
+// From how many leaves of a record on a culled walk tests each against the
+// changed region: a few leaves do not pay for the test.
+pub(super) const MANY_LEAVES: usize = 4;
+
+// Collects the leaves of `owned` from `cursor` on whose items follow one
+// another from `position` on, and leaves out those that `cull` does. Returns
+// the cursor and the position after them. A culled walk asks for no
+// pixel-sensitive content.
+#[inline(never)]
+pub(super) fn collect_near_leaves(
+    layer: LayerRef<'_>,
+    (owned, mut cursor, mut position): (&[OwnedLeaf], usize, usize),
+    (content_offset, raw_items): (Point, &[Item]),
+    (context, snap, cull): (&WalkContext<'_>, LeafSnap, &LeafCull<'_>),
+    out: &mut SceneWriter<'_, '_>,
+) -> (usize, usize) {
+    while let Some(leaf) = owned.get(cursor)
+        && leaf.item_start() == position
+    {
+        cursor += 1;
+        position += leaf.item_len();
+        if !cull.leaves_out(leaf) {
+            let content = (content_offset, raw_items);
+            collect_owned_leaf(layer, *leaf, content, (context, snap), out);
+        }
+    }
+    (cursor, position)
+}
+
 #[inline(never)]
 pub(super) fn collect_owned_leaf(
     layer: LayerRef<'_>,
@@ -174,6 +204,30 @@ pub(super) fn collect_owned_leaf(
     });
     push_leaf_items(out.bank(), layer, slice, leaf_bounds, child_context, anchor);
     wants_pixel_sensitive
+}
+
+// Collects the leaves of `owned` from `leaf_cursor` on, whose items follow all
+// other items of `layer`.
+#[inline(never)]
+pub(super) fn collect_trailing_leaves(
+    layer: LayerRef<'_>,
+    owned: &[OwnedLeaf],
+    raw_items: &[Item],
+    content_offset: Point,
+    (child_context, snap, leaf_cursor): (&WalkContext<'_>, LeafSnap, usize),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let mut pixel_sensitive = false;
+    for &leaf in &owned[leaf_cursor..] {
+        pixel_sensitive |= collect_owned_leaf(
+            layer,
+            leaf,
+            (content_offset, raw_items),
+            (child_context, snap),
+            out,
+        );
+    }
+    pixel_sensitive
 }
 
 // Collects `inline`, a node drawn in its parent's layer, under `context`,

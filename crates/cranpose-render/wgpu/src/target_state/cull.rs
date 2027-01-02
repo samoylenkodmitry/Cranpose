@@ -2,10 +2,14 @@
 // last drew its records in.
 
 use cranpose_core::RecordId;
-use cranpose_render_common::scene_store::{Item, SceneStore};
+use cranpose_render_common::{
+    graph::CONTAINED_DRAW_SLACK,
+    scene_store::{Item, OwnedLeaf, SceneStore},
+};
+use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
-    pixel_box::{NearParts, PixelRegion, marked},
+    pixel_box::{Edges, NearParts, PixelBox, PixelGrid, PixelRegion, marked},
     shown::Shown,
 };
 
@@ -31,9 +35,57 @@ pub(crate) struct Cull<'a> {
     pub(super) shown: &'a [Shown],
     pub(super) marks: &'a [u32],
     pub(super) stamp: u32,
+    pub(super) grid: PixelGrid,
+}
+
+// What a walk leaves out of the leaves that one record draws itself.
+pub(crate) struct LeafCull<'a> {
+    region: NearParts<'a>,
+    grid: PixelGrid,
+    // Where the space that holds the leaves has its origin in the root's.
+    place: Point,
+    // No leaf whose bounds lie outside of it, in that space, meets a part.
+    around: Edges,
+}
+
+impl LeafCull<'_> {
+    // Whether what `leaf` draws lies outside the region. Most leaves of a
+    // large record lie far from every part, which four comparisons tell.
+    #[inline]
+    pub(crate) fn leaves_out(&self, leaf: &OwnedLeaf) -> bool {
+        leaf.draws_within_bounds()
+            && (self.around.leave_out(leaf.origin(), leaf.size()) || self.meets_none(leaf))
+    }
+
+    // A record's area on the screen has the same margin.
+    #[inline(never)]
+    fn meets_none(&self, leaf: &OwnedLeaf) -> bool {
+        let (origin, size) = (leaf.origin(), leaf.size());
+        let bounds = Rect {
+            x: origin.x + self.place.x - CONTAINED_DRAW_SLACK,
+            y: origin.y + self.place.y - CONTAINED_DRAW_SLACK,
+            width: size.width + CONTAINED_DRAW_SLACK * 2.0,
+            height: size.height + CONTAINED_DRAW_SLACK * 2.0,
+        };
+        PixelBox::of(bounds, self.grid).is_none_or(|pixels| !self.region.meet(pixels))
+    }
 }
 
 impl Cull<'_> {
+    // What to leave out of the leaves that a record draws itself, which lie in
+    // a space whose origin is at `place` in the root's space.
+    pub(crate) fn leaf_cull(&self, place: Point) -> LeafCull<'_> {
+        let region = self.region.all();
+        LeafCull {
+            around: self
+                .grid
+                .edges_around(region.union(), CONTAINED_DRAW_SLACK, place),
+            region,
+            grid: self.grid,
+            place,
+        }
+    }
+
     // How a culled walk steps into the record `id`: `None` to skip,
     // `Some(Some(self))` to cull beneath it, `Some(None)` to walk the whole
     // subtree unculled.

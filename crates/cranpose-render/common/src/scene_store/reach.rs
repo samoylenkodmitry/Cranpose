@@ -186,12 +186,10 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
     let span = store.tree[index].items;
     let content_offset = store.content_offset(id);
     let has_owned = !store.owned_leaves(id).is_empty();
-    let shift_owned = content_offset != Point::default() && has_owned;
-    let own_valid = !shift_owned && store.tree[index].states.own_valid();
-    let has_marks = !shift_owned
-        && store.tree[index]
-            .flags
-            .contains(RecordFlags::OWN_MARKS_HELD);
+    let own_valid = store.tree[index].states.own_valid();
+    let has_marks = store.tree[index]
+        .flags
+        .contains(RecordFlags::OWN_MARKS_HELD);
     let mut own = if own_valid {
         stored_own_reach(store, id)
     } else {
