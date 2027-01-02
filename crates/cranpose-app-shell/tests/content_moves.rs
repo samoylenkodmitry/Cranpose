@@ -9,10 +9,15 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_core::{MutableState, NodeId, SideEffect, rememberMutableStateOf};
+use cranpose_foundation::{
+    DelegatableNode, LayoutModifierNode, ModifierNode, ModifierNodeContext, ModifierNodeElement,
+    NodeCapabilities, NodeState,
+};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, Layout, LayoutBox, Modifier, Row,
-    RowSpec, ScrollState, SemanticsNode, rememberScrollState, schedule_layout_repass,
+    Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, Layout, LayoutBox,
+    LayoutModifierMeasureResult, Measurable, Modifier, Row, RowSpec, ScrollState, SemanticsNode,
+    rememberScrollState, schedule_layout_repass,
 };
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{
@@ -80,9 +85,15 @@ enum Shape {
     Subcomposed,
     // A layout measures the column while the height is over 25.
     Hidden,
+    // The padding of the content is half the height.
+    Padding,
+    // Modifiers put the first baseline of the content 40 under their top: the
+    // baseline of a label, and one that the layout gives itself.
+    LabelBaseline,
+    OwnBaseline,
 }
 
-const SHAPES: [Shape; 13] = [
+const SHAPES: [Shape; 16] = [
     Shape::Column,
     Shape::Reversed,
     Shape::PaddedOutside,
@@ -96,6 +107,9 @@ const SHAPES: [Shape; 13] = [
     Shape::Filled,
     Shape::Subcomposed,
     Shape::Hidden,
+    Shape::Padding,
+    Shape::LabelBaseline,
+    Shape::OwnBaseline,
 ];
 
 // A leaf whose baselines lie 8 under its top.
@@ -137,7 +151,8 @@ impl MeasurePolicy for Label {
     }
 }
 
-// Children one under the other, `height` of a state apart.
+// Children one under the other, `height` of a state apart. The layout gives a
+// baseline of its own.
 #[derive(Clone, PartialEq)]
 struct Apart(MutableState<f32>);
 
@@ -163,6 +178,7 @@ impl MeasurePolicy for Apart {
             height: step * measurables.len() as f32,
         };
         MeasureResult::new(size, placements)
+            .with_alignment_lines(AlignmentLines::new(Some(13.0), None))
     }
 
     fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
@@ -214,6 +230,60 @@ impl MeasurePolicy for ScrolledFar {
 
     fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
         0.0
+    }
+}
+
+// Puts the first baseline of the content 40 under the top.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BaselineAt40;
+
+#[derive(Default)]
+struct BaselineAt40Node(NodeState);
+
+impl DelegatableNode for BaselineAt40Node {
+    fn node_state(&self) -> &NodeState {
+        &self.0
+    }
+}
+
+impl ModifierNode for BaselineAt40Node {
+    fn as_layout_node(&self) -> Option<&dyn LayoutModifierNode> {
+        Some(self)
+    }
+
+    fn as_layout_node_mut(&mut self) -> Option<&mut dyn LayoutModifierNode> {
+        Some(self)
+    }
+}
+
+impl LayoutModifierNode for BaselineAt40Node {
+    fn measure(
+        &self,
+        _: &mut dyn ModifierNodeContext,
+        measurable: &dyn Measurable,
+        constraints: Constraints,
+    ) -> LayoutModifierMeasureResult {
+        let content = measurable.measure(constraints);
+        let baseline = content.alignment_lines().first_baseline();
+        let size = Size {
+            width: content.width(),
+            height: content.height(),
+        };
+        LayoutModifierMeasureResult::new(size, 0.0, 40.0 - baseline.unwrap_or_default())
+    }
+}
+
+impl ModifierNodeElement for BaselineAt40 {
+    type Node = BaselineAt40Node;
+
+    fn create(&self) -> BaselineAt40Node {
+        BaselineAt40Node::default()
+    }
+
+    fn update(&self, _: &mut BaselineAt40Node) {}
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities::LAYOUT
     }
 }
 
@@ -279,14 +349,19 @@ fn Rows(height: MutableState<f32>) {
     Labels(12, 60.0, 30.0);
 }
 
+fn at_40() -> Modifier {
+    Modifier::with_element(BaselineAt40)
+}
+
+// Fills its parent and scrolls labels that never change.
 #[composable]
-fn Scrolled(scroll: ScrollState, height: MutableState<f32>) {
+fn Scrolled(scroll: ScrollState) {
     Column(
         Modifier::empty()
             .fill_max_size()
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
-        move || Rows(height),
+        || Labels(14, 60.0, 30.0),
     );
 }
 
@@ -372,16 +447,29 @@ fn ScrolledScreen(shape: Shape, start: Place, captured: Captured) {
                         Modifier::empty().size(size),
                         BoxSpec::default(),
                         move || {
-                            Scrolled(scroll, height);
+                            Scrolled(scroll);
                         },
                     )
                 }
                 Shape::Subcomposed => BoxWithConstraints(whole, move |_| {
-                    Scrolled(scroll, height);
+                    Scrolled(scroll);
                 }),
                 Shape::Hidden => Layout(whole, ShownOver25(height), move || {
-                    Scrolled(scroll, height);
+                    Scrolled(scroll);
                 }),
+                Shape::Padding => Column(
+                    whole
+                        .vertical_scroll(scroll, false)
+                        .padding(height.get() / 2.0),
+                    ColumnSpec::default(),
+                    || Labels(14, 60.0, 30.0),
+                ),
+                Shape::LabelBaseline => column(whole.then(at_40()).vertical_scroll(scroll, false)),
+                Shape::OwnBaseline => Layout(
+                    whole.then(at_40()).vertical_scroll(scroll, false),
+                    Apart(height),
+                    || Labels(9, 60.0, 30.0),
+                ),
             };
             *found.borrow_mut() = Some(scrolled);
         },
@@ -560,4 +648,114 @@ fn a_stretched_scroll_places_its_content_as_a_whole_measure_does() {
     }
     offsets.dedup();
     assert!(offsets.len() > 6, "the drag moved the content");
+}
+
+// A layout as high as a value that is no state, so its owner asks for the
+// measure.
+#[derive(Clone)]
+struct Told(Rc<Cell<f32>>);
+
+impl PartialEq for Told {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl MeasurePolicy for Told {
+    fn measure(
+        &self,
+        _scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+    ) -> MeasureResult {
+        let child = measurables.at(0).measure(constraints);
+        let size = Size {
+            width: child.width(),
+            height: self.0.get(),
+        };
+        MeasureResult::new(size, vec![Placement::new(child.node_id(), 0.0, 0.0, 0.0)])
+    }
+
+    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+
+    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        0.0
+    }
+
+    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.get()
+    }
+
+    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.get()
+    }
+}
+
+// What the owner of the layout does in a frame, in this order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asks {
+    ScrollThenMeasure,
+    MeasureThenScroll,
+}
+
+#[composable]
+fn ToldScreen(
+    told: Told,
+    asks: MutableState<Option<(Asks, f32)>>,
+    scroll_out: Rc<Cell<Option<ScrollState>>>,
+) {
+    let scroll = rememberScrollState!(0.0);
+    scroll_out.set(Some(scroll));
+    let whole = Modifier::empty().size(Size {
+        width: 120.0,
+        height: 100.0,
+    });
+    let node = Layout(whole.vertical_scroll(scroll, false), told, || {
+        Labels(1, 60.0, 30.0);
+    });
+    let asks = asks.get();
+    SideEffect(move || match asks {
+        Some((Asks::ScrollThenMeasure, to)) => {
+            scroll.scroll_to(to);
+            schedule_layout_repass(node);
+        }
+        Some((Asks::MeasureThenScroll, to)) => {
+            schedule_layout_repass(node);
+            scroll.scroll_to(to);
+        }
+        None => {}
+    });
+}
+
+#[test]
+fn a_measure_asked_for_in_the_frame_of_a_scroll_runs() {
+    for order in [Asks::ScrollThenMeasure, Asks::MeasureThenScroll] {
+        let told = Told(Rc::new(Cell::new(300.0)));
+        let scroll = Rc::new(Cell::new(None));
+        let ask = Rc::new(Cell::new(None));
+        let (mut shell, _) = checking_shell(false, {
+            let (told, scroll, ask) = (told.clone(), Rc::clone(&scroll), Rc::clone(&ask));
+            move || {
+                let asks = rememberMutableStateOf(|| None);
+                ask.set(Some(asks));
+                ToldScreen(told.clone(), asks, Rc::clone(&scroll));
+            }
+        });
+        shell.update();
+        let scroll: ScrollState = scroll.get().expect("the screen is composed");
+        let ask: MutableState<Option<(Asks, f32)>> = ask.get().expect("the screen is composed");
+        assert_eq!(scroll.max_value(), 200.0);
+        for (height, to) in [(300.0, 20.0), (420.0, 35.0), (260.0, 50.0), (500.0, 51.0)] {
+            told.0.set(height);
+            ask.set(Some((order, to)));
+            shell.update();
+            assert_eq!(
+                (scroll.value_non_reactive(), scroll.max_value()),
+                (to, height - 100.0),
+                "{order:?} at the height {height}"
+            );
+        }
+    }
 }
