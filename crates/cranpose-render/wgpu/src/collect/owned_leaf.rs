@@ -55,33 +55,31 @@ pub(super) struct LeavesLeft<'l, 'c> {
 }
 
 impl<'l, 'c> LeavesLeft<'l, 'c> {
-    // The leaves of `layer` under `context`.
+    // The leaves of `layer` under `context`, when it has some.
     #[inline]
-    pub(super) fn of(layer: LayerRef<'l>, context: &WalkContext<'c>) -> Self {
+    pub(super) fn of(layer: LayerRef<'l>, context: &WalkContext<'c>) -> Option<Self> {
         let leaves = layer.owned_leaves();
+        (!leaves.is_empty()).then(|| Self::of_leaves(layer, leaves, context))
+    }
+
+    fn of_leaves(layer: LayerRef<'l>, leaves: &'l [OwnedLeaf], context: &WalkContext<'c>) -> Self {
         let content_offset = layer.content_offset();
-        let snap = if leaves.is_empty() {
-            LeafSnap::TranslatedOnly
-        } else {
-            LeafSnap::for_layer(layer, ContentMotion::from(context.translated))
-        };
-        let cull = if leaves.len() < MANY_LEAVES {
-            None
-        } else {
-            context.cull.map(|cull| {
+        let cull = context
+            .cull
+            .filter(|_| leaves.len() >= MANY_LEAVES)
+            .map(|cull| {
                 let place = Point::new(
                     context.offset.x + content_offset.x,
                     context.offset.y + content_offset.y,
                 );
-                cull.leaf_cull(layer.store(), (layer.id(), leaves.len()), place)
-            })
-        };
+                cull.leaf_cull(layer.store(), layer.id(), place)
+            });
         Self {
             layer,
             leaves,
             items: layer.store().items(layer.id()),
             content_offset,
-            snap,
+            snap: LeafSnap::for_layer(layer, ContentMotion::from(context.translated)),
             cull,
         }
     }
@@ -103,16 +101,18 @@ impl<'l, 'c> LeavesLeft<'l, 'c> {
         out: &mut SceneWriter<'_, '_>,
     ) -> (usize, bool) {
         let mut pixel_sensitive = false;
-        while let Some((leaf, left)) = self.leaves.split_first()
+        let mut leaves = self.leaves;
+        while let Some((leaf, left)) = leaves.split_first()
             && leaf.item_start() == position
         {
-            self.leaves = left;
+            leaves = left;
             position += leaf.item_len();
             pixel_sensitive |= leaf.pixel_sensitive();
             if !self.cull.as_ref().is_some_and(|cull| cull.leaves_out(leaf)) {
                 self.collect(*leaf, context, out);
             }
         }
+        self.leaves = leaves;
         let wanted = context.settings.wants_pixel_sensitive;
         (position, wanted && pixel_sensitive)
     }

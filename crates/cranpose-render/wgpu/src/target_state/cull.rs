@@ -72,13 +72,13 @@ impl LeafCull<'_> {
 }
 
 impl Cull<'_> {
-    // What to leave out of the `count` leaves that `parent` draws itself, which
-    // lie in a space whose origin is at `place` in the root's space.
+    // What to leave out of the leaves that `parent` draws itself, which lie in
+    // a space whose origin is at `place` in the root's space.
     #[inline(never)]
     pub(crate) fn leaf_cull(
         &self,
         store: &SceneStore,
-        (parent, count): (RecordId, usize),
+        parent: RecordId,
         place: Point,
     ) -> LeafCull<'_> {
         // A changed record may draw a leaf where it drew nothing before.
@@ -89,7 +89,7 @@ impl Cull<'_> {
         let near = if changed {
             self.region.all()
         } else {
-            self.near(store, parent, count)
+            self.near(store, parent)
         };
         LeafCull {
             around: self
@@ -101,15 +101,11 @@ impl Cull<'_> {
         }
     }
 
-    // The parts of the region that the `items` items of `parent` may meet.
-    #[inline]
-    fn near(&self, store: &SceneStore, parent: RecordId, items: usize) -> NearParts<'_> {
-        if items >= MANY_ITEMS
-            && let Some(parent) = self.shown_at(store, parent)
-        {
-            self.region.near(parent.pixels())
-        } else {
-            self.region.all()
+    // The parts of the region near `parent` as the target last drew it.
+    fn near(&self, store: &SceneStore, parent: RecordId) -> NearParts<'_> {
+        match self.shown_at(store, parent) {
+            Some(shown) => self.region.near(shown.pixels()),
+            None => self.region.all(),
         }
     }
 
@@ -133,7 +129,11 @@ impl Cull<'_> {
         parent: RecordId,
         items: &[Item],
     ) -> (usize, Option<Option<&Self>>) {
-        let region = self.near(store, parent, items.len());
+        let region = if items.len() >= MANY_ITEMS {
+            self.near(store, parent)
+        } else {
+            self.region.all()
+        };
         for (at, item) in items.iter().enumerate() {
             let step = match item.as_child() {
                 Some(id) => self.step_near(region, store, id),

@@ -93,7 +93,9 @@ pub(super) fn collect_space_children(
             LayerEntry::OwnedLeaf(leaf) => {
                 has_pixel_sensitive_subtree |=
                     settings.wants_pixel_sensitive && leaf.pixel_sensitive();
-                leaves.collect(leaf, &context, out);
+                if let Some(leaves) = &leaves {
+                    leaves.collect(leaf, &context, out);
+                }
                 continue;
             }
             LayerEntry::Item(child) => child,

@@ -662,12 +662,15 @@ fn collect_layer_entries<'s>(
     let total = raw_items.len();
     let mut leaves = LeavesLeft::of(layer, child_context);
     let mut pos = 0usize;
+    let mut next_leaf = leaves.as_ref().and_then(LeavesLeft::next_start);
     loop {
-        let next_leaf = leaves.next_start();
-        if next_leaf == Some(pos) {
+        if next_leaf == Some(pos)
+            && let Some(leaves) = &mut leaves
+        {
             let (end, pixel_sensitive) = leaves.collect_run(pos, child_context, out);
             has_pixel_sensitive_subtree |= pixel_sensitive;
             pos = end;
+            next_leaf = leaves.next_start();
             continue;
         }
         if pos >= total {

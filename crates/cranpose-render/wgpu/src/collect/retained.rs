@@ -288,7 +288,9 @@ fn collect_retained_items(
     let mut index = 0;
     let mut emitted_chunk = false;
     while index < total {
-        (index, _) = leaves.collect_run(index, child_context, out);
+        if let Some(leaves) = &mut leaves {
+            (index, _) = leaves.collect_run(index, child_context, out);
+        }
         let Some(item) = layer.item(index) else {
             break;
         };

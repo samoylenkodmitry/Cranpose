@@ -181,10 +181,14 @@ pub(super) fn ensure_leaf_baseline(store: &mut SceneStore, parent: RecordId, slo
     store.tree[index].states.invalidate_own_reach();
     hold_baseline(store, parent);
     if store.marks.tracks_redrawn_reach {
-        store.marks.touched.push(TouchedLeaf {
+        let leaf = TouchedLeaf {
             parent,
             slot: u32::try_from(slot).expect("fewer than 2^32 owned leaves in one parent"),
-        });
+        };
+        // One change of a leaf often writes it twice.
+        if store.marks.touched.last() != Some(&leaf) {
+            store.marks.touched.push(leaf);
+        }
         store.redraw_pending(index);
     }
 }
