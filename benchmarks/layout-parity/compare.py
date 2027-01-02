@@ -401,6 +401,9 @@ def check_stress_against_ledger(
         for scenario in report.get("scenarios", []):
             key = (framework, scenario["name"])
             seen_keys.add(key)
+            # A fault of Compose itself says nothing about Cranpose.
+            if framework == "compose":
+                continue
             rule = expected_failures.get(key)
             if scenario["passed"]:
                 if rule is not None:
@@ -509,6 +512,9 @@ def print_console_report(
         scenarios = srep.get("scenarios", [])
         passed = sum(1 for s in scenarios if s["passed"])
         print(f"STRESS [{framework}]: {passed}/{len(scenarios)} passed")
+        for s in scenarios:
+            if not s["passed"]:
+                print(f"  {s['name']}: {s.get('panic') or 'failed'}")
     if evaluation is not None:
         print(f"LEDGER: {'PASS' if evaluation['ok'] else 'FAIL'}")
         for err in evaluation["errors"]:

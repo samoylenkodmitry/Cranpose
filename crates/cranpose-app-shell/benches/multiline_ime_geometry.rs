@@ -21,7 +21,7 @@ mod ledger_alloc;
 use graph_renderer::GraphRenderer;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
 
-const LINE_COUNT: usize = 300;
+const LINES: usize = 300;
 const VIEWPORT: (u32, u32) = (480, 640);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,12 +34,18 @@ enum BenchMode {
     PanSelected,
 }
 
+#[derive(Clone, Copy)]
+struct Note {
+    lines: usize,
+    // Whether the text is one line and not many.
+    one_line: bool,
+}
+
 struct BenchArgs {
     warmup: usize,
     frames: usize,
     mode: BenchMode,
-    // Whether the text is one line and not many.
-    one_line: bool,
+    note: Note,
     steady_ledger: bool,
 }
 
@@ -49,7 +55,10 @@ impl BenchArgs {
             warmup: 16,
             frames: 60,
             mode: BenchMode::Redraw,
-            one_line: false,
+            note: Note {
+                lines: LINES,
+                one_line: false,
+            },
             steady_ledger: false,
         };
         for arg in std::env::args().skip(1) {
@@ -62,9 +71,11 @@ impl BenchArgs {
             } else if arg == "--case=pan_selected" {
                 out.mode = BenchMode::PanSelected;
             } else if arg == "--one-line" {
-                out.one_line = true;
+                out.note.one_line = true;
             } else if let Some(n) = arg.strip_prefix("--warmup=") {
                 out.warmup = n.parse().expect("valid --warmup");
+            } else if let Some(n) = arg.strip_prefix("--lines=") {
+                out.note.lines = n.parse().expect("valid --lines");
             } else if let Some(n) = arg.strip_prefix("--frames=") {
                 out.frames = n.parse().expect("valid --frames");
             }
@@ -73,21 +84,21 @@ impl BenchArgs {
     }
 }
 
-fn note_body(one_line: bool) -> String {
-    (0..LINE_COUNT)
+fn note_body(note: Note) -> String {
+    (0..note.lines)
         .map(|i| format!("line {i:03}: alpha beta gamma delta"))
         .collect::<Vec<_>>()
-        .join(if one_line { " " } else { "\n" })
+        .join(if note.one_line { " " } else { "\n" })
 }
 
 fn compose_multiline_note(
     focus: &FocusRequester,
     tick_slot: &Rc<Cell<Option<MutableState<usize>>>>,
     state_slot: &Rc<Cell<Option<TextFieldState>>>,
-    one_line: bool,
+    note: Note,
 ) {
     let tick = rememberMutableStateOf(|| 0usize);
-    let field = remember(|| TextFieldState::new(note_body(one_line))).with(|s| *s);
+    let field = remember(|| TextFieldState::new(note_body(note))).with(|s| *s);
     tick_slot.set(Some(tick));
     state_slot.set(Some(field));
     let focus = focus.clone();
@@ -111,12 +122,12 @@ fn compose_multiline_note(
                     .size(Size::new(440.0, 580.0))
                     .focus_requester(&focus),
                 BasicTextFieldOptions {
-                    line_limits: if one_line {
+                    line_limits: if note.one_line {
                         TextFieldLineLimits::SingleLine
                     } else {
                         TextFieldLineLimits::MultiLine {
                             min_lines: 1,
-                            max_lines: LINE_COUNT + 32,
+                            max_lines: note.lines + 32,
                         }
                     },
                     ..BasicTextFieldOptions::default()
@@ -193,7 +204,7 @@ fn main() {
     let mut shell = AppShell::new_with_size(
         GraphRenderer::default(),
         location_key(file!(), line!(), column!()),
-        move || compose_multiline_note(&focus_in, &tick_in, &state_in, args.one_line),
+        move || compose_multiline_note(&focus_in, &tick_in, &state_in, args.note),
         VIEWPORT,
         (VIEWPORT.0 as f32, VIEWPORT.1 as f32),
     );
@@ -257,7 +268,11 @@ fn main() {
         };
         println!(
             "{{\"benchmark\":\"multiline_ime_geometry\",\"case\":\"{mode}\",\"lines\":{},\"frames\":{},\"allocations\":{},\"reallocations\":{},\"deallocations\":{},\"elapsed_ns\":{elapsed},\"ns_per_frame\":{}}}",
-            if args.one_line { 1 } else { LINE_COUNT },
+            if args.note.one_line {
+                1
+            } else {
+                args.note.lines
+            },
             args.frames,
             steady.allocations,
             steady.reallocations,

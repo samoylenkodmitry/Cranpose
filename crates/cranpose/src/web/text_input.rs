@@ -104,8 +104,7 @@ fn replace_focused_text(shell: &mut AppShell<WebRenderer>, value: &str) {
     if let Some(span) = changed_span(&state.text, value)
         && let Some(inserted) = value.get(span.start..span.inserted_end)
     {
-        shell.on_ime_set_selection(span.start, span.removed_end);
-        shell.on_paste(inserted);
+        shell.on_ime_replace(span.start, span.removed_end, inserted);
     }
 }
 

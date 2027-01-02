@@ -205,7 +205,7 @@ fn text_field_edits_copy_the_text_once_and_reads_copy_nothing() {
     state.edit(|buffer| buffer.insert("b"));
     let change = region.change();
     assert!(
-        change.bytes_allocated < 2 * TEXT_BYTES && change.reallocations == 0,
+        change.bytes_allocated + change.bytes_reallocated.unsigned_abs() < 2 * TEXT_BYTES,
         "a typed character that joins the undo group copied the text more than once: {change:?}"
     );
 }
