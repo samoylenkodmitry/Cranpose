@@ -143,9 +143,8 @@ impl StateRecord {
         }
     }
 
-    /// Leaves the record to the next write and retires its value, for an
-    /// operation that holds a [`RetiredValuesScope`]. Without its id the
-    /// record cannot pass for the newest one in a cleanup of the chain.
+    /// Frees the record, for an operation that holds a [`RetiredValuesScope`].
+    /// Without its id it cannot pass for the newest one in a cleanup.
     pub(crate) fn free_retiring_value(&self) {
         self.set_snapshot_id(INVALID_SNAPSHOT_ID);
         if let Some(value) = self.clear_value() {
