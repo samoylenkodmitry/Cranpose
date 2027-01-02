@@ -2,7 +2,7 @@
 //! shows and the brush that paints it.
 
 use cranpose_render_common::layer_shadow::{
-    FlatRun, ShadowRRect, ShadowRamp, ShadowRowKey, ShadowRows, pixel_centre,
+    FlatRun, ShadowCoverage, ShadowRRect, ShadowRamp, ShadowRowKey, pixel_centre,
 };
 use cranpose_ui_graphics::{BlendMode, Brush, Color, Point, Rect};
 
@@ -47,7 +47,7 @@ impl ShadowShape {
 
     pub(crate) fn rows(&self) -> ShadowShapeRows {
         ShadowShapeRows {
-            blurred: ShadowRows::new(self.blurred, self.ramp),
+            blurred: ShadowCoverage::new(self.blurred, self.ramp),
             part: self.part,
         }
     }
@@ -55,7 +55,7 @@ impl ShadowShape {
 
 // The coverage of a shadow row by row.
 pub(crate) struct ShadowShapeRows {
-    blurred: ShadowRows,
+    blurred: ShadowCoverage,
     part: ShadowPart,
 }
 

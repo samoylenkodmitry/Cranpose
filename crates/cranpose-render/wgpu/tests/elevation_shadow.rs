@@ -6,7 +6,9 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
-use cranpose_render_common::layer_shadow::{ShadowLight, layer_shadow_geometry};
+use cranpose_render_common::layer_shadow::{
+    ShadowCoverage, ShadowLight, ShadowRamp, layer_shadow_geometry,
+};
 use cranpose_ui::{
     Color, LinearArrangement, Modifier, composable,
     widgets::{Box, BoxSpec, LazyColumn, LazyColumnSpec},
@@ -281,6 +283,13 @@ fn an_elevation_shadow_draws_skias_ramp_at_every_pixel() {
             && y > CARD.y - 1.0
             && y < CARD.y + CARD.height + 1.0
     };
+    let passes: Vec<_> = geometry
+        .passes()
+        .map(|(shadow, color)| {
+            let coverage = ShadowCoverage::new(shadow, ShadowRamp::Elevation);
+            (coverage, color.a())
+        })
+        .collect();
     let mut worst = (0.0_f32, 0, 0);
     let mut shaded = 0;
     for y in 0..HEIGHT {
@@ -289,9 +298,9 @@ fn an_elevation_shadow_draws_skias_ramp_at_every_pixel() {
             if near_card(cx, cy) {
                 continue;
             }
-            let kept: f32 = geometry
-                .passes()
-                .map(|(shadow, color)| 1.0 - color.a() * shadow.coverage(cx, cy))
+            let kept: f32 = passes
+                .iter()
+                .map(|(coverage, alpha)| 1.0 - alpha * coverage.at(cx, cy))
                 .product();
             if kept < 1.0 {
                 shaded += 1;

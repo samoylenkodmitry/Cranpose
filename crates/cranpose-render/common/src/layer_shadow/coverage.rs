@@ -5,10 +5,10 @@ use super::{
     rounded_rect_contains,
 };
 
-/// The coverage of a shadow row by row, with what all of its rows take alike
+/// How much of a shadow's color each point takes, with what all points share
 /// worked out once.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ShadowRows {
+pub struct ShadowCoverage {
     shadow: ShadowRRect,
     ramp: ShadowRamp,
     fans: [CornerFan; 4],
@@ -22,12 +22,13 @@ pub struct ShadowRows {
     mirror: Option<i32>,
 }
 
-impl ShadowRows {
-    /// The rows of `shadow`, ramped as `ramp` says.
+impl ShadowCoverage {
+    /// The coverage of `shadow`, ramped as `ramp` says.
     pub fn new(shadow: ShadowRRect, ramp: ShadowRamp) -> Self {
         let [upper_left, upper_right, lower_right, lower_left] = shadow.radii;
         let alike = |left: f32, right: f32| left.to_bits() == right.to_bits();
         let sides = 2.0 * shadow.bounds.x + shadow.bounds.width;
+        let fan = CornerFan::new(shadow.umbra_inset, upper_left);
         let mirrors = shadow.turn == ShadowTurn::NONE
             && alike(upper_left, upper_right)
             && alike(lower_left, lower_right)
@@ -35,7 +36,13 @@ impl ShadowRows {
         Self {
             shadow,
             ramp,
-            fans: shadow.fans(),
+            fans: shadow.radii.map(|radius| {
+                if alike(radius, upper_left) {
+                    fan
+                } else {
+                    CornerFan::new(shadow.umbra_inset, radius)
+                }
+            }),
             hole: shadow.hole_rect().zip(shadow.hole.map(|hole| hole.radius)),
             level: shadow
                 .radii
@@ -43,6 +50,38 @@ impl ShadowRows {
                 .all(|&radius| radius <= shadow.umbra_inset),
             mirror: mirrors.then(|| whole::to_i32(sides) - 1),
         }
+    }
+
+    /// The coverage of the point `x`, `y`: the falloff at the offset Skia's
+    /// mesh interpolates there, zero outside the shadow and in its hole.
+    pub fn at(&self, x: f32, y: f32) -> f32 {
+        let (x, y) = self.shadow.before_turn(x, y);
+        let bounds = self.shadow.bounds;
+        let right_edge = bounds.x + bounds.width;
+        let bottom_edge = bounds.y + bounds.height;
+        if x < bounds.x || y < bounds.y || x >= right_edge || y >= bottom_edge {
+            return 0.0;
+        }
+        if let Some((rect, radius)) = self.hole
+            && rounded_rect_contains(rect, radius, x, y)
+        {
+            return 0.0;
+        }
+        self.ramped(self.shadow.along(x), self.shadow.across(y))
+    }
+
+    // The coverage `along` and `across` out from the umbra, in the corner on
+    // the sides they say.
+    fn ramped(&self, (along, from_left): (f32, bool), (across, from_top): (f32, bool)) -> f32 {
+        let corner = match (from_left, from_top) {
+            (true, true) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+            (true, false) => 3,
+        };
+        let offset = self.fans[corner].offset(along, across);
+        self.ramp
+            .falloff(self.shadow.distance_correction * (1.0 - offset))
     }
 
     /// The most pixels of a row that lie beside its flat run, or `None` where
@@ -65,7 +104,7 @@ impl ShadowRows {
         let shadow = &self.shadow;
         if shadow.turn != ShadowTurn::NONE {
             for (place, slot) in out[..len].iter_mut().enumerate() {
-                *slot = shadow.covered_at(pixel_centre(first, place), y, self.ramp, &self.fans);
+                *slot = self.at(pixel_centre(first, place), y);
             }
             return FlatRun::EMPTY;
         }
@@ -78,12 +117,7 @@ impl ShadowRows {
             };
         }
         let across = shadow.across(y);
-        let ramped = |along: (f32, bool)| {
-            let offset = shadow.offset_at(along, across, &self.fans);
-            self.ramp
-                .falloff(shadow.distance_correction * (1.0 - offset))
-        };
-        let umbra = ramped((0.0, true));
+        let umbra = self.ramped((0.0, true), across);
         let covered = |place: usize| {
             let x = pixel_centre(first, place);
             if x < bounds.x || x >= right_edge {
@@ -93,7 +127,7 @@ impl ShadowRows {
             if self.level && along.0 <= 0.0 {
                 umbra
             } else {
-                ramped(along)
+                self.ramped(along, across)
             }
         };
         let flat = self.flat_run(first, len, y, umbra);

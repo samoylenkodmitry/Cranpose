@@ -11,13 +11,13 @@ use cranpose_ui_graphics::{
 use crate::layer_transform::layer_uniform_scale;
 
 mod corner_fan;
+mod coverage;
 mod flat_run;
-mod rows;
 mod turn;
 
 pub use corner_fan::CornerFan;
+pub use coverage::{ShadowCoverage, ShadowRowKey};
 pub use flat_run::{FlatRun, pixel_centre, places_held};
-pub use rows::{ShadowRowKey, ShadowRows};
 pub use turn::{ShadowTurn, turned_layer_shadow};
 
 const MIN_LAYER_SHADOW_SCALE: f32 = 0.1;
@@ -282,36 +282,6 @@ impl ShadowRRect {
         })
     }
 
-    /// How much of the shadow's color the point `x`, `y` takes: the falloff
-    /// at the offset Skia's mesh interpolates there, zero outside the shadow
-    /// and in its hole.
-    pub fn coverage(&self, x: f32, y: f32) -> f32 {
-        self.covered_at(x, y, ShadowRamp::Elevation, &self.fans())
-    }
-
-    fn covered_at(&self, x: f32, y: f32, ramp: ShadowRamp, fans: &[CornerFan; 4]) -> f32 {
-        let (x, y) = self.before_turn(x, y);
-        let bounds = self.bounds;
-        let right_edge = bounds.x + bounds.width;
-        let bottom_edge = bounds.y + bounds.height;
-        if x < bounds.x || y < bounds.y || x >= right_edge || y >= bottom_edge {
-            return 0.0;
-        }
-        if self.hole_holds(x, y) {
-            return 0.0;
-        }
-        let offset = self.offset_at(self.along(x), self.across(y), fans);
-        ramp.falloff(self.distance_correction * (1.0 - offset))
-    }
-
-    // Whether the hole holds the point `x`, `y`.
-    fn hole_holds(&self, x: f32, y: f32) -> bool {
-        match (self.hole, self.hole_rect()) {
-            (Some(hole), Some(rect)) => rounded_rect_contains(rect, hole.radius, x, y),
-            _ => false,
-        }
-    }
-
     // How far `x` lies out from the umbra toward the nearer upright edge,
     // at least 0, and whether that edge is the left one.
     fn along(&self, x: f32) -> (f32, bool) {
@@ -328,29 +298,6 @@ impl ShadowRRect {
         let top = self.bounds.y + umbra - y;
         let bottom = y - (self.bounds.y + self.bounds.height - umbra);
         (top.max(bottom).max(0.0), top > bottom)
-    }
-
-    // The fans of its four corners, as `radii` orders them.
-    fn fans(&self) -> [CornerFan; 4] {
-        self.radii
-            .map(|radius| CornerFan::new(self.umbra_inset, radius))
-    }
-
-    // How far a point `along` and `across` out from the umbra, in the corner
-    // on the sides they say, lies toward the outer edge.
-    fn offset_at(
-        &self,
-        (along, from_left): (f32, bool),
-        (across, from_top): (f32, bool),
-        fans: &[CornerFan; 4],
-    ) -> f32 {
-        let corner = match (from_left, from_top) {
-            (true, true) => 0,
-            (false, true) => 1,
-            (false, false) => 2,
-            (true, false) => 3,
-        };
-        fans[corner].offset(along, across)
     }
 }
 
