@@ -466,6 +466,10 @@ fn laying_out_into_an_earlier_layout_gives_what_a_new_one_gives() {
             "The quick brown fox jumps over the lazy dog",
             "مرحبا بالعالم",
             "a\nb",
+            "10\n20\n30\n40",
+            "10\n20\n30\n40\n50",
+            "60\n70\n80\n90",
+            "100",
         ],
     );
 }

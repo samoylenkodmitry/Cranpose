@@ -130,7 +130,7 @@ impl TextLayouter {
         layout.refill((input.min_width, input.max_width), |body| {
             body.set_faces(faces);
             let width = self.fill(input, resolver, shaped, body);
-            body.give_back_room();
+            body.lines.trim_faces();
             (width, self.shaper.take_ink_reach())
         });
         layout
@@ -150,7 +150,7 @@ impl TextLayouter {
             self.shape(input, resolver, None, &mut faces);
             body.set_faces(faces);
             let width = self.fill(input, resolver, None, body);
-            body.give_back_room();
+            body.lines.trim_faces();
             (width, self.shaper.take_ink_reach())
         });
     }

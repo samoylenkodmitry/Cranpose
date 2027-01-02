@@ -659,6 +659,7 @@ name = "cranpose-text"
 version = "0.36.0"
 dependencies = [
  "ab_glyph_rasterizer",
+ "arrayvec",
  "compact_str",
  "cranpose-ui-graphics",
  "foldhash",

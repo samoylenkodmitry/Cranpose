@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-use smallvec::SmallVec;
+use arrayvec::ArrayVec;
 
 use crate::{
     bidi_level::BidiLevel,
@@ -48,9 +48,22 @@ pub(crate) struct SingleWithExtras {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SmallManyLines {
-    pub(crate) lines: SmallVec<[LayoutLine; SMALL_MANY_MAX_LEN]>,
-    pub(crate) runs: SmallVec<[LineRun; SMALL_MANY_MAX_LEN]>,
-    pub(crate) extras: LayoutBodyExtras,
+    lines: ArrayVec<LayoutLine, SMALL_MANY_MAX_LEN>,
+    runs: ArrayVec<LineRun, SMALL_MANY_MAX_LEN>,
+    extras: LayoutBodyExtras,
+}
+
+impl SmallManyLines {
+    fn set(&mut self, lines: &[LayoutLine], runs: &[LineRun]) {
+        self.lines.clear();
+        self.lines
+            .try_extend_from_slice(lines)
+            .expect("small layout fits its lines");
+        self.runs.clear();
+        self.runs
+            .try_extend_from_slice(runs)
+            .expect("small layout fits its runs");
+    }
 }
 
 // Paragraphs with 1 or 2 runs per line pack each line beside its runs in one
@@ -721,15 +734,9 @@ impl BodyLines {
         // Keep an already-allocated `Small` box across recycled `LayoutBody`
         // reuse so alternating 1-line and 2..4-line texts do not free and
         // reallocate it.
-        if let Self::Small { small, .. } = self
-            && ((lines.len() <= SMALL_MANY_MAX_LEN && runs.len() <= SMALL_MANY_MAX_LEN)
-                || small.lines.spilled()
-                || small.runs.spilled())
-        {
-            small.lines.clear();
-            small.lines.extend_from_slice(lines);
-            small.runs.clear();
-            small.runs.extend_from_slice(runs);
+        let fits = lines.len() <= SMALL_MANY_MAX_LEN && runs.len() <= SMALL_MANY_MAX_LEN;
+        if fits && let Self::Small { small, .. } = self {
+            small.set(lines, runs);
             small.extras.faces = extra_faces;
             return;
         }
@@ -761,10 +768,9 @@ impl BodyLines {
             };
             return;
         }
-        if lines.len() <= SMALL_MANY_MAX_LEN && runs.len() <= SMALL_MANY_MAX_LEN {
+        if fits {
             let mut small = SmallManyLines::default();
-            small.lines.extend_from_slice(lines);
-            small.runs.extend_from_slice(runs);
+            small.set(lines, runs);
             small.extras.faces = extra_faces;
             *self = Self::Small {
                 cache_refs: AtomicU8::new(0),
@@ -829,18 +835,6 @@ impl BodyLines {
         };
     }
 
-    #[inline]
-    pub(crate) fn spilled(&self) -> bool {
-        let faces_spilled = self
-            .extras()
-            .is_some_and(|extras| extras.faces.capacity() > extras.faces.len().saturating_mul(4));
-        faces_spilled
-            || matches!(
-                self,
-                Self::Small { small, .. } if small.lines.spilled() || small.runs.spilled()
-            )
-    }
-
     pub(crate) fn eq_with_context(&self, other: &Self, ctx: SingleLineContext) -> bool {
         let len = self.len();
         if len != other.len() {
@@ -852,20 +846,11 @@ impl BodyLines {
         })
     }
 
-    pub(crate) fn give_back_room(&mut self) {
+    pub(crate) fn trim_faces(&mut self) {
         if let Some(extras) = self.extras_mut_if_present()
             && extras.faces.capacity() > extras.faces.len().saturating_mul(4)
         {
             extras.faces.shrink_to_fit();
-        }
-        let Self::Small { small, .. } = self else {
-            return;
-        };
-        if small.lines.spilled() && small.lines.capacity() > small.lines.len().saturating_mul(4) {
-            small.lines.shrink_to_fit();
-        }
-        if small.runs.spilled() && small.runs.capacity() > small.runs.len().saturating_mul(4) {
-            small.runs.shrink_to_fit();
         }
     }
 }
