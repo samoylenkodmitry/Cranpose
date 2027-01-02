@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use cranpose::prelude::*;
+use cranpose_ui::widgets::{FlowRow, FlowSpec};
 
 use super::text_style;
 
