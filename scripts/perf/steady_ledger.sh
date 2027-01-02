@@ -143,7 +143,7 @@ readonly LAYOUTS=(
     "paragraph-short-present steady_frames steady_frames::steady_frames --scenario=paragraph --words=4 --present-images=3"
     # Two of 1,800 texts that share one parent change: a cost that follows the
     # parent's other texts shows here.
-    "words-present steady_frames steady_frames::steady_frames --scenario=words --words=1800 --present-images=3"
+    "words-present steady_frames steady_frames::steady_frames --scenario=sung-words --words=1800 --present-images=3"
     "labels-present steady_frames steady_frames::steady_frames --scenario=labels --rows=60 --cols=20 --present-images=3"
     # The same dense text changes without offscreen layers isolate layout work.
     "labels-dense-present steady_frames steady_frames::steady_frames --scenario=labels --rows=95 --cols=40 --present-images=3"
