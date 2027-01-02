@@ -176,21 +176,30 @@ pub(super) fn ensure_baseline(store: &mut SceneStore, id: RecordId) {
 
 // Snapshots the own draws of `parent` as [`ensure_baseline`] does, before an
 // edit of its owned leaf `slot` alone.
+#[inline]
 pub(super) fn ensure_leaf_baseline(store: &mut SceneStore, parent: RecordId, slot: usize) {
+    if store.marks.tracks_redrawn_reach {
+        touch_leaf(store, parent, slot);
+    } else {
+        ensure_baseline(store, parent);
+    }
+}
+
+#[inline(never)]
+fn touch_leaf(store: &mut SceneStore, parent: RecordId, slot: usize) {
+    let leaf = TouchedLeaf {
+        parent,
+        slot: u32::try_from(slot).expect("fewer than 2^32 owned leaves in one parent"),
+    };
+    // One change of a leaf often writes it twice.
+    if store.marks.touched.last() == Some(&leaf) {
+        return;
+    }
     let index = parent.index();
     store.tree[index].states.invalidate_own_reach();
     hold_baseline(store, parent);
-    if store.marks.tracks_redrawn_reach {
-        let leaf = TouchedLeaf {
-            parent,
-            slot: u32::try_from(slot).expect("fewer than 2^32 owned leaves in one parent"),
-        };
-        // One change of a leaf often writes it twice.
-        if store.marks.touched.last() != Some(&leaf) {
-            store.marks.touched.push(leaf);
-        }
-        store.redraw_pending(index);
-    }
+    store.marks.touched.push(leaf);
+    store.redraw_pending(index);
 }
 
 #[inline]

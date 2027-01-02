@@ -737,7 +737,8 @@ impl SceneStore {
     #[inline]
     pub(crate) fn leaf_text_mut(
         &mut self,
-        (parent, slot): (RecordId, usize),
+        parent: RecordId,
+        slot: usize,
         item: Item,
     ) -> &mut TextPrimitiveNode {
         self.prepare_leaf_redraw(parent, slot);

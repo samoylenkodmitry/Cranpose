@@ -432,7 +432,8 @@ pub(super) fn update_dirty_owned_leaf(
 #[inline(never)]
 fn try_retext_owned_leaf(
     store: &mut SceneStore,
-    slot: (RecordId, usize),
+    parent: RecordId,
+    slot: usize,
     item: Item,
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
@@ -449,7 +450,7 @@ fn try_retext_owned_leaf(
     let origin = data.layout_state.position();
     let size = data.layout_state.size();
     let mut parts = TextNodeParts::of(node_id, slices, size);
-    if !refresh_text_node(store.leaf_text_mut(slot, item), &mut parts) {
+    if !refresh_text_node(store.leaf_text_mut(parent, slot, item), &mut parts) {
         return None;
     }
     let contained = text_contained(store, item, size);
@@ -477,14 +478,9 @@ fn retext_owned_leaf(
         return false;
     }
     let item = store.items(parent)[leaf.item_start()];
-    let Some(updated) = try_retext_owned_leaf(
-        store,
-        (parent, slot),
-        item,
-        node_id,
-        data,
-        leaf.item_start(),
-    ) else {
+    let Some(updated) =
+        try_retext_owned_leaf(store, parent, slot, item, node_id, data, leaf.item_start())
+    else {
         return false;
     };
     store.update_owned_leaf(parent, slot, updated);
@@ -496,7 +492,7 @@ fn retext_owned_leaf(
 pub(super) fn retext_kept_owned_leaf(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    (slot, old_item, old_leaf): ((RecordId, usize), Item, OwnedLeaf),
+    ((parent, slot), old_item, old_leaf): ((RecordId, usize), Item, OwnedLeaf),
     new_start: usize,
 ) -> Option<OwnedLeaf> {
     if old_item.kind() != ItemKind::Text {
@@ -507,7 +503,7 @@ pub(super) fn retext_kept_owned_leaf(
         if !can_own_in_parent(&data, node_id, LeafOwnership::Allowed) {
             return None;
         }
-        try_retext_owned_leaf(store, slot, old_item, node_id, &data, new_start)
+        try_retext_owned_leaf(store, parent, slot, old_item, node_id, &data, new_start)
     })
     .flatten()
 }
