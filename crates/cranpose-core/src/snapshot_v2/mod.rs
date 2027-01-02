@@ -50,7 +50,7 @@ pub use mutable::MutableSnapshot;
 pub use nested::{NestedMutableSnapshot, NestedReadonlySnapshot};
 pub(crate) use read_pass::ReadPasses;
 pub use readonly::ReadonlySnapshot;
-pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshots, with_runtime};
+pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshots_of, with_runtime};
 #[cfg(test)]
 pub(crate) use runtime::{TestRuntimeGuard, reset_runtime_for_tests};
 pub(crate) use snapshot_state::{Pinning, RuntimeTracking, SnapshotState};
@@ -866,7 +866,7 @@ where
                 nested_count.set(nested_count.get().saturating_sub(1));
             }
             let state = parent.snapshot_state();
-            let new_invalid = state.invalid.borrow().and_not(&child.own_ids());
+            let new_invalid = child.without_own_ids(&state.invalid.borrow());
             state.invalid.replace(new_invalid);
             state.remove_pending_child(child_id);
         }
