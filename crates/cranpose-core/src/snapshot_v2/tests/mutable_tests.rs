@@ -12,12 +12,13 @@ fn new_state(initial: i32) -> Rc<SnapshotMutableState<i32>> {
 
 // A root mutable snapshot with id 1 and no invalid ids.
 fn root_snapshot() -> Rc<MutableSnapshot> {
-    MutableSnapshot::new(
+    MutableSnapshot::from_parts(
         SnapshotId(1),
         SnapshotIdSet::new(),
         None,
         None,
         SnapshotId(0),
+        RuntimeTracking::Untracked,
     )
 }
 
@@ -67,12 +68,13 @@ fn test_mutable_snapshot_read_observer() {
         *read_count_clone.lock().unwrap() += 1;
     });
 
-    let snapshot = MutableSnapshot::new(
+    let snapshot = MutableSnapshot::from_parts(
         SnapshotId(1),
         SnapshotIdSet::new(),
         Some(observer),
         None,
         SnapshotId(0),
+        RuntimeTracking::Untracked,
     );
     let mock_state = MockState::with_id(0);
 
@@ -94,12 +96,13 @@ fn test_mutable_snapshot_write_observer() {
         *write_count_clone.lock().unwrap() += 1;
     });
 
-    let snapshot = MutableSnapshot::new(
+    let snapshot = MutableSnapshot::from_parts(
         SnapshotId(1),
         SnapshotIdSet::new(),
         None,
         Some(observer),
         SnapshotId(0),
+        RuntimeTracking::Untracked,
     );
     let mock_state = Rc::new(MockState::with_id(0));
 
@@ -121,12 +124,13 @@ fn test_mutable_snapshot_apply_empty() {
 #[test]
 fn mutable_apply_returns_failure_when_parent_readable_record_is_missing() {
     let _guard = reset_runtime_for_tests();
-    let snapshot = MutableSnapshot::new(
+    let snapshot = MutableSnapshot::from_parts(
         SnapshotId(7),
         SnapshotIdSet::new(),
         None,
         None,
         SnapshotId(1),
+        RuntimeTracking::Untracked,
     );
     let state = Rc::new(MockState::unreadable(10_001, snapshot.snapshot_id()));
 

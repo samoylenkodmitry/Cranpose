@@ -179,7 +179,7 @@ impl SnapshotState {
         let _retiring = RetiredValuesScope::enter();
         let ids = self.own_ids();
         for (state, _) in self.modified.take().into_values() {
-            state.records().retire_written(&ids);
+            state.records().free_written(&ids);
         }
     }
 

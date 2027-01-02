@@ -185,12 +185,12 @@ impl RecordChain {
             .cloned()
     }
 
-    // Retires the live records that the snapshots `ids` wrote, for an operation
-    // that holds a `RetiredValuesScope`.
-    pub(crate) fn retire_written(&self, ids: &SnapshotIdSet) {
+    // Frees the records that the snapshots `ids` wrote, for an operation that
+    // holds a `RetiredValuesScope`.
+    pub(crate) fn free_written(&self, ids: &SnapshotIdSet) {
         for record in self.records.borrow().iter() {
-            if !record.is_tombstone() && ids.get(record.snapshot_id()) {
-                record.tombstone_retiring_value();
+            if ids.get(record.snapshot_id()) {
+                record.free_retiring_value();
             }
         }
     }

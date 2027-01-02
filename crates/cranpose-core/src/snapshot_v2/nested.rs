@@ -121,7 +121,7 @@ impl NestedReadonlySnapshot {
 /// is used for cheap cloning within a single thread, not for cross-thread sharing.
 pub struct NestedMutableSnapshot {
     pub(super) state: SnapshotState,
-    parent: Weak<dyn NestedMutableParent>,
+    parent: Rc<dyn NestedMutableParent>,
     nested_count: Cell<usize>,
     applied: Cell<bool>,
     base_parent_id: SnapshotId,
@@ -135,7 +135,7 @@ impl NestedMutableSnapshot {
         invalid: SnapshotIdSet,
         read_observer: Option<ReadObserver>,
         write_observer: Option<WriteObserver>,
-        parent: Weak<dyn NestedMutableParent>,
+        parent: Rc<dyn NestedMutableParent>,
         base_parent_id: SnapshotId,
     ) -> Rc<Self> {
         Rc::new(Self {
@@ -175,20 +175,9 @@ impl NestedMutableSnapshot {
         self.state.set_on_dispose(f);
     }
 
-    /// Returns the root mutable snapshot above this one. If the root is gone, returns a new root
-    /// snapshot built from this snapshot's id, invalid set and observers.
+    /// Returns the root mutable snapshot above this one.
     pub fn root_mutable(&self) -> Rc<MutableSnapshot> {
-        if let Some(parent) = self.parent.upgrade() {
-            parent.root()
-        } else {
-            MutableSnapshot::new(
-                self.state.id.get(),
-                self.state.invalid.borrow().clone(),
-                self.state.read_observer.borrow().clone(),
-                self.state.write_observer.borrow().clone(),
-                self.base_parent_id,
-            )
-        }
+        Rc::clone(&self.parent).root()
     }
 
     /// Runs `f` with this snapshot as the current snapshot of the thread and returns its result.
@@ -259,17 +248,14 @@ impl NestedMutableSnapshot {
     }
 
     /// Moves the writes of this snapshot into its parent, which reads them from then on. Returns
-    /// `Failure` if the snapshot was already applied or disposed, if the parent is gone, or if the
+    /// `Failure` if the snapshot was already applied or disposed, or if the
     /// parent wrote one of the same state objects after this snapshot was taken and the state's
     /// policy cannot merge the two values.
     pub fn apply(&self) -> SnapshotApplyResult {
         if self.state.disposed.get() || self.applied.get() {
             return SnapshotApplyResult::Failure;
         }
-        let Some(parent) = self.parent.upgrade() else {
-            return SnapshotApplyResult::Failure;
-        };
-        let parent = parent.snapshot_state();
+        let parent = self.parent.snapshot_state();
         if parent.disposed.get() {
             return SnapshotApplyResult::Failure;
         }

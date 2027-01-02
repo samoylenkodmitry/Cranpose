@@ -57,24 +57,6 @@ impl MutableSnapshot {
         })
     }
 
-    /// Create a new root mutable snapshot.
-    pub fn new(
-        id: SnapshotId,
-        invalid: SnapshotIdSet,
-        read_observer: Option<ReadObserver>,
-        write_observer: Option<WriteObserver>,
-        base_parent_id: SnapshotId,
-    ) -> Rc<Self> {
-        Self::from_parts(
-            id,
-            invalid,
-            read_observer,
-            write_observer,
-            base_parent_id,
-            RuntimeTracking::Untracked,
-        )
-    }
-
     fn validate_not_applied(&self) {
         assert!(!self.applied.get(), "Snapshot has already been applied");
     }
@@ -344,7 +326,7 @@ impl MutableSnapshot {
                     if state.promote_record(source_id).is_err() {
                         return SnapshotApplyResult::Failure;
                     }
-                    applied.tombstone_retiring_value();
+                    applied.free_retiring_value();
                     let new_head_id = state.records().head().snapshot_id();
                     applied_info.push((object_id, state, new_head_id));
                 }
@@ -357,7 +339,7 @@ impl MutableSnapshot {
                     let Ok(new_head_id) = state.commit_merged_record(merged) else {
                         return SnapshotApplyResult::Failure;
                     };
-                    applied.tombstone_retiring_value();
+                    applied.free_retiring_value();
                     applied_info.push((object_id, state, new_head_id));
                 }
             }

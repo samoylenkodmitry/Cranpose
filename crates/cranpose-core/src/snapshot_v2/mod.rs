@@ -900,7 +900,7 @@ where
         invalid,
         merged_read,
         merged_write,
-        Rc::downgrade(&(Rc::clone(parent) as Rc<dyn NestedMutableParent>)),
+        Rc::clone(parent) as Rc<dyn NestedMutableParent>,
         parent_id,
     );
     state.advance();

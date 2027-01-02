@@ -4,9 +4,12 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cranpose_core::{
-    DefaultScheduler, MutableState, OwnedMutableState, Runtime, ownedMutableStateOf,
-    run_in_mutable_snapshot, scheduler_ref,
-    snapshot_v2::{SnapshotApplyResult, take_mutable_snapshot},
+    DefaultScheduler, MutableState, OwnedMutableState, Runtime, derivedStateOf,
+    ownedMutableStateOf, run_in_mutable_snapshot, scheduler_ref,
+    snapshot_v2::{
+        GlobalSnapshot, SnapshotApplyResult, advance_global_snapshot, allocate_record_id,
+        take_mutable_snapshot,
+    },
 };
 
 fn with_state(test: impl FnOnce(MutableState<u32>, MutableState<u32>)) {
@@ -213,5 +216,65 @@ fn equal_writes_of_a_nested_snapshot_and_its_parent_agree() {
         })
         .expect("nobody else wrote");
         assert_eq!(state.get(), 5);
+    });
+}
+
+/// Runs `write` while an open snapshot holds the older records, then frees
+/// the records that nobody reads any more.
+fn clean_up_after(write: impl FnOnce()) {
+    let reader = GlobalSnapshot::get_or_create().take_nested_snapshot(None);
+    write();
+    reader.dispose();
+    for _ in 0..2 {
+        advance_global_snapshot(allocate_record_id());
+    }
+}
+
+#[test]
+fn a_cleanup_keeps_the_value_that_a_dropped_write_hid() {
+    with_state(|state, _| {
+        clean_up_after(|| {
+            run_in_mutable_snapshot(|| state.set(1)).expect("nobody else wrote");
+            let dropped = take_mutable_snapshot(None, None);
+            dropped.enter(|| state.set(2));
+            dropped.dispose();
+        });
+        assert_eq!(state.get(), 1);
+        state.set(3);
+        assert_eq!(state.get(), 3);
+    });
+}
+
+#[test]
+fn a_cleanup_keeps_a_value_that_two_snapshots_wrote_alike() {
+    with_state(|_, _| {
+        let state = ownedMutableStateOf(0);
+        clean_up_after(|| {
+            let first = take_mutable_snapshot(None, None);
+            let second = take_mutable_snapshot(None, None);
+            first.enter(|| state.set(5));
+            second.enter(|| state.set(5));
+            first.apply().check();
+            second.apply().check();
+        });
+        assert_eq!(state.get(), 5);
+        state.set(6);
+        assert_eq!(state.get(), 6);
+    });
+}
+
+#[test]
+fn a_handler_reads_a_nested_write_past_what_it_read_before() {
+    with_state(|state, _| {
+        run_in_mutable_snapshot(|| {
+            let nested = take_mutable_snapshot(None, None);
+            assert_eq!(state.get(), 0);
+            nested.enter(|| state.set(1));
+            assert_eq!(state.get(), 0);
+            nested.apply().check();
+            assert_eq!(state.get(), 1);
+        })
+        .expect("nobody else wrote");
+        assert_eq!(state.get(), 1);
     });
 }
