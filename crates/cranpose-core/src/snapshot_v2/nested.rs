@@ -270,7 +270,15 @@ impl NestedMutableSnapshot {
             return SnapshotApplyResult::Failure;
         };
         let parent = parent.snapshot_state();
-        if parent.disposed.get() || self.settle_conflicts(parent).is_none() {
+        if parent.disposed.get() {
+            return SnapshotApplyResult::Failure;
+        }
+        if !self.has_pending_changes() {
+            self.applied.set(true);
+            self.state.dispose();
+            return SnapshotApplyResult::Success;
+        }
+        if self.settle_conflicts(parent).is_none() {
             return SnapshotApplyResult::Failure;
         }
         parent
