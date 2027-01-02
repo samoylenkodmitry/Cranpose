@@ -42,6 +42,7 @@ pub(crate) struct OwnMark {
 impl OwnMark {
     // The mark of `item`, drawn at `origin` when it belongs to an owned leaf;
     // `None` for a child.
+    #[inline]
     fn of(item: ItemRef<'_>, origin: Option<Point>, over_children: bool) -> Option<Self> {
         let print = content_hash::own_draw_print(item)?;
         let reach = reach::own_draw_reach(item)?;
@@ -170,8 +171,11 @@ impl Marks {
 // reader follows redrawn reach. Drops stale marks when no reader follows it.
 #[inline]
 pub(super) fn ensure_baseline(store: &mut SceneStore, id: RecordId) {
-    store.tree[id.index()].states.invalidate_own();
-    hold_baseline(store, id);
+    let record = &mut store.tree[id.index()];
+    record.states.invalidate_own();
+    if record.flags.contains(RecordFlags::OWN_MARKS_HELD) != store.marks.tracks_redrawn_reach {
+        sync_baseline(store, id);
+    }
 }
 
 // Snapshots the own draws of `parent` as [`ensure_baseline`] does, before an
@@ -196,18 +200,13 @@ fn touch_leaf(store: &mut SceneStore, parent: RecordId, slot: usize) {
         return;
     }
     let index = parent.index();
-    store.tree[index].states.invalidate_own_reach();
-    hold_baseline(store, parent);
+    let record = &mut store.tree[index];
+    record.states.invalidate_own_reach();
+    if !record.flags.contains(RecordFlags::OWN_MARKS_HELD) {
+        sync_baseline(store, parent);
+    }
     store.marks.touched.push(leaf);
     store.redraw_pending(index);
-}
-
-#[inline]
-fn hold_baseline(store: &mut SceneStore, id: RecordId) {
-    let tree = &store.tree[id.index()];
-    if tree.flags.contains(RecordFlags::OWN_MARKS_HELD) != store.marks.tracks_redrawn_reach {
-        sync_baseline(store, id);
-    }
 }
 
 #[cold]

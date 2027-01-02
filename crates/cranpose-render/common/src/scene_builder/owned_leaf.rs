@@ -481,7 +481,7 @@ fn retext_owned_leaf(
     else {
         return false;
     };
-    store.update_owned_leaf(parent, slot, updated);
+    store.update_retexted_leaf(parent, slot, updated);
     true
 }
 
