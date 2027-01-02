@@ -126,6 +126,45 @@ const SHAPES: [Shape; 17] = [
     Shape::Narrowed,
 ];
 
+// How a layout of the test measures.
+trait Laid: Clone + PartialEq + 'static {
+    fn lay(&self, measurables: Measurables<'_>, constraints: Constraints) -> MeasureResult;
+
+    fn intrinsic(&self) -> Size {
+        Size::default()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Lays<T>(T);
+
+impl<T: Laid> MeasurePolicy for Lays<T> {
+    fn measure(
+        &self,
+        _scope: &dyn MeasureScope,
+        measurables: Measurables<'_>,
+        constraints: Constraints,
+    ) -> MeasureResult {
+        self.0.lay(measurables, constraints)
+    }
+
+    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.intrinsic().width
+    }
+
+    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.intrinsic().width
+    }
+
+    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.intrinsic().height
+    }
+
+    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        self.0.intrinsic().height
+    }
+}
+
 // A leaf whose baselines lie 8 under its top.
 #[derive(Clone, PartialEq)]
 struct Label {
@@ -133,13 +172,8 @@ struct Label {
     height: f32,
 }
 
-impl MeasurePolicy for Label {
-    fn measure(
-        &self,
-        _scope: &dyn MeasureScope,
-        _measurables: Measurables<'_>,
-        _constraints: Constraints,
-    ) -> MeasureResult {
+impl Laid for Label {
+    fn lay(&self, _measurables: Measurables<'_>, _constraints: Constraints) -> MeasureResult {
         let size = Size {
             width: self.width,
             height: self.height,
@@ -148,20 +182,11 @@ impl MeasurePolicy for Label {
             .with_alignment_lines(AlignmentLines::new(Some(8.0), Some(8.0)))
     }
 
-    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.width
-    }
-
-    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.width
-    }
-
-    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.height
-    }
-
-    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.height
+    fn intrinsic(&self) -> Size {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 
@@ -170,13 +195,8 @@ impl MeasurePolicy for Label {
 #[derive(Clone, PartialEq)]
 struct Apart(MutableState<f32>);
 
-impl MeasurePolicy for Apart {
-    fn measure(
-        &self,
-        _scope: &dyn MeasureScope,
-        measurables: Measurables<'_>,
-        constraints: Constraints,
-    ) -> MeasureResult {
+impl Laid for Apart {
+    fn lay(&self, measurables: Measurables<'_>, constraints: Constraints) -> MeasureResult {
         let step = self.0.get();
         let mut placements = Vec::new();
         for index in 0..measurables.len() {
@@ -194,56 +214,19 @@ impl MeasurePolicy for Apart {
         MeasureResult::new(size, placements)
             .with_alignment_lines(AlignmentLines::new(Some(13.0), None))
     }
-
-    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
 }
 
 // A leaf as high as a scroll's offset.
 #[derive(Clone, PartialEq)]
 struct ScrolledFar(ScrollState);
 
-impl MeasurePolicy for ScrolledFar {
-    fn measure(
-        &self,
-        _scope: &dyn MeasureScope,
-        _measurables: Measurables<'_>,
-        _constraints: Constraints,
-    ) -> MeasureResult {
+impl Laid for ScrolledFar {
+    fn lay(&self, _measurables: Measurables<'_>, _constraints: Constraints) -> MeasureResult {
         let size = Size {
             width: 6.0,
             height: self.0.value(),
         };
         MeasureResult::new(size, Vec::new())
-    }
-
-    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        6.0
-    }
-
-    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        6.0
-    }
-
-    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
     }
 }
 
@@ -376,7 +359,7 @@ fn Labels(count: usize, width: f32, height: f32) {
     for _ in 0..count {
         Layout(
             Modifier::empty().background(GREY).clickable(|_| {}),
-            Label { width, height },
+            Lays(Label { width, height }),
             || {},
         );
     }
@@ -386,13 +369,8 @@ fn Labels(count: usize, width: f32, height: f32) {
 #[derive(Clone, PartialEq)]
 struct ShownOver25(MutableState<f32>);
 
-impl MeasurePolicy for ShownOver25 {
-    fn measure(
-        &self,
-        _scope: &dyn MeasureScope,
-        measurables: Measurables<'_>,
-        constraints: Constraints,
-    ) -> MeasureResult {
+impl Laid for ShownOver25 {
+    fn lay(&self, measurables: Measurables<'_>, constraints: Constraints) -> MeasureResult {
         if self.0.get() <= 25.0 {
             return MeasureResult::new(Size::default(), Vec::new());
         }
@@ -402,22 +380,6 @@ impl MeasurePolicy for ShownOver25 {
             height: child.height(),
         };
         MeasureResult::new(size, vec![Placement::new(child.node_id(), 0.0, 0.0, 0.0)])
-    }
-
-    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
     }
 }
 
@@ -447,7 +409,11 @@ fn Layers() {
                 .background(GREY),
             BoxSpec::default(),
             move || {
-                Layout(Modifier::empty().background(GREY), inner.clone(), || {});
+                Layout(
+                    Modifier::empty().background(GREY),
+                    Lays(inner.clone()),
+                    || {},
+                );
             },
         );
     }
@@ -543,7 +509,7 @@ fn ScrollAlone(shape: Shape, states: States) -> Option<NodeId> {
             );
             Rows(height);
         }),
-        Shape::Policy => Layout(scrolled, Apart(height), || Labels(9, 60.0, 30.0)),
+        Shape::Policy => Layout(scrolled, Lays(Apart(height)), || Labels(9, 60.0, 30.0)),
         Shape::Padding => Column(
             scrolled.padding(height.get() / 2.0),
             ColumnSpec::default(),
@@ -551,7 +517,7 @@ fn ScrollAlone(shape: Shape, states: States) -> Option<NodeId> {
         ),
         Shape::OwnBaseline => Layout(
             whole().then(at_40()).vertical_scroll(scroll, false),
-            Apart(height),
+            Lays(Apart(height)),
             || Labels(9, 60.0, 30.0),
         ),
         _ => return None,
@@ -566,7 +532,7 @@ fn ScrollInside(shape: Shape, states: States) -> NodeId {
         Shape::Subcomposed => BoxWithConstraints(whole(), move |_| {
             Scrolled(scroll);
         }),
-        Shape::Hidden => Layout(whole(), ShownOver25(height), move || {
+        Shape::Hidden => Layout(whole(), Lays(ShownOver25(height)), move || {
             Scrolled(scroll);
         }),
         Shape::Narrowed => {
@@ -613,14 +579,14 @@ fn Narrowed(scroll: ScrollState) {
 #[composable]
 fn Beside(shape: Shape, scroll: ScrollState) {
     if shape == Shape::Bar {
-        Layout(Modifier::empty(), ScrolledFar(scroll), || {});
+        Layout(Modifier::empty(), Lays(ScrolledFar(scroll)), || {});
     }
     if shape == Shape::Baseline {
         let label = Label {
             width: 20.0,
             height: 20.0,
         };
-        Layout(Modifier::empty().align_by_baseline(), label, || {});
+        Layout(Modifier::empty().align_by_baseline(), Lays(label), || {});
     }
 }
 
@@ -835,35 +801,14 @@ impl PartialEq for Told {
     }
 }
 
-impl MeasurePolicy for Told {
-    fn measure(
-        &self,
-        _scope: &dyn MeasureScope,
-        measurables: Measurables<'_>,
-        constraints: Constraints,
-    ) -> MeasureResult {
+impl Laid for Told {
+    fn lay(&self, measurables: Measurables<'_>, constraints: Constraints) -> MeasureResult {
         let child = measurables.at(0).measure(constraints);
         let size = Size {
             width: child.width(),
             height: self.0.get(),
         };
         MeasureResult::new(size, vec![Placement::new(child.node_id(), 0.0, 0.0, 0.0)])
-    }
-
-    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
-        0.0
-    }
-
-    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.0.get()
-    }
-
-    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
-        self.0.get()
     }
 }
 
@@ -897,17 +842,21 @@ fn ToldScreen(told: Told, states_out: Rc<Cell<Option<ToldStates>>>) {
     let found = Rc::clone(&node);
     Row(Modifier::empty(), RowSpec::default(), move || {
         let (found, told) = (Rc::clone(&found), told.clone());
-        Layout(Modifier::empty(), ShownOver25(states.shown), move || {
-            let whole = Modifier::empty().size(Size {
-                width: 120.0,
-                height: 100.0,
-            });
-            found.set(Some(Layout(
-                whole.vertical_scroll(states.scroll, false),
-                told.clone(),
-                || Labels(1, 60.0, 30.0),
-            )));
-        });
+        Layout(
+            Modifier::empty(),
+            Lays(ShownOver25(states.shown)),
+            move || {
+                let whole = Modifier::empty().size(Size {
+                    width: 120.0,
+                    height: 100.0,
+                });
+                found.set(Some(Layout(
+                    whole.vertical_scroll(states.scroll, false),
+                    Lays(told.clone()),
+                    || Labels(1, 60.0, 30.0),
+                )));
+            },
+        );
     });
     let node = node.get().expect("the layout is composed");
     let (asks, scroll) = (states.asks.get(), states.scroll);
