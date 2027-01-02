@@ -27,7 +27,7 @@ pub(crate) struct ContentMover {
     // it measured with. `None` when it has to measure.
     pub(super) place: PlaceContent,
     // Takes what the measure policy of a node with children answered.
-    pub(super) note_answer: fn(&LayoutBuilderState, NodeId, &NodeCache, PolicyAnswer),
+    keep_answer: fn(&LayoutBuilderState, NodeId, &NodeCache, PolicyAnswer),
     // Ends the moves of the pass.
     pub(super) end: fn(&LayoutBuilderState),
 }
@@ -35,7 +35,7 @@ pub(crate) struct ContentMover {
 pub(crate) static CONTENT_MOVER: ContentMover = ContentMover {
     mark: mark_moves,
     place: LayoutBuilderState::place_content_again,
-    note_answer: LayoutBuilderState::note_policy_answer,
+    keep_answer: LayoutBuilderState::keep_policy_answer,
     end: LayoutBuilderState::end_moves,
 };
 
@@ -114,9 +114,24 @@ impl LayoutBuilderState {
         Ok(size.and_then(|_| parts.held_measurement()))
     }
 
+    // Notes what the measure policy of a node with children answered.
+    #[inline]
+    pub(super) fn note_policy_answer(
+        &self,
+        node_id: NodeId,
+        cache: &NodeCache,
+        answer: Option<PolicyAnswer>,
+    ) {
+        if let Some(mover) = self.context.content_moves().mover.get()
+            && let Some(answer) = answer
+        {
+            (mover.keep_answer)(self, node_id, cache, answer);
+        }
+    }
+
     // Keeps what the measure policy of a node with children answered, once the
     // content of the node has moved.
-    fn note_policy_answer(&self, node_id: NodeId, cache: &NodeCache, answer: PolicyAnswer) {
+    fn keep_policy_answer(&self, node_id: NodeId, cache: &NodeCache, answer: PolicyAnswer) {
         if self.places_content_again(node_id) {
             cache.keep_policy_answer(answer);
         } else {

@@ -218,11 +218,8 @@ fn measure_through_general_chain(
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);
     let children_stay = kept.is_some_and(KeptPolicy::stands);
-    if !children.is_empty()
-        && let Some(mover) = pass.context.content_moves().mover.get()
-        && let Some(answer) = trace.policy.get()
-    {
-        (mover.note_answer)(pass, parent.node_id, parent.parts.cache(), answer);
+    if !children.is_empty() {
+        pass.note_policy_answer(parent.node_id, parent.parts.cache(), trace.policy.get());
     }
     *out_hold = if children_stay || chain.window_root || hold_demand == HoldDemand::Skip {
         MeasuredHold::default()
