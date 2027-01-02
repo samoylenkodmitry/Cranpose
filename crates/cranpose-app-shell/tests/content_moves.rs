@@ -8,7 +8,9 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, PointerSource};
-use cranpose_core::{MutableState, NodeId, SideEffect, mutableStateOf, remember};
+use cranpose_core::{
+    MutableState, NodeId, SideEffect, mutableStateOf, remember, rememberMutableStateOf,
+};
 use cranpose_foundation::{
     DelegatableNode, LayoutModifierNode, ModifierNode, ModifierNodeContext, ModifierNodeElement,
     NodeCapabilities, NodeState,
