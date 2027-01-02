@@ -34,6 +34,11 @@ impl LineFlags {
         self.0 & (ELLIPSIZED | PARAGRAPH_GOES_ON) == PARAGRAPH_GOES_ON
     }
 
+    // Whether the next line is known to go on with the line's paragraph.
+    pub(crate) fn paragraph_goes_on(self) -> bool {
+        self.0 & PARAGRAPH_GOES_ON != 0
+    }
+
     pub(crate) fn note_paragraph_goes_on(&mut self) {
         self.0 |= PARAGRAPH_GOES_ON;
     }
