@@ -8,7 +8,9 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, PointerSource};
-use cranpose_core::{MutableState, NodeId, SideEffect, rememberMutableStateOf};
+use cranpose_core::{
+    MutableState, NodeId, SideEffect, mutableStateOf, remember, rememberMutableStateOf,
+};
 use cranpose_foundation::{
     DelegatableNode, LayoutModifierNode, ModifierNode, ModifierNodeContext, ModifierNodeElement,
     NodeCapabilities, NodeState,
@@ -758,11 +760,12 @@ struct ToldStates {
 
 #[composable]
 fn ToldScreen(told: Told, states_out: Rc<Cell<Option<ToldStates>>>) {
-    let states = ToldStates {
-        scroll: rememberScrollState!(0.0),
-        asks: rememberMutableStateOf(|| Asks::Nothing),
-        shown: rememberMutableStateOf(|| 30.0),
-    };
+    let states = remember(|| ToldStates {
+        scroll: ScrollState::new(0.0),
+        asks: mutableStateOf(Asks::Nothing),
+        shown: mutableStateOf(30.0),
+    })
+    .with(|states| *states);
     states_out.set(Some(states));
     let node = Rc::new(Cell::new(None));
     let found = Rc::clone(&node);
