@@ -8,6 +8,8 @@ use std::{mem::size_of, ops::Range};
 use cranpose_core::{NodeId, RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_ui::{Point, Rect, Size};
 
+use crate::graph::TextPrimitiveNode;
+
 use super::{
     Item, RecordEvent, RecordKind, SceneStore, Span, SpanPool, node_records::LookupTarget,
 };
@@ -361,6 +363,26 @@ impl OwnedLeaves {
     reason = "owned leaf storage lives in its own module to keep store.rs concise"
 )]
 impl SceneStore {
+    // Snapshots `parent`'s own-draw marks before an edit of its owned leaf
+    // `slot` alone, which spares the update's end a look at its other draws.
+    #[inline]
+    fn prepare_leaf_redraw(&mut self, _parent: RecordId, _slot: usize) {
+        #[cfg(feature = "window-damage")]
+        super::own_marks::ensure_leaf_baseline(self, _parent, _slot);
+    }
+
+    // The text of `item`, which the owned leaf `slot` of `parent` draws.
+    #[inline]
+    pub(crate) fn leaf_text_mut(
+        &mut self,
+        parent: RecordId,
+        slot: usize,
+        item: Item,
+    ) -> &mut TextPrimitiveNode {
+        self.prepare_leaf_redraw(parent, slot);
+        &mut self.texts[item.index()]
+    }
+
     // Locates `node`: either its own record row or a generation-checked slot in
     // its parent record's owned-leaf span.
     #[inline]
