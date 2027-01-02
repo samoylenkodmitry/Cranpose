@@ -71,7 +71,12 @@ impl LayoutBuilderState {
             return Ok(None);
         };
         let size = self
-            .run_modifiers_alone((node_id, parts), constraints, &answer)
+            .run_modifiers_alone(
+                (node_id, parts),
+                parts.runtime_state().borrow(),
+                constraints,
+                &answer,
+            )
             .map_err(|err| *err)?;
         Ok(size.and_then(|_| parts.held_measurement()))
     }

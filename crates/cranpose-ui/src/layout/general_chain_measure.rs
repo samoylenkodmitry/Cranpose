@@ -9,7 +9,7 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurable
 use super::{MeasuredParent, ModifierChainMeasurement, Outcome, PassCleanup};
 use crate::{
     layout::{
-        LayoutBuilderState, ModifierChainInputs, OwnSize,
+        LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs, OwnSize,
         chain_measure_trace::ChainMeasureTrace,
         coordinator_chain::CoordinatorFrame,
         frame_layout_arena::VecPools,
@@ -30,13 +30,12 @@ impl LayoutBuilderState {
     #[inline(never)]
     pub(super) fn measure_through_non_direct_chain(
         self: &Rc<Self>,
-        parent: MeasuredParent<'_>,
+        (parent, kept): (MeasuredParent<'_>, Option<&PolicyAnswer>),
         children: Measurables<'_>,
         scope: &crate::density::DensityMeasureScope,
         prev_geometry: (Size, Point),
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
         (placements, out_hold): (&mut Vec<Placement>, &mut MeasuredHold),
-        kept: Option<&PolicyAnswer>,
     ) -> ModifierChainMeasurement {
         let mut measurement = measure_through_general_chain(
             (self, parent, kept),
@@ -80,11 +79,11 @@ impl LayoutBuilderState {
     pub(in crate::layout) fn run_modifiers_alone(
         self: &Rc<Self>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
         constraints: Constraints,
         answer: &PolicyAnswer,
     ) -> Result<Option<Size>, Box<NodeError>> {
         let _child_errors = self.child_error.enter();
-        let runtime_state = parts.runtime_state().borrow();
         let chain = runtime_state.coordinator_chain.cached_inputs();
         let layout_state = parts.layout_state();
         let prev_geometry = (layout_state.size(), layout_state.content_offset());
@@ -96,20 +95,20 @@ impl LayoutBuilderState {
             // What the measure policy read stays with the node.
             let _reading = self.context.measure_reads.reading_more(node_id);
             let child_list = ChildMeasurableList::new(child_states, self, ChildPass::Measure);
+            let parent = MeasuredParent {
+                node_id,
+                parts,
+                runtime_state: &runtime_state,
+                child_states,
+                start_revision: Some(parts.cache().revision()),
+            };
             let measurement = self.measure_through_non_direct_chain(
-                MeasuredParent {
-                    node_id,
-                    parts,
-                    runtime_state: &runtime_state,
-                    child_states,
-                    start_revision: Some(parts.cache().revision()),
-                },
+                (parent, Some(answer)),
                 child_list.measurables(&chain),
                 &crate::density::DensityMeasureScope::new(chain.density),
                 prev_geometry,
                 (chain, constraints, parts.cache().hold_demand(constraints)),
                 (&mut pools.placements, &mut hold),
-                Some(answer),
             );
             cleanup.disarm();
             measurement

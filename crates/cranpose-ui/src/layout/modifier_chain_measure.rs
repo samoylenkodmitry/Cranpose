@@ -623,13 +623,12 @@ impl LayoutBuilderState {
         let placements = placements.unwrap_or(&mut fallback);
 
         self.measure_through_non_direct_chain(
-            parent,
+            (parent, None),
             children,
             &scope,
             prev_geometry,
             (chain, constraints, hold_demand),
             (placements, out_hold),
-            None,
         )
     }
 

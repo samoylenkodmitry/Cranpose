@@ -95,9 +95,12 @@ enum Shape {
     // baseline of a label, and one that the layout gives itself.
     LabelBaseline,
     OwnBaseline,
+    // A modifier narrows the content by the offset, in a box that is four
+    // heights wide.
+    Narrowed,
 }
 
-const SHAPES: [Shape; 16] = [
+const SHAPES: [Shape; 17] = [
     Shape::Column,
     Shape::Reversed,
     Shape::PaddedOutside,
@@ -114,6 +117,7 @@ const SHAPES: [Shape; 16] = [
     Shape::Padding,
     Shape::LabelBaseline,
     Shape::OwnBaseline,
+    Shape::Narrowed,
 ];
 
 // A leaf whose baselines lie 8 under its top.
@@ -285,6 +289,76 @@ impl ModifierNodeElement for BaselineAt40 {
     }
 
     fn update(&self, _: &mut BaselineAt40Node) {}
+
+    fn capabilities(&self) -> NodeCapabilities {
+        NodeCapabilities::LAYOUT
+    }
+}
+
+// Gives the content a width that the scroll's offset takes from, and asks for
+// nothing when the offset changes.
+#[derive(Clone, PartialEq)]
+struct NarrowedBy(ScrollState);
+
+impl std::hash::Hash for NarrowedBy {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+impl std::fmt::Debug for NarrowedBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NarrowedBy")
+    }
+}
+
+struct NarrowedByNode(ScrollState, NodeState);
+
+impl DelegatableNode for NarrowedByNode {
+    fn node_state(&self) -> &NodeState {
+        &self.1
+    }
+}
+
+impl ModifierNode for NarrowedByNode {
+    fn as_layout_node(&self) -> Option<&dyn LayoutModifierNode> {
+        Some(self)
+    }
+
+    fn as_layout_node_mut(&mut self) -> Option<&mut dyn LayoutModifierNode> {
+        Some(self)
+    }
+}
+
+impl LayoutModifierNode for NarrowedByNode {
+    fn measure(
+        &self,
+        _: &mut dyn ModifierNodeContext,
+        measurable: &dyn Measurable,
+        constraints: Constraints,
+    ) -> LayoutModifierMeasureResult {
+        let width = (constraints.max_width - self.0.value_non_reactive()).max(10.0);
+        let content = measurable.measure(Constraints {
+            min_width: 0.0,
+            max_width: width,
+            ..constraints
+        });
+        let size = Size {
+            width: constraints.max_width,
+            height: content.height(),
+        };
+        LayoutModifierMeasureResult::new(size, 0.0, 0.0)
+    }
+}
+
+impl ModifierNodeElement for NarrowedBy {
+    type Node = NarrowedByNode;
+
+    fn create(&self) -> NarrowedByNode {
+        NarrowedByNode(self.0, NodeState::default())
+    }
+
+    fn update(&self, node: &mut NarrowedByNode) {
+        node.0 = self.0;
+    }
 
     fn capabilities(&self) -> NodeCapabilities {
         NodeCapabilities::LAYOUT
@@ -516,6 +590,32 @@ fn ScrolledScreen(shape: Shape, start: Place, captured: Captured) {
                     Apart(height),
                     || Labels(9, 60.0, 30.0),
                 ),
+                Shape::Narrowed => {
+                    let size = Size {
+                        width: height.get() * 4.0,
+                        height: 100.0,
+                    };
+                    let narrowed = Modifier::empty()
+                        .fill_max_size()
+                        .vertical_scroll(scroll, false)
+                        .then(Modifier::with_element(NarrowedBy(scroll)));
+                    Box(
+                        Modifier::empty().size(size),
+                        BoxSpec::default(),
+                        move || {
+                            Column(narrowed.clone(), ColumnSpec::default(), || {
+                                let wide = Modifier::empty().fill_max_width();
+                                Labels(7, 60.0, 30.0);
+                                Box(
+                                    wide.height(20.0).background(GREY),
+                                    BoxSpec::default(),
+                                    || {},
+                                );
+                                Labels(7, 60.0, 30.0);
+                            });
+                        },
+                    )
+                }
             };
             *found.borrow_mut() = Some(scrolled);
         },
