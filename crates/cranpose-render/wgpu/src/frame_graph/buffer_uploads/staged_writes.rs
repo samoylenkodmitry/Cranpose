@@ -131,9 +131,12 @@ impl StagedWrites {
     }
 
     pub(super) fn end_frame(&mut self) {
+        self.bulk_phase.end_frame();
+        if self.belt.is_none() {
+            return;
+        }
         self.finish();
         self.recall();
-        self.bulk_phase.end_frame();
         let written = std::mem::take(&mut self.frame_bytes);
         let peak = written.max(self.retained_workload);
         // Even the smallest write needs a whole chunk until its frame completes.
