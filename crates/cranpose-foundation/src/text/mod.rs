@@ -22,6 +22,7 @@
 //! ```
 
 mod buffer;
+mod edit_history;
 mod graphemes;
 mod input_transformation;
 mod line_limits;

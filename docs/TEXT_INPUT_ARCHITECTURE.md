@@ -16,6 +16,14 @@ the buffer checks character boundaries for each edit. See
 [`buffer.rs`](../crates/cranpose-foundation/src/text/buffer.rs) and
 [`range.rs`](../crates/cranpose-foundation/src/text/range.rs).
 
+The undo history holds up to 100 changes, each the stretch of the text that an
+edit replaced and what it put there. One undo takes back one group of edits, as
+in Compose: typing that runs on, deletes in one direction, or a whole
+composition of an input method. A group lasts 5 seconds from its first edit. A
+new line, a replaced selection and a paste stand alone. Hosts give typed text
+to `AppShell::on_ime_commit` or `on_ime_replace` and pasted text to `on_paste`.
+See [`edit_history.rs`](../crates/cranpose-foundation/src/text/edit_history.rs).
+
 ## Composition and input
 
 `BasicTextField` is the simple entry point. `BasicTextFieldWithOptions` exposes

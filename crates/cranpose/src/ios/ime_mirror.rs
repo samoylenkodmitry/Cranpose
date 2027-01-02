@@ -353,8 +353,7 @@ pub(crate) fn apply_ime_ops(
     for op in take_ime_ops() {
         match op {
             ImeOp::Replace(start, end, text) => {
-                shell.on_ime_set_selection(start, end);
-                shell.on_paste(&text);
+                shell.on_ime_replace(start, end, &text);
             }
             ImeOp::SetComposition(text, cursor) => {
                 shell.on_ime_preedit(&text, cursor);

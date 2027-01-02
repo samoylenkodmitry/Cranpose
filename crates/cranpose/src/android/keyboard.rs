@@ -562,8 +562,7 @@ fn map_keycode(keycode: Keycode) -> Key {
 
 fn dispatch_commit_text(shell: &mut AppShell<WgpuRenderer>, text: &str, new_cursor_position: i32) {
     let before = shell.ime_editor_state();
-    shell.on_ime_preedit("", None);
-    let _ = shell.on_paste(text);
+    let _: bool = shell.on_ime_commit(text);
     if new_cursor_position != 1
         && let Some(after) = shell.ime_editor_state()
     {

@@ -5,6 +5,7 @@ use super::*;
 
 mod dispatch_stop;
 pub(crate) mod extra_pointers;
+mod ime_commit;
 pub(crate) mod key_activation;
 mod key_navigation;
 mod pointer_claim;
