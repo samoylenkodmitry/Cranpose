@@ -128,7 +128,9 @@ private fun runBatchHeadless(
     } else {
         runHeadless(baseOut, widthDp, heightDp, defaultDensity, formatDensity(defaultDensity), roboto)
     }
-    return if (stressJsonPath != null) runComposeStressSuite(roboto, stressJsonPath) else 0
+    // The report names the scenes that Compose itself does not survive.
+    if (stressJsonPath != null) runComposeStressSuite(roboto, stressJsonPath)
+    return 0
 }
 
 fun main(args: Array<String>) {

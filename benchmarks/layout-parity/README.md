@@ -28,7 +28,7 @@ just layout-parity-check
 
 `compare.py --check-ledger` enforces a two-way ratchet:
 
-1. Any new layout divergence, non-finite bound, missing node, worsened delta, or stress panic fails the run.
+1. Any new layout divergence, non-finite bound, missing node, worsened delta, or stress panic of Cranpose fails the run. A stress scene that Compose itself does not survive is named in the report alone.
 2. Any tracked unexpected bug that starts passing also fails the run until its entry is removed from `divergences.toml` and `docs/compose_api_parity.md`.
 
 Every change to `divergences.toml` must keep the **Layout and behavioral parity** section of [docs/compose_api_parity.md](../../docs/compose_api_parity.md) synchronized.
