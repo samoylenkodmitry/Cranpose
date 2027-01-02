@@ -32,10 +32,6 @@ impl DirtyNodeSet {
     }
 }
 
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "what only the layout repasses hold"
-)]
 impl DirtyNodeSet<LayoutRepass> {
     // A node that has to measure does so, whatever else it asks for.
     pub(super) fn schedule_layout(&mut self, node_id: NodeId, repass: LayoutRepass) {
@@ -74,10 +70,6 @@ impl DirtyNodeSet<LayoutRepass> {
     }
 }
 
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "what the sets of all passes share"
-)]
 impl<V> DirtyNodeSet<V> {
     pub(super) fn has_pending_repass(&self) -> bool {
         !self.nodes.is_empty()

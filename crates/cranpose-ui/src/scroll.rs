@@ -371,6 +371,10 @@ impl ScrollState {
         if let Some(inner) = self.inner.try_get() {
             inner.held_scroll.clear();
         }
+        let held = self.value.try_get_non_reactive();
+        if held.is_some_and(|held| held.to_bits() == clamped.to_bits()) {
+            return;
+        }
         self.value.set(clamped);
 
         self.invalidate();

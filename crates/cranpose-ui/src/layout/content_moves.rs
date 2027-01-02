@@ -64,13 +64,16 @@ impl LayoutBuilderState {
         else {
             return Ok(None);
         };
-        let runtime_state = parts.runtime_state().borrow();
-        let chain = runtime_state.coordinator_chain.cached_inputs();
+        let chain = parts
+            .runtime_state()
+            .borrow()
+            .coordinator_chain
+            .cached_inputs();
         let layout_state = parts.layout_state();
         let size = self
             .run_layout_parts_measure(
                 (node_id, parts),
-                runtime_state,
+                parts.runtime_state().borrow(),
                 chain,
                 (layout_state.size(), layout_state.content_offset()),
                 constraints,

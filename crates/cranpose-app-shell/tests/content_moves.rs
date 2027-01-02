@@ -474,7 +474,7 @@ fn ScrolledScreen(shape: Shape, start: Place, captured: Captured) {
                 }
                 Shape::Policy => {
                     Layout(whole.vertical_scroll(scroll, false), Apart(height), || {
-                        Labels(9, 60.0, 30.0)
+                        Labels(9, 60.0, 30.0);
                     })
                 }
                 Shape::Bar => {
@@ -739,57 +739,60 @@ impl MeasurePolicy for Told {
     }
 }
 
-// What the owner of the layout does in a frame, in this order.
+// What the owner of the layout does once it is composed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asks {
-    ScrollThenMeasure,
-    MeasureThenScroll,
-    MeasureAndHide,
-    ScrollAndShow,
+    ScrollThenMeasure(f32),
+    MeasureThenScroll(f32),
+    Measure,
+    Nothing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ToldStates {
+    scroll: ScrollState,
+    asks: MutableState<Asks>,
+    // Over 25 while the layout is measured.
+    shown: MutableState<f32>,
 }
 
 #[composable]
-fn ToldScreen(
-    told: Told,
-    asks: MutableState<Option<(Asks, f32)>>,
-    scroll_out: Rc<Cell<Option<ScrollState>>>,
-) {
-    let scroll = rememberScrollState!(0.0);
-    scroll_out.set(Some(scroll));
-    let whole = Modifier::empty().size(Size {
-        width: 120.0,
-        height: 100.0,
-    });
-    let shown = rememberMutableStateOf(|| 30.0);
+fn ToldScreen(told: Told, states_out: Rc<Cell<Option<ToldStates>>>) {
+    let states = ToldStates {
+        scroll: rememberScrollState!(0.0),
+        asks: rememberMutableStateOf(|| Asks::Nothing),
+        shown: rememberMutableStateOf(|| 30.0),
+    };
+    states_out.set(Some(states));
     let node = Rc::new(Cell::new(None));
     let found = Rc::clone(&node);
-    Layout(Modifier::empty(), ShownOver25(shown), move || {
-        found.set(Some(Layout(
-            whole.clone().vertical_scroll(scroll, false),
-            told.clone(),
-            || Labels(1, 60.0, 30.0),
-        )));
+    Row(Modifier::empty(), RowSpec::default(), move || {
+        let (found, told) = (Rc::clone(&found), told.clone());
+        Layout(Modifier::empty(), ShownOver25(states.shown), move || {
+            let whole = Modifier::empty().size(Size {
+                width: 120.0,
+                height: 100.0,
+            });
+            found.set(Some(Layout(
+                whole.vertical_scroll(states.scroll, false),
+                told.clone(),
+                || Labels(1, 60.0, 30.0),
+            )));
+        });
     });
     let node = node.get().expect("the layout is composed");
-    let asks = asks.get();
+    let (asks, scroll) = (states.asks.get(), states.scroll);
     SideEffect(move || match asks {
-        Some((Asks::ScrollThenMeasure, to)) => {
+        Asks::ScrollThenMeasure(to) => {
             scroll.scroll_to(to);
             schedule_layout_repass(node);
         }
-        Some((Asks::MeasureThenScroll, to)) => {
+        Asks::MeasureThenScroll(to) => {
             schedule_layout_repass(node);
             scroll.scroll_to(to);
         }
-        Some((Asks::MeasureAndHide, _)) => {
-            schedule_layout_repass(node);
-            shown.set(0.0);
-        }
-        Some((Asks::ScrollAndShow, to)) => {
-            scroll.scroll_to(to);
-            shown.set(30.0);
-        }
-        None => {}
+        Asks::Measure => schedule_layout_repass(node),
+        Asks::Nothing => {}
     });
 }
 
@@ -797,39 +800,39 @@ fn ToldScreen(
 fn a_scroll_takes_no_measure_away() {
     for order in [Asks::ScrollThenMeasure, Asks::MeasureThenScroll] {
         let told = Told(Rc::new(Cell::new(300.0)));
-        let scroll = Rc::new(Cell::new(None));
-        let ask = Rc::new(Cell::new(None));
+        let found = Rc::new(Cell::new(None));
         let (mut shell, _) = checking_shell(false, {
-            let (told, scroll, ask) = (told.clone(), Rc::clone(&scroll), Rc::clone(&ask));
-            move || {
-                let asks = rememberMutableStateOf(|| None);
-                ask.set(Some(asks));
-                ToldScreen(told.clone(), asks, Rc::clone(&scroll));
-            }
+            let (told, found) = (told.clone(), Rc::clone(&found));
+            move || ToldScreen(told.clone(), Rc::clone(&found))
         });
         shell.update();
-        let scroll: ScrollState = scroll.get().expect("the screen is composed");
-        let ask: MutableState<Option<(Asks, f32)>> = ask.get().expect("the screen is composed");
-        assert_eq!(scroll.max_value(), 200.0);
+        let states: ToldStates = found.get().expect("the screen is composed");
+        let ends = || {
+            (
+                states.scroll.value_non_reactive(),
+                states.scroll.max_value(),
+            )
+        };
+        assert_eq!(ends(), (0.0, 200.0));
         for (height, to) in [(300.0, 20.0), (420.0, 35.0), (260.0, 50.0), (500.0, 51.0)] {
             told.0.set(height);
-            ask.set(Some((order, to)));
+            states.asks.set(order(to));
             shell.update();
-            assert_eq!(
-                (scroll.value_non_reactive(), scroll.max_value()),
-                (to, height - 100.0),
-                "{order:?} at the height {height}"
-            );
+            assert_eq!(ends(), (to, height - 100.0), "{:?}", order(to));
         }
-        // No measure reaches the layout in the frame that asks for it.
+        states.scroll.scroll_to(51.5);
+        shell.update();
+        assert_eq!(ends(), (51.5, 400.0));
+        // The frame that asks for the measure hides the layout, so the measure
+        // waits for the frame that shows it, which scrolls too.
         told.0.set(700.0);
-        for asks in [Asks::MeasureAndHide, Asks::ScrollAndShow] {
-            ask.set(Some((asks, 52.0)));
-            shell.update();
-        }
-        assert_eq!(
-            (scroll.value_non_reactive(), scroll.max_value()),
-            (52.0, 600.0)
-        );
+        states.shown.set(0.0);
+        states.asks.set(Asks::Measure);
+        shell.update();
+        assert_eq!(ends(), (51.5, 400.0));
+        states.shown.set(30.0);
+        states.scroll.scroll_to(52.0);
+        shell.update();
+        assert_eq!(ends(), (52.0, 600.0));
     }
 }
