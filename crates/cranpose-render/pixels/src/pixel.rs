@@ -33,10 +33,7 @@ fn blend_runs<P: Pixel>(mut pixels: &mut [P], mut blend: impl FnMut(&mut P)) {
     while let Some((first, rest)) = pixels.split_first_mut() {
         let under = *first;
         blend(first);
-        let alike = match rest.first() {
-            Some(next) if *next == under => P::replace_run(rest, under, *first),
-            _ => 0,
-        };
+        let alike = P::replace_run(rest, under, *first);
         pixels = rest.get_mut(alike..).unwrap_or_default();
     }
 }
@@ -55,12 +52,21 @@ fn replace_run<T: Copy + PartialEq>(cells: &mut [T], under: T, over: T) -> usize
     alike
 }
 
-// As `replace_run`, two 16-bit pixels at a time. It may end one pixel before
-// the run does.
+// As `replace_run`, and past the first pixels two 16-bit ones at a time. It may
+// end one pixel before the run does.
+#[inline]
 fn replace_run_565(pixels: &mut [u16], under: u16, over: u16) -> usize {
-    if pixels.len() < WORTH_WORDS {
-        return replace_run(pixels, under, over);
+    let (near, far) = pixels.split_at_mut(pixels.len().min(WORTH_WORDS));
+    let alike = replace_run(near, under, over);
+    if alike == near.len() && !far.is_empty() {
+        alike + replace_long_run_565(far, under, over)
+    } else {
+        alike
     }
+}
+
+#[inline(never)]
+fn replace_long_run_565(pixels: &mut [u16], under: u16, over: u16) -> usize {
     let (head, words, tail) = bytemuck::pod_align_to_mut::<u16, u32>(pixels);
     let first = replace_run(head, under, over);
     if first < head.len() {
