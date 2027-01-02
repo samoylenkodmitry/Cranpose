@@ -13,7 +13,7 @@ use super::{
     WalkContext,
     push_content::{push_content, push_text_node, run_placement_at},
     rigid_snap::{ContentMotion, content_needs_rigid_snap, rigid_snap_anchor},
-    shown::{Drawn, outside_clip, record_drawn, record_hidden, with_draw_slack},
+    shown::{Drawn, outside_clip, record_drawn, record_hidden},
 };
 use crate::{
     scene::{ContentContext, RunDraw, SnapAnchor, TextDraw},
@@ -38,6 +38,11 @@ impl LeafSnap {
     }
 }
 
+// From how many leaves on a walk tests each against the changed region. The
+// test first looks up the region's parts near the record, which a few leaves
+// do not pay for.
+const MANY_LEAVES: usize = 4;
+
 // The leaves that one record draws itself and a walk has still to take, in the
 // order of their items.
 pub(super) struct LeavesLeft<'l, 'c> {
@@ -51,25 +56,32 @@ pub(super) struct LeavesLeft<'l, 'c> {
 
 impl<'l, 'c> LeavesLeft<'l, 'c> {
     // The leaves of `layer` under `context`.
+    #[inline]
     pub(super) fn of(layer: LayerRef<'l>, context: &WalkContext<'c>) -> Self {
         let leaves = layer.owned_leaves();
         let content_offset = layer.content_offset();
-        let cull = match context.cull {
-            Some(cull) if !leaves.is_empty() => {
+        let snap = if leaves.is_empty() {
+            LeafSnap::TranslatedOnly
+        } else {
+            LeafSnap::for_layer(layer, ContentMotion::from(context.translated))
+        };
+        let cull = if leaves.len() < MANY_LEAVES {
+            None
+        } else {
+            context.cull.map(|cull| {
                 let place = Point::new(
                     context.offset.x + content_offset.x,
                     context.offset.y + content_offset.y,
                 );
-                Some(cull.leaf_cull(layer.store(), (layer.id(), leaves.len()), place))
-            }
-            _ => None,
+                cull.leaf_cull(layer.store(), (layer.id(), leaves.len()), place)
+            })
         };
         Self {
             layer,
             leaves,
             items: layer.store().items(layer.id()),
             content_offset,
-            snap: LeafSnap::for_layer(layer, ContentMotion::from(context.translated)),
+            snap,
             cull,
         }
     }
@@ -83,7 +95,7 @@ impl<'l, 'c> LeavesLeft<'l, 'c> {
     // Collects the leaves whose items follow one another from `position` on.
     // Returns the position after them and whether one of them is
     // pixel-sensitive, when the walk wants to know.
-    #[inline(never)]
+    #[inline]
     pub(super) fn collect_run(
         &mut self,
         mut position: usize,
@@ -97,7 +109,7 @@ impl<'l, 'c> LeavesLeft<'l, 'c> {
             self.leaves = left;
             position += leaf.item_len();
             pixel_sensitive |= leaf.pixel_sensitive();
-            if !self.cull.as_ref().is_some_and(|cull| cull.is_far(leaf)) {
+            if !self.cull.as_ref().is_some_and(|cull| cull.leaves_out(leaf)) {
                 self.collect(*leaf, context, out);
             }
         }
@@ -119,15 +131,10 @@ impl<'l, 'c> LeavesLeft<'l, 'c> {
             width: size.width,
             height: size.height,
         };
-        let left_out = leaf.draws_within_bounds()
-            && (context
-                .visual_clip
-                .is_some_and(|clip| outside_clip(bounds, clip))
-                || self
-                    .cull
-                    .as_ref()
-                    .is_some_and(|cull| cull.leaves_out(with_draw_slack(bounds))));
-        if left_out {
+        if context
+            .visual_clip
+            .is_some_and(|clip| outside_clip(bounds, clip) && leaf.draws_within_bounds())
+        {
             return;
         }
         let Some(items) = self.items.get(leaf.item_range()) else {

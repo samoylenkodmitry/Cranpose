@@ -383,11 +383,6 @@ pub(super) fn clipped_away(child: &Visit<'_>, bounds: Rect, clip: Option<Rect>) 
 
 // Whether `bounds`, widened by the slack a contained draw may take, miss `clip`.
 pub(super) fn outside_clip(bounds: Rect, clip: Rect) -> bool {
-    with_draw_slack(bounds).intersect(clip).is_none()
-}
-
-// `bounds` of a contained draw, widened by the slack it may take.
-pub(super) fn with_draw_slack(bounds: Rect) -> Rect {
     let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
     Rect {
         x: bounds.x - slack,
@@ -395,4 +390,6 @@ pub(super) fn with_draw_slack(bounds: Rect) -> Rect {
         width: bounds.width + slack * 2.0,
         height: bounds.height + slack * 2.0,
     }
+    .intersect(clip)
+    .is_none()
 }

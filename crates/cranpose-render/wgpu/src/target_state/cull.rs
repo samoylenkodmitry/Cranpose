@@ -42,23 +42,31 @@ pub(crate) struct Cull<'a> {
 pub(crate) struct LeafCull<'a> {
     near: NearParts<'a>,
     grid: PixelGrid,
-    // No leaf whose bounds lie outside of it, in the space that holds the
-    // leaves, meets a part.
+    // Where the space that holds the leaves has its origin in the root's.
+    place: Point,
+    // No leaf whose bounds lie outside of it, in that space, meets a part.
     around: Edges,
 }
 
 impl LeafCull<'_> {
-    // Whether `leaf` lies far from every part. It reads the leaf alone, as
-    // most leaves of a large record do.
+    // Whether what `leaf` draws lies outside the region. Most leaves of a
+    // large record lie far from every part, which four comparisons tell.
     #[inline]
-    pub(crate) fn is_far(&self, leaf: &OwnedLeaf) -> bool {
-        leaf.draws_within_bounds() && self.around.leave_out(leaf.origin(), leaf.size())
+    pub(crate) fn leaves_out(&self, leaf: &OwnedLeaf) -> bool {
+        leaf.draws_within_bounds()
+            && (self.around.leave_out(leaf.origin(), leaf.size()) || self.meets_none(leaf))
     }
 
-    // Whether what a leaf draws within `bounds`, in the root's space, lies
-    // outside the region. A record's area on the screen has the same margin.
-    #[inline]
-    pub(crate) fn leaves_out(&self, bounds: Rect) -> bool {
+    // A record's area on the screen has the same margin.
+    #[inline(never)]
+    fn meets_none(&self, leaf: &OwnedLeaf) -> bool {
+        let (origin, size) = (leaf.origin(), leaf.size());
+        let bounds = Rect {
+            x: origin.x + self.place.x - CONTAINED_DRAW_SLACK,
+            y: origin.y + self.place.y - CONTAINED_DRAW_SLACK,
+            width: size.width + CONTAINED_DRAW_SLACK * 2.0,
+            height: size.height + CONTAINED_DRAW_SLACK * 2.0,
+        };
         PixelBox::of(bounds, self.grid).is_none_or(|pixels| !self.near.meet(pixels))
     }
 }
@@ -66,6 +74,7 @@ impl LeafCull<'_> {
 impl Cull<'_> {
     // What to leave out of the `count` leaves that `parent` draws itself, which
     // lie in a space whose origin is at `place` in the root's space.
+    #[inline(never)]
     pub(crate) fn leaf_cull(
         &self,
         store: &SceneStore,
@@ -88,6 +97,7 @@ impl Cull<'_> {
                 .edges_around(near.union(), CONTAINED_DRAW_SLACK, place),
             near,
             grid: self.grid,
+            place,
         }
     }
 
