@@ -6,6 +6,10 @@ use super::{TextFieldBuffer, TextFieldValue, TextRange, buffer::ChangedRun};
 
 const CAPACITY: usize = 100;
 
+/// The bytes that the history of an edited text holds from the start, so that
+/// typing a few sentences moves nothing.
+const TEXTS_ROOM: usize = 1024;
+
 /// An edit joins the group before it for this long after the group's first
 /// edit, as in Compose.
 const JOIN_WINDOW: Duration = Duration::from_secs(5);
@@ -161,6 +165,9 @@ impl EditHistory {
     pub(super) fn record(&mut self, edit: &Edit<'_>) {
         self.changes.truncate(self.done);
         self.texts.truncate(self.done_texts);
+        if self.texts.capacity() == 0 {
+            self.texts.reserve(TEXTS_ROOM);
+        }
         let joins = mem::replace(&mut self.group_open, true);
         if let Some(last) = self.changes.back_mut()
             && (last.absorb_composing(edit, &mut self.texts)
