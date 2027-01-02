@@ -7,12 +7,14 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose_core::{MutableState, mutableStateOf, remember};
 use cranpose_render_common::{
     graph_scene::Scene,
-    scene_store::{JournalRead, LayerRef, Reach, RecordEvent, RecordEvents, SceneVersion},
+    scene_store::{
+        ItemRef, JournalRead, LayerEntry, LayerRef, Reach, RecordEvent, RecordEvents, SceneVersion,
+    },
 };
 use cranpose_ui::{Box, BoxSpec, Color, Column, ColumnSpec, Modifier, Size, run_test_composition};
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Brush, DrawPrimitive, Point, Rect};
 
-use crate::scene_probe::{initial_graph, solid_rects, update_scene};
+use crate::scene_probe::{initial_graph, update_scene};
 
 const VIEWPORT: Size = Size::new(240.0, 400.0);
 const BOXES: usize = 12;
@@ -63,6 +65,61 @@ fn boxes(page: Page) {
             }
         },
     );
+}
+
+// Where each box of the scene paints, in the window, and its color, in draw
+// order.
+fn painted(layer: LayerRef<'_>, corner: Point, out: &mut Vec<(Rect, Color)>) {
+    let offset = layer.content_offset();
+    let mut paint = |item: ItemRef<'_>, at: Point| {
+        if let ItemRef::Shape(shape) = item {
+            out.extend(shape.primitives().filter_map(|primitive| match primitive {
+                DrawPrimitive::Rect {
+                    rect,
+                    brush: Brush::Solid(color),
+                    ..
+                } => Some((rect.translate(at.x, at.y), color)),
+                _ => None,
+            }));
+        }
+    };
+    let mut children = Vec::new();
+    for entry in layer.entries() {
+        match entry {
+            LayerEntry::OwnedLeaf(leaf) => {
+                let origin = leaf.origin();
+                let at = Point::new(
+                    corner.x + offset.x + origin.x,
+                    corner.y + offset.y + origin.y,
+                );
+                for index in leaf.item_range() {
+                    paint(layer.item(index).expect("the leaf's item"), at);
+                }
+            }
+            LayerEntry::Item(ItemRef::Layer(child) | ItemRef::Leaf(child)) => children.push(child),
+            LayerEntry::Item(item) => paint(item, corner),
+        }
+    }
+    for child in children {
+        let origin = child.origin();
+        painted(
+            child,
+            Point::new(corner.x + origin.x, corner.y + origin.y),
+            out,
+        );
+    }
+}
+
+fn boxes_of(scene: &Scene) -> Vec<(Rect, Color)> {
+    let mut out = Vec::new();
+    painted(
+        scene.root_layer().expect("a scene"),
+        Point::default(),
+        &mut out,
+    );
+    out.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    assert_eq!(out.len(), BOXES, "the scene paints every box");
+    out
 }
 
 // Where the own draws of the scene's records changed since `read`, in the
@@ -128,7 +185,7 @@ fn a_column_reports_the_boxes_that_changed_alone() {
         (&[(11, aside), (2, aside)], 11.0),
     ];
     for (update, (looks, inset)) in updates.into_iter().enumerate() {
-        let before = solid_rects(&scene);
+        let before = boxes_of(&scene);
         let read = scene.store().version();
         for &(at, look) in looks {
             page.boxes[at].set(look);
@@ -137,7 +194,7 @@ fn a_column_reports_the_boxes_that_changed_alone() {
         update_scene(&mut composition, root, VIEWPORT, &mut scene);
         scene.refresh_reach();
 
-        let after = solid_rects(&scene);
+        let after = boxes_of(&scene);
         let reach = scene.root_layer().map(LayerRef::reach);
         let painted = after.iter().map(|(rect, _)| *rect).reduce(Rect::union);
         assert_eq!(
