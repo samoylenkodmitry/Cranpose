@@ -210,6 +210,7 @@ readonly LAYOUTS=(
     "subcompose-front-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_front_rows"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
     "stand-ins stand_ins stand_ins::steady_frames --steady-ledger"
+    "stand-in-tiles stand_ins stand_ins::steady_frames --steady-ledger --case=tiles"
     "scene-meshes stand_ins stand_ins::steady_frames --steady-ledger --case=meshes"
     "scene-mesh-grid stand_ins stand_ins::steady_frames --steady-ledger --case=mesh-grid"
 )

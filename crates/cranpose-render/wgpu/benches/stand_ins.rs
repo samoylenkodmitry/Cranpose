@@ -3,7 +3,8 @@
 //! such a frame lays out: every card holds a path of many slices with a
 //! gradient, one of a single colour, and a stroked outline, and the page's
 //! edges cut the outer cards. Background pipeline builds are held for the whole
-//! run. `--case=meshes` draws 400 turning meshes. `--case=mesh-grid` draws
+//! run. `--case=tiles` draws 9,216 small rounded fills, as a wall of tiles does.
+//! `--case=meshes` draws 400 turning meshes. `--case=mesh-grid` draws
 //! 2,304. Each mesh has its own buffers. `--steady-ledger` prints the counts
 //! for `scripts/perf/steady_ledger.sh`. A plain run prints the frame time.
 
@@ -105,6 +106,48 @@ fn page(phase: usize) -> LayerNode {
             Stroke::new(3.0),
         );
     }
+    drawn(size, scope)
+}
+
+/// Small rounded fills, each with a dot on it, which move by a pixel a phase.
+fn tiles(phase: usize) -> LayerNode {
+    let size = Size::new(WIDTH as f32, HEIGHT as f32);
+    let mut recording = CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(size, &mut recording);
+    let pitch = Size::new(size.width / 48.0, size.height / 96.0);
+    // The pipeline of plain fills is one of the renderer's first ones. With an
+    // outline in their draw, they need one that is still to come.
+    scope.draw_round_rect_at_stroked(
+        Rect::from_size(size),
+        Brush::solid(Color::WHITE),
+        CornerRadii::uniform(4.0),
+        Stroke::new(1.0),
+    );
+    for index in 0..48_u16 * 96 {
+        let shade = f32::from(index % 7) / 7.0;
+        let tile = Rect {
+            x: f32::from(index % 48) * pitch.width + phase as f32,
+            y: f32::from(index / 48) * pitch.height,
+            width: pitch.width - 4.0,
+            height: pitch.height - 4.0,
+        };
+        let dot = Rect {
+            x: tile.x + 3.0,
+            y: tile.y + 12.0,
+            width: 5.0,
+            height: 5.0,
+        };
+        for (rect, color, radius) in [
+            (tile, Color(shade, 0.3, 0.6, 1.0), 4.0),
+            (dot, Color(0.9, shade, 0.2, 1.0), 2.5),
+        ] {
+            scope.draw_round_rect_at(rect, Brush::solid(color), CornerRadii::uniform(radius));
+        }
+    }
+    drawn(size, scope)
+}
+
+fn drawn(size: Size, scope: DrawScopeDefault<'_>) -> LayerNode {
     LayerNode {
         cache_policy: CachePolicy::None,
         size,
@@ -274,11 +317,19 @@ fn count(name: &str, value: &str) -> usize {
         .unwrap_or_else(|_| panic!("--{name} takes a number"))
 }
 
+#[derive(Clone, Copy)]
+enum Case {
+    Cards,
+    Tiles,
+    /// So many turning meshes in a row and in a column.
+    Meshes(u16),
+}
+
 fn main() {
     let mut warmup = None;
     let mut frames = None;
     let mut ledger = false;
-    let mut grid = None;
+    let mut case = Case::Cards;
     for arg in std::env::args().skip(1) {
         match arg.split_once('=') {
             Some(("--warmup", value)) if warmup.is_none() => {
@@ -287,8 +338,9 @@ fn main() {
             Some(("--frames", value)) if frames.is_none() => {
                 frames = Some(count("frames", value));
             }
-            Some(("--case", "meshes")) if grid.is_none() => grid = Some(20),
-            Some(("--case", "mesh-grid")) if grid.is_none() => grid = Some(48),
+            Some(("--case", "tiles")) => case = Case::Tiles,
+            Some(("--case", "meshes")) => case = Case::Meshes(20),
+            Some(("--case", "mesh-grid")) => case = Case::Meshes(48),
             None if arg == "--steady-ledger" => ledger = true,
             _ => {}
         }
@@ -296,9 +348,10 @@ fn main() {
     let warmup = warmup.unwrap_or(10);
     let frames = frames.unwrap_or(60);
     let started = LedgerRegion::new();
-    let mut page = Page::new(match grid {
-        Some(columns) => scenes(columns),
-        None => (0..PHASES).map(page).collect(),
+    let mut page = Page::new(match case {
+        Case::Cards => (0..PHASES).map(page).collect(),
+        Case::Tiles => (0..PHASES).map(tiles).collect(),
+        Case::Meshes(columns) => scenes(columns),
     });
     // The pipeline of the stand-ins builds with the renderer's first ones.
     assert!(
@@ -306,7 +359,7 @@ fn main() {
             .wait_for_background_pipelines(Duration::from_secs(60)),
         "the renderer's first pipelines are built"
     );
-    let builds = grid.is_none().then(CompileHoldGuard::install);
+    let builds = (!matches!(case, Case::Meshes(_))).then(CompileHoldGuard::install);
     let start = started.change();
     for _ in 0..warmup {
         page.frame();
@@ -315,7 +368,7 @@ fn main() {
     let (peak, spent) = steady_frames(&mut page, frames);
     let steady = region.change();
     let stats = page.renderer.last_frame_stats().expect("frame statistics");
-    if let Some(columns) = grid {
+    if let Case::Meshes(columns) = case {
         assert!(
             stats.upload_bytes >= u64::from(columns).pow(2) * 64,
             "every frame places each mesh: {stats:?}"
