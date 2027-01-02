@@ -90,8 +90,11 @@ impl ShadowCoverage {
         if self.shadow.turn != ShadowTurn::NONE || !self.level {
             return None;
         }
-        let inset = self.shadow.hole.map_or(0.0, |hole| hole.inset);
-        let side = whole::ceil(inset.max(self.shadow.umbra_inset)) + 2.0;
+        let hole = self
+            .shadow
+            .hole
+            .map_or(0.0, |hole| hole.inset + hole.radius);
+        let side = whole::ceil(hole.max(self.shadow.umbra_inset)) + 2.0;
         usize::try_from(whole::to_i32(2.0 * side)).ok()
     }
 

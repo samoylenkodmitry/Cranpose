@@ -344,6 +344,10 @@ fn rows_and_columns_alike_take_one_coverage() {
             let mut row = vec![0.0_f32; 143];
             let flat = covering.row(-3, 143, y, &mut row);
             flats += flat.places.len();
+            assert!(
+                covering.most_beside().unwrap_or(143) >= 143 - flat.places.len(),
+                "case {case}: the row at {y} has more pixels beside its flat run than announced"
+            );
             let right = flat.places.start..flat.places.start + 143 - flat.places.end;
             row.copy_within(right, flat.places.end);
             row[flat.places].fill(flat.coverage);
