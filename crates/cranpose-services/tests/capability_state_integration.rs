@@ -15,7 +15,7 @@ use cranpose_services::{
 
 use crate::media_support::one_media_player_at_a_time;
 
-fn one_registry_at_a_time() -> MutexGuard<'static, ()> {
+pub(crate) fn one_registry_at_a_time() -> MutexGuard<'static, ()> {
     static REGISTRY: Mutex<()> = Mutex::new(());
     REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }

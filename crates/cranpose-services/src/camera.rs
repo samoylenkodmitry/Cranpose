@@ -28,6 +28,9 @@ use portable_atomic::AtomicU64;
 
 use crate::registry::ServiceRegistry;
 
+mod session;
+pub use session::{CameraSession, start_camera, stop_camera};
+
 /// How a frame's pixels are laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FrameFormat {
@@ -723,9 +726,11 @@ pub fn publish_camera_state(state: CameraState) {
     }
     if matches!(state, CameraState::Idle | CameraState::Starting) {
         DROPPED_FRAMES.store(0, Ordering::Release);
-        if let Ok(mut latest) = latest_frame_slot().lock() {
-            *latest = None;
-        }
+    }
+    if !state.is_running()
+        && let Ok(mut latest) = latest_frame_slot().lock()
+    {
+        *latest = None;
     }
     for observer in snapshot(state_observers()) {
         observer(state.clone());
@@ -870,27 +875,6 @@ pub fn rememberCameraLenses() -> State<CameraLenses> {
         observe_camera_lenses(move |lenses| sender.send(lenses))
     });
     cranpose_core::collectAsState(updates, (), camera_lenses())
-}
-
-/// Starts the camera, publishing [`CameraState::Starting`] before the backend
-/// is asked so a screen shows the wait rather than a gap.
-pub fn start_camera() -> Result<(), CameraError> {
-    let Some(camera) = camera() else {
-        publish_camera_state(CameraState::Failed(CameraError::Unsupported));
-        return Err(CameraError::Unsupported);
-    };
-    publish_camera_state(CameraState::Starting);
-    camera.start().inspect_err(|error| {
-        publish_camera_state(CameraState::Failed(error.clone()));
-    })
-}
-
-/// Stops the camera and releases the device.
-pub fn stop_camera() {
-    if let Some(camera) = camera() {
-        camera.stop();
-    }
-    publish_camera_state(CameraState::Stopped);
 }
 
 /// Asks for a full-resolution still, which arrives through
