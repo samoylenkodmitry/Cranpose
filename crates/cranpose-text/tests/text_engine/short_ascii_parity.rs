@@ -391,6 +391,21 @@ fn a_scene_in_flight_leaves_a_layout_for_the_next_label() {
         let expected = full_layout(&mut layouter, &resolver, &default_request(text, &paragraph));
         assert_layouts_identical(text, layout, &expected);
     }
+
+    let mut behind_scene = cranpose_text::Retired::new(3);
+    for label in [&first, &second] {
+        behind_scene.retire_layout(label.clone().into_body());
+    }
+    behind_scene.retire_layout(next.into_body());
+    let available = behind_scene
+        .free_layout()
+        .expect("a free label follows the two on screen");
+    let expected = full_layout(&mut layouter, &resolver, &request);
+    assert_layouts_identical(
+        "333",
+        &available.to_exact_layout(expected.width()),
+        &expected,
+    );
 }
 
 #[test]
