@@ -76,9 +76,6 @@ struct MeasuredParent<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::layout) enum Outcome {
     Stands,
-    // The modifiers ran alone. The children keep their places and the node
-    // the other constraints for which its measurement holds.
-    ChildrenStay,
     // A child failed, or its measure invalidated the node.
     Discarded,
 }
@@ -623,9 +620,9 @@ impl LayoutBuilderState {
         let placements = placements.unwrap_or(&mut fallback);
 
         self.measure_through_non_direct_chain(
-            (parent, None),
-            children,
-            &scope,
+            parent,
+            None,
+            (children, &scope),
             prev_geometry,
             (chain, constraints, hold_demand),
             (placements, out_hold),

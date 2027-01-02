@@ -4,6 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
 
@@ -912,5 +913,98 @@ fn a_scroll_takes_no_measure_away() {
         states.scroll.scroll_to(52.0);
         shell.update();
         assert_eq!(ends(), (52.0, 600.0));
+    }
+}
+
+// As high as its state. Its measure panics while it is told to.
+#[derive(Clone)]
+struct Breaks {
+    panics: Rc<Cell<bool>>,
+    height: MutableState<f32>,
+}
+
+impl PartialEq for Breaks {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.panics, &other.panics) && self.height == other.height
+    }
+}
+
+impl Laid for Breaks {
+    fn lay(&self, _: Measurables<'_>, _: Constraints) -> MeasureResult {
+        let height = self.height.get();
+        assert!(!self.panics.get(), "the measure is told to fail");
+        let size = Size {
+            width: 10.0,
+            height,
+        };
+        MeasureResult::new(size, Vec::new())
+    }
+}
+
+#[composable]
+fn BreaksBetween(breaks: Breaks, scrolls: [ScrollState; 2]) {
+    Row(
+        Modifier::empty().fill_max_size(),
+        RowSpec::default(),
+        move || {
+            let breaks = breaks.clone();
+            let column = |scroll| {
+                let size = Size {
+                    width: 60.0,
+                    height: 100.0,
+                };
+                Column(
+                    Modifier::empty().size(size).vertical_scroll(scroll, false),
+                    ColumnSpec::default(),
+                    || Labels(9, 60.0, 30.0),
+                );
+            };
+            column(scrolls[0]);
+            Layout(Modifier::empty(), Lays(breaks), || {});
+            column(scrolls[1]);
+        },
+    );
+}
+
+// The top of the first label of each column.
+fn first_labels_of(layout: &LayoutBox, tops: &mut Vec<f32>) {
+    if layout.children.len() == 9 {
+        tops.push(layout.children[0].rect.y);
+    }
+    for child in &layout.children {
+        first_labels_of(child, tops);
+    }
+}
+
+#[test]
+fn a_scroll_of_a_pass_that_panicked_comes_with_the_next_scroll() {
+    for scrolled in [0, 1] {
+        let found = Rc::new(Cell::new(None));
+        let panics = Rc::new(Cell::new(false));
+        let (mut shell, _) = checking_shell(false, {
+            let (found, panics) = (Rc::clone(&found), Rc::clone(&panics));
+            move || {
+                let scrolls = remember(|| [ScrollState::new(0.0), ScrollState::new(0.0)])
+                    .with(|scrolls| *scrolls);
+                let height = rememberMutableStateOf(|| 20.0f32);
+                found.set(Some((scrolls, height)));
+                let panics = Rc::clone(&panics);
+                BreaksBetween(Breaks { panics, height }, scrolls);
+            }
+        });
+        shell.update();
+        let (scrolls, height) = found.get().expect("the screen is composed");
+        panics.set(true);
+        height.set(30.0);
+        scrolls[scrolled].scroll_to(40.0);
+        let update = catch_unwind(AssertUnwindSafe(|| shell.update()));
+        assert!(update.is_err(), "the measure fails");
+        panics.set(false);
+        scrolls[1 - scrolled].scroll_to(25.0);
+        shell.update();
+        let mut tops = Vec::new();
+        first_labels_of(shell.layout_tree().expect("a layout").root(), &mut tops);
+        let moved = scrolls.map(|scroll| -scroll.value_non_reactive());
+        assert_eq!(tops, moved, "column {scrolled} moved first");
     }
 }

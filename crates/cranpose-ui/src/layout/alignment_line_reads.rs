@@ -84,29 +84,19 @@ impl OpenChains {
         };
         let mut lines = AlignmentLines::default();
         if let Some(node) = live_layout_node(applier, content.node) {
-            let mut placements = ChildPlacements::new(&content.placements);
-            node.for_each_child(|child_id| {
-                let Some(child) = live_layout_node(applier, child_id) else {
-                    return;
-                };
-                let y = match content.children {
-                    ChildrenStand::AtPlacements => child
-                        .parts()
-                        .record()
-                        .measured_this_pass()
-                        .then(|| placements.of(child_id))
-                        .flatten()
-                        .map(|placement| placement.y),
-                    ChildrenStand::AsBefore => child
-                        .is_placed()
-                        .then(|| child.in_parent(Point::default()))
-                        .flatten()
-                        .map(|at| at.y),
-                };
-                if let Some(y) = y {
-                    lines.merge(lines_of(applier, &child).translated(y));
-                }
-            });
+            if content.children == ChildrenStand::AsBefore {
+                lines = lines_of_children(applier, &node, Point::default());
+            } else {
+                let mut placements = ChildPlacements::new(&content.placements);
+                node.for_each_child(|child_id| {
+                    if let Some(child) = live_layout_node(applier, child_id)
+                        && child.parts().record().measured_this_pass()
+                        && let Some(placement) = placements.of(child_id)
+                    {
+                        lines.merge(lines_of(applier, &child).translated(placement.y));
+                    }
+                });
+            }
         }
         lines.translated(content.offset).with_overrides(content.own)
     }
@@ -187,7 +177,18 @@ fn with_children(
     if gives_both || node.is_window_root() {
         return own;
     }
-    let content_offset = node.state().content_offset();
+    lines_of_children(applier, node, node.state().content_offset())
+        .translated(measured.offset.y)
+        .with_overrides(own)
+}
+
+// The baselines of the placed children of `node`, whose content stands at
+// `content_offset`.
+fn lines_of_children(
+    applier: &MemoryApplier,
+    node: &LiveLayoutNode<'_>,
+    content_offset: Point,
+) -> AlignmentLines {
     let mut lines = AlignmentLines::default();
     node.for_each_child(|child_id| {
         if let Some(child) = live_layout_node(applier, child_id)
@@ -197,7 +198,7 @@ fn with_children(
             lines.merge(lines_of(applier, &child).translated(y));
         }
     });
-    lines.translated(measured.offset.y).with_overrides(own)
+    lines
 }
 
 #[expect(

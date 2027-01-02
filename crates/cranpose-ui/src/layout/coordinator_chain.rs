@@ -29,17 +29,58 @@ use crate::{
     widgets::nodes::{IntrinsicKind, MeasuredHold, PolicyAnswer},
 };
 
-pub(super) trait SubcomposeCoordinatorLeaf {
-    fn measure_leaf(&self, constraints: Constraints) -> Size;
+// What a modifier chain measures in the place of a measure policy.
+pub(super) trait ChainLeaf {
+    fn measure_leaf(&self, frame: &CoordinatorFrame<'_>, constraints: Constraints) -> Size;
+
+    fn intrinsic_range(&self, kind: IntrinsicKind) -> HeldIntrinsic;
+}
+
+// The measure policy of a node and what it measures.
+pub(super) struct PolicyLeaf<'a> {
+    pub(super) measure_policy: &'a dyn MeasurePolicy,
+    pub(super) scope: &'a dyn cranpose_ui_layout::MeasureScope,
+    pub(super) measurables: Measurables<'a>,
+}
+
+impl PolicyLeaf<'_> {
+    #[inline]
+    pub(super) fn measure(&self, frame: &CoordinatorFrame<'_>, constraints: Constraints) -> Size {
+        let mut placements = match &frame.lines {
+            ChainLines::Open(pass) => pass.take_chain_placements(),
+            ChainLines::Local(_) => Vec::new(),
+        };
+        let measurement = self.measure_policy.measure_into(
+            self.scope,
+            self.measurables,
+            constraints,
+            &mut placements,
+        );
+        match &frame.lines {
+            ChainLines::Open(pass) => {
+                pass.note_chain_policy(placements, measurement.alignment_lines);
+            }
+            ChainLines::Local(lines) => lines.set(measurement.alignment_lines),
+        }
+        if let Some(trace) = frame.trace {
+            trace.policy.set(Some(PolicyAnswer {
+                constraints,
+                size: measurement.size,
+                own_lines: measurement.alignment_lines,
+            }));
+        }
+        measurement.size
+    }
+
+    #[inline]
+    pub(super) fn intrinsic_range(&self, kind: IntrinsicKind) -> HeldIntrinsic {
+        self.measure_policy.intrinsic_range(self.measurables, kind)
+    }
 }
 
 enum CoordinatorLeaf<'a> {
-    Policy {
-        measure_policy: &'a dyn MeasurePolicy,
-        scope: &'a dyn cranpose_ui_layout::MeasureScope,
-        measurables: Measurables<'a>,
-    },
-    Subcompose(&'a dyn SubcomposeCoordinatorLeaf),
+    Policy(PolicyLeaf<'a>),
+    Given(&'a dyn ChainLeaf),
 }
 
 enum ChainLines<'a> {
@@ -67,11 +108,11 @@ impl<'a> CoordinatorFrame<'a> {
             density: scope.density(),
             invalidations: Cell::new(0),
             trace: None,
-            leaf: CoordinatorLeaf::Policy {
+            leaf: CoordinatorLeaf::Policy(PolicyLeaf {
                 measure_policy,
                 scope,
                 measurables,
-            },
+            }),
         }
     }
 
@@ -101,17 +142,27 @@ impl<'a> CoordinatorFrame<'a> {
         self.trace = Some(trace);
     }
 
-    pub(super) fn for_subcompose(
+    pub(super) fn for_leaf(
         pass: &'a LayoutBuilderState,
         density: f32,
-        leaf: &'a dyn SubcomposeCoordinatorLeaf,
+        leaf: &'a dyn ChainLeaf,
     ) -> Self {
         Self {
             lines: ChainLines::Open(pass),
             density,
             invalidations: Cell::new(0),
             trace: None,
-            leaf: CoordinatorLeaf::Subcompose(leaf),
+            leaf: CoordinatorLeaf::Given(leaf),
+        }
+    }
+
+    // Notes that `answer`, which the measure policy gave before, holds.
+    pub(super) fn note_kept_answer(&self, answer: PolicyAnswer) {
+        if let ChainLines::Open(pass) = &self.lines {
+            pass.note_kept_policy(answer.own_lines);
+        }
+        if let Some(trace) = self.trace {
+            trace.policy.set(Some(answer));
         }
     }
 
@@ -198,44 +249,8 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
     #[inline]
     fn measure_leaf(&self, constraints: Constraints) -> Size {
         match &self.frame.leaf {
-            CoordinatorLeaf::Policy {
-                measure_policy,
-                scope,
-                measurables,
-            } => {
-                if let Some(kept) = self
-                    .frame
-                    .trace
-                    .and_then(|trace| trace.kept_answer(constraints))
-                {
-                    match &self.frame.lines {
-                        ChainLines::Open(pass) => pass.note_kept_policy(kept.own_lines),
-                        ChainLines::Local(lines) => lines.set(kept.own_lines),
-                    }
-                    return kept.size;
-                }
-                let mut placements = match &self.frame.lines {
-                    ChainLines::Open(pass) => pass.take_chain_placements(),
-                    ChainLines::Local(_) => Vec::new(),
-                };
-                let measurement =
-                    measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
-                match &self.frame.lines {
-                    ChainLines::Open(pass) => {
-                        pass.note_chain_policy(placements, measurement.alignment_lines);
-                    }
-                    ChainLines::Local(lines) => lines.set(measurement.alignment_lines),
-                }
-                if let Some(trace) = self.frame.trace {
-                    trace.policy.set(Some(PolicyAnswer {
-                        constraints,
-                        size: measurement.size,
-                        own_lines: measurement.alignment_lines,
-                    }));
-                }
-                measurement.size
-            }
-            CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(constraints),
+            CoordinatorLeaf::Policy(leaf) => leaf.measure(self.frame, constraints),
+            CoordinatorLeaf::Given(leaf) => leaf.measure_leaf(self.frame, constraints),
         }
     }
 
@@ -314,12 +329,8 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         let Some(super::coordinator_node::LinkNodeRef { source, .. }) = self.nodes.get(self.index)
         else {
             return match &self.frame.leaf {
-                CoordinatorLeaf::Policy {
-                    measure_policy,
-                    measurables,
-                    ..
-                } => measure_policy.intrinsic_range(*measurables, kind),
-                CoordinatorLeaf::Subcompose(_) => HeldIntrinsic::exact(0.0, kind.cross()),
+                CoordinatorLeaf::Policy(leaf) => leaf.intrinsic_range(kind),
+                CoordinatorLeaf::Given(leaf) => leaf.intrinsic_range(kind),
             };
         };
         let wrapped = self.wrapped();

@@ -11,8 +11,9 @@ use crate::{
     layout::{
         LayoutBuilderState, LayoutRuntimeState, ModifierChainInputs, OwnSize,
         chain_measure_trace::ChainMeasureTrace,
-        coordinator_chain::CoordinatorFrame,
+        coordinator_chain::{CoordinatorFrame, PolicyLeaf},
         frame_layout_arena::VecPools,
+        kept_policy::KeptPolicy,
         layout_child_measurable::ChildMeasurableList,
         layout_child_measure_state::{ChildPass, ChildPlacements, ReadIntrinsicsCarry},
     },
@@ -30,17 +31,17 @@ impl LayoutBuilderState {
     #[inline(never)]
     pub(super) fn measure_through_non_direct_chain(
         self: &Rc<Self>,
-        (parent, kept): (MeasuredParent<'_>, Option<&PolicyAnswer>),
-        children: Measurables<'_>,
-        scope: &crate::density::DensityMeasureScope,
+        parent: MeasuredParent<'_>,
+        kept: Option<&KeptPolicy<'_>>,
+        (children, scope): (Measurables<'_>, &crate::density::DensityMeasureScope),
         prev_geometry: (Size, Point),
         (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
         (placements, out_hold): (&mut Vec<Placement>, &mut MeasuredHold),
     ) -> ModifierChainMeasurement {
         let mut measurement = measure_through_general_chain(
-            (self, parent, kept),
-            children,
-            scope,
+            (self, parent),
+            kept,
+            (children, scope),
             (chain, constraints, hold_demand),
             prev_geometry,
             &mut *placements,
@@ -63,7 +64,7 @@ impl LayoutBuilderState {
         ) {
             measurement.center(centered, out_hold);
         }
-        if measurement.outcome != Outcome::ChildrenStay {
+        if !kept.is_some_and(KeptPolicy::stands) {
             let placements = ChildPlacements::new(placements);
             measurement.outcome =
                 self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
@@ -81,14 +82,14 @@ impl LayoutBuilderState {
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
         runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
         constraints: Constraints,
-        answer: &PolicyAnswer,
+        answer: PolicyAnswer,
     ) -> Result<Option<Size>, Box<NodeError>> {
         let _child_errors = self.child_error.enter();
         let chain = runtime_state.coordinator_chain.cached_inputs();
         let layout_state = parts.layout_state();
         let prev_geometry = (layout_state.size(), layout_state.content_offset());
         let mut hold = MeasuredHold::None;
-        let measurement = {
+        let (measurement, children_stay) = {
             let child_states = runtime_state.child_states();
             let cleanup = PassCleanup(child_states);
             let mut pools = VecPools::acquire(&self.frame_arena);
@@ -102,18 +103,28 @@ impl LayoutBuilderState {
                 child_states,
                 start_revision: Some(parts.cache().revision()),
             };
+            let children = child_list.measurables(&chain);
+            let scope = crate::density::DensityMeasureScope::new(chain.density);
+            let policy = PolicyLeaf {
+                measure_policy: runtime_state.measure_policy(),
+                scope: &scope,
+                measurables: children,
+            };
+            let kept = KeptPolicy::new(policy, answer);
             let measurement = self.measure_through_non_direct_chain(
-                (parent, Some(answer)),
-                child_list.measurables(&chain),
-                &crate::density::DensityMeasureScope::new(chain.density),
+                parent,
+                Some(&kept),
+                (children, &scope),
                 prev_geometry,
                 (chain, constraints, parts.cache().hold_demand(constraints)),
                 (&mut pools.placements, &mut hold),
             );
             cleanup.disarm();
-            measurement
+            (measurement, kept.stands())
         };
-        if measurement.outcome != Outcome::ChildrenStay {
+        // The node keeps the other constraints for which its measurement holds
+        // when the children stay.
+        if !children_stay {
             return self.finish_layout_parts_measure(
                 (node_id, parts),
                 runtime_state,
@@ -172,13 +183,9 @@ fn place_popup_layer(
 }
 
 fn measure_through_general_chain(
-    (pass, parent, kept): (
-        &LayoutBuilderState,
-        MeasuredParent<'_>,
-        Option<&PolicyAnswer>,
-    ),
-    children: Measurables<'_>,
-    scope: &crate::density::DensityMeasureScope,
+    (pass, parent): (&LayoutBuilderState, MeasuredParent<'_>),
+    kept: Option<&KeptPolicy<'_>>,
+    (children, scope): (Measurables<'_>, &crate::density::DensityMeasureScope),
     (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
     prev_geometry: (Size, Point),
     placements: &mut Vec<Placement>,
@@ -186,12 +193,14 @@ fn measure_through_general_chain(
 ) -> ModifierChainMeasurement {
     let coordinators = &parent.runtime_state.coordinator_chain;
     let policy = parent.runtime_state.measure_policy();
-    let trace = ChainMeasureTrace::keeping(kept);
+    let trace = ChainMeasureTrace::default();
     let local_leaf = !chain.window_root
         && children.is_empty()
         && parent.runtime_state.has_empty_measure_policy()
         && coordinators.single_leaf().is_some();
-    let mut frame = if local_leaf {
+    let mut frame = if let Some(kept) = kept {
+        CoordinatorFrame::for_leaf(pass, cranpose_ui_layout::MeasureScope::density(scope), kept)
+    } else if local_leaf {
         CoordinatorFrame::new_local(policy, scope, children)
     } else {
         CoordinatorFrame::new(pass, policy, scope, children)
@@ -208,11 +217,12 @@ fn measure_through_general_chain(
     let invalidations = frame.take_invalidations();
     let size = measured.size;
     let density = cranpose_ui_layout::MeasureScope::density(scope);
-    let children_stay = trace.needed_no_policy();
+    let children_stay = kept.is_some_and(KeptPolicy::stands);
     if !children.is_empty()
-        && let Some(answer) = trace.new_answer()
+        && let Some(mover) = pass.context.content_moves().mover.get()
+        && let Some(answer) = trace.policy.get()
     {
-        pass.note_policy_answer(parent.node_id, parent.parts.cache(), answer);
+        (mover.note_answer)(pass, parent.node_id, parent.parts.cache(), answer);
     }
     *out_hold = if children_stay || chain.window_root || hold_demand == HoldDemand::Skip {
         MeasuredHold::default()
@@ -250,10 +260,6 @@ fn measure_through_general_chain(
             && !children.is_empty()
             && coordinators.ignores_child_sizes(parent.runtime_state, policy, children, &trace),
         invalidations,
-        outcome: if children_stay {
-            Outcome::ChildrenStay
-        } else {
-            Outcome::Stands
-        },
+        outcome: Outcome::Stands,
     }
 }

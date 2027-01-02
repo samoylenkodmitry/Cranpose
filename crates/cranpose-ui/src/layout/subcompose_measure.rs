@@ -5,12 +5,12 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::{ApplierGuard, MemoryApplier, Node, NodeError, NodeId, TypedNodes};
 use cranpose_foundation::lazy::LazyItemRoots;
-use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, HeldIntrinsic, Placement};
 
 use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     alignment_line_reads::lines_of_node,
-    coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
+    coordinator_chain::{ChainLeaf, CoordinatorFrame},
     core::Placeable,
     direct_chain::{DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     live_layout_node::{
@@ -26,7 +26,7 @@ use crate::{
         MeasureCallbacks, MeasuredChildren, MeasuredSlots, SubcomposeLayoutNode,
         SubcomposeLayoutNodeHandle,
     },
-    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts},
+    widgets::nodes::{ChildPlacement, IntrinsicKind, LayoutNode, LayoutParts},
 };
 
 #[derive(Clone, Copy)]
@@ -101,9 +101,13 @@ struct SubcomposeLeaf<'a> {
     composed: std::cell::Cell<bool>,
 }
 
-impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
+impl ChainLeaf for SubcomposeLeaf<'_> {
+    fn intrinsic_range(&self, kind: IntrinsicKind) -> HeldIntrinsic {
+        HeldIntrinsic::exact(0.0, kind.cross())
+    }
+
     #[inline(never)]
-    fn measure_leaf(&self, constraints: Constraints) -> Size {
+    fn measure_leaf(&self, _: &CoordinatorFrame<'_>, constraints: Constraints) -> Size {
         match self.builder.subcompose_policy_result(
             self.node_handle,
             self.node_id,
@@ -297,7 +301,7 @@ impl LayoutBuilderState {
             measured_policy: RefCell::new(None),
             composed: std::cell::Cell::new(false),
         };
-        let frame = CoordinatorFrame::for_subcompose(self, density, &leaf);
+        let frame = CoordinatorFrame::for_leaf(self, density, &leaf);
         // The children of a subcompose layout give their baselines to none of
         // its own modifiers.
         let mut none = Vec::new();
