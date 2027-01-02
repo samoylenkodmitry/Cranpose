@@ -190,6 +190,16 @@ class CompareLedgerTests(unittest.TestCase):
         self.assertIn("duplicate ledger entry", joined)
         self.assertIn("unlisted stress failure: 'new_crash'", joined)
 
+    def test_a_scene_that_compose_itself_does_not_survive_passes(self) -> None:
+        rep = sample_report(
+            {"Zone1/a": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}},
+            {"Zone1/a": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}},
+        )
+        scene = {"scenarios": [{"name": "resize", "passed": False, "panic": "not in RectList"}]}
+        ledger = {"stress": {"unexpected": []}}
+        self.assertEqual(compare.evaluate_ledger(ledger, [rep], {"compose": scene})["errors"], [])
+        self.assertNotEqual(compare.evaluate_ledger(ledger, [rep], {"cranpose": scene})["errors"], [])
+
     def test_checked_in_ledger_is_well_formed(self) -> None:
         ledger = compare.load_ledger(BENCH_ROOT / "divergences.toml")
         _, errors = compare.index_layout_rules(ledger)
