@@ -70,21 +70,8 @@ impl LayoutBuilderState {
         else {
             return Ok(None);
         };
-        let chain = parts
-            .runtime_state()
-            .borrow()
-            .coordinator_chain
-            .cached_inputs();
-        let layout_state = parts.layout_state();
         let size = self
-            .run_layout_parts_measure(
-                (node_id, parts),
-                parts.runtime_state().borrow(),
-                chain,
-                (layout_state.size(), layout_state.content_offset()),
-                constraints,
-                Some(&answer),
-            )
+            .run_modifiers_alone((node_id, parts), constraints, &answer)
             .map_err(|err| *err)?;
         Ok(size.and_then(|_| parts.held_measurement()))
     }

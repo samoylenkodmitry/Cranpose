@@ -30,8 +30,7 @@ use super::{
 use crate::{
     modifier::{Point, Size},
     widgets::nodes::{
-        HoldDemand, LayoutNode, LayoutParts, MeasuredHold, PolicyAnswer,
-        layout_cells::MeasuredGeometryCommit,
+        HoldDemand, LayoutNode, LayoutParts, MeasuredHold, layout_cells::MeasuredGeometryCommit,
     },
 };
 
@@ -71,9 +70,6 @@ struct MeasuredParent<'a> {
     // The revision of the node's cache as the measure started. `None` for a
     // node with no children.
     start_revision: Option<u32>,
-    // The answer of the measure policy that still holds, where the modifiers
-    // alone run again.
-    kept: Option<&'a PolicyAnswer>,
 }
 
 // Whether a measure stands, with its children settled.
@@ -354,7 +350,6 @@ impl LayoutBuilderState {
             chain,
             prev_geometry,
             constraints,
-            None,
         )
     }
 
@@ -390,8 +385,7 @@ impl LayoutBuilderState {
     }
 
     // Measures a node that is neither a fast-path leaf nor a direct flex with
-    // one borrow of its state and stores the measurement in `parts`. Its
-    // measure policy keeps the answer `kept`, if any.
+    // one borrow of its state and stores the measurement in `parts`.
     #[inline(never)]
     pub(super) fn run_layout_parts_measure(
         self: &Rc<Self>,
@@ -400,7 +394,6 @@ impl LayoutBuilderState {
         chain: ModifierChainInputs,
         prev_geometry: (Size, Point),
         constraints: Constraints,
-        kept: Option<&PolicyAnswer>,
     ) -> Result<Option<Size>, Box<NodeError>> {
         let has_children = runtime_state.has_children();
         let _child_errors = has_children.then(|| self.child_error.enter());
@@ -421,7 +414,6 @@ impl LayoutBuilderState {
                     runtime_state: &runtime_state,
                     child_states,
                     start_revision,
-                    kept,
                 },
                 prev_geometry,
                 chain,
@@ -530,7 +522,29 @@ impl LayoutBuilderState {
         measurement: &ModifierChainMeasurement,
         hold: &MeasuredHold,
     ) -> Size {
-        let (layout_state, cache) = (parts.layout_state(), parts.cache());
+        self.commit_geometry((node_id, parts), prev_geometry, geometry, measurement);
+        let mut measured = measurement.measured_node();
+        self.complete_lines(node_id, parts, &mut measured);
+        parts.cache().store_held_measurement(
+            constraints,
+            &measured,
+            hold,
+            measurement.ignores_child_sizes,
+        );
+        self.mark_invalidations(node_id, measurement.invalidations);
+        measured.size
+    }
+
+    // Writes the size and the content offset that a measure gave a node.
+    #[inline]
+    fn commit_geometry(
+        &self,
+        (node_id, parts): (NodeId, &LayoutParts),
+        prev_geometry: (Size, Point),
+        geometry: super::coordinator_chain::MeasuredGeometry,
+        measurement: &ModifierChainMeasurement,
+    ) {
+        let layout_state = parts.layout_state();
         let prev_offset = prev_geometry.1;
         let next_offset = measurement.content_offset;
         if (prev_offset.x.to_bits()
@@ -553,21 +567,6 @@ impl LayoutBuilderState {
             },
             &self.context,
         );
-        let mut measured = measurement.measured_node();
-        self.complete_lines(node_id, parts, &mut measured);
-        if measurement.outcome == Outcome::ChildrenStay {
-            cache.store_measurement(constraints, measured, prev_geometry.0);
-            cache.clear_measure_and_layout_dirt();
-        } else {
-            cache.store_held_measurement(
-                constraints,
-                &measured,
-                hold,
-                measurement.ignores_child_sizes,
-            );
-        }
-        self.mark_invalidations(node_id, measurement.invalidations);
-        measured.size
     }
 
     fn measure_through_modifier_chain(
@@ -585,12 +584,7 @@ impl LayoutBuilderState {
             child_states,
             ..
         } = parent;
-        let reads = &self.context.measure_reads;
-        let _reading = match parent.kept {
-            None => reads.reading(node_id),
-            // What the measure policy read stays with the node.
-            Some(_) => reads.reading_more(node_id),
-        };
+        let _reading = self.context.measure_reads.reading(node_id);
         let hold_demand = parent.parts.cache().hold_demand(constraints);
 
         if !chain.uses_chain {
@@ -635,6 +629,7 @@ impl LayoutBuilderState {
             prev_geometry,
             (chain, constraints, hold_demand),
             (placements, out_hold),
+            None,
         )
     }
 
