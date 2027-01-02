@@ -1,6 +1,9 @@
 //! Draws the shadows of a raster scene.
 
-use cranpose_render_common::{brush_sampling::color_to_rgba, graph_scene::RenderDiagnostics};
+use cranpose_render_common::{
+    graph_scene::RenderDiagnostics,
+    layer_shadow::{FlatRun, pixel_centre},
+};
 use cranpose_ui_graphics::{Brush, BrushSampler, Point, Rect};
 
 use super::{
@@ -15,29 +18,12 @@ use crate::{
 // The columns of a shadow whose coverage one band of rows shares.
 const SHADOW_COLUMNS: usize = 128;
 
-#[derive(Clone, Copy)]
-enum BandCoverage {
-    Empty,
-    Uniform(f32),
-    Varying,
-}
-
-impl BandCoverage {
-    fn of(covered: &[f32]) -> Self {
-        let Some((&first, rest)) = covered.split_first() else {
-            return Self::Empty;
-        };
-        if rest
-            .iter()
-            .any(|coverage| coverage.to_bits() != first.to_bits())
-        {
-            Self::Varying
-        } else if first <= 0.0 {
-            Self::Empty
-        } else {
-            Self::Uniform(first)
-        }
-    }
+// A solid paint at the coverage of the flat run drawn last. From the second
+// run of one coverage on, a table keeps what it left over each byte.
+struct FlatPaint<P: Pixel> {
+    coverage: u32,
+    paint: P::Paint,
+    table: Option<BlendTable>,
 }
 
 /// `draw`'s shape and clip where its snap puts them.
@@ -59,11 +45,9 @@ pub(super) fn draw_shadow<P: Pixel>(
     draw: &ShadowDraw,
     diagnostics: &RenderDiagnostics,
 ) {
-    let solid = match &draw.brush {
-        Brush::Solid(color) if color.a() <= 0.0 => return,
-        Brush::Solid(color) => Some(color_to_rgba(*color)),
-        _ => None,
-    };
+    if matches!(&draw.brush, Brush::Solid(color) if color.a() <= 0.0) {
+        return;
+    }
     let (shape, clip) = placed_shadow(draw);
     let Some(bounds) = clip_rect_to_bounds(shape.bounds(), clip, target) else {
         return;
@@ -78,41 +62,54 @@ pub(super) fn draw_shadow<P: Pixel>(
     // Rows alike in what their y gives the coverage take the same coverage
     // at every x: a band of columns computes it for the first of them only.
     let mut covered = [0.0_f32; SHADOW_COLUMNS];
-    let mut uniform_cache: Option<(u32, P::Paint, Option<BlendTable>)> = None;
+    let mut flat_paint: Option<FlatPaint<P>> = None;
     for start in (bounds.min_x..bounds.max_x).step_by(SHADOW_COLUMNS) {
         let end = bounds.max_x.min(start + SHADOW_COLUMNS as i32);
         let covered = &mut covered[..(end - start) as usize];
         let mut computed = None;
-        let mut band = BandCoverage::Empty;
+        let mut flat = FlatRun::EMPTY;
         for py in bounds.min_y..bounds.max_y {
             let center_y = py as f32 + 0.5;
             let key = shape.row_key(center_y);
             if computed != Some(key) {
-                shape.row_coverage(start..end, center_y, covered);
-                band = BandCoverage::of(covered);
+                flat = shape.row_coverage(start, center_y, covered);
                 computed = Some(key);
             }
-            match (band, solid) {
-                (BandCoverage::Empty, _) => {}
-                (BandCoverage::Uniform(coverage), Some(color)) => {
-                    let bits = coverage.to_bits();
-                    if !matches!(uniform_cache, Some((seen, _, _)) if seen == bits) {
-                        let paint = P::paint(color, draw.blend_mode, diagnostics);
-                        uniform_cache = Some((bits, P::covering(paint, coverage), None));
-                    }
-                    if let Some((_, uniform, table)) = uniform_cache.as_mut() {
-                        P::blend_run(target.row(py, start, end), *uniform, table);
+            let pixels = target.row(py, start, end);
+            let centre = |place: usize| Point::new(pixel_centre(start, place), center_y);
+            for side in flat.beside(covered.len()) {
+                let cells = pixels[side.clone()].iter_mut().zip(&covered[side.clone()]);
+                for ((dst, &coverage), place) in cells.zip(side) {
+                    if coverage > 0.0 {
+                        paint.blend(dst, centre(place), coverage, diagnostics);
                     }
                 }
-                _ => {
-                    let pixels = target.row(py, start, end).iter_mut();
-                    for ((dst, &coverage), px) in pixels.zip(&*covered).zip(start..) {
-                        if coverage > 0.0 {
-                            let center = Point::new(px as f32 + 0.5, center_y);
-                            paint.blend(dst, center, coverage, diagnostics);
+            }
+            if flat.coverage <= 0.0 {
+                continue;
+            }
+            let run = &mut pixels[flat.places.clone()];
+            let coverage = flat.coverage.to_bits();
+            match &mut flat_paint {
+                Some(last) if last.coverage == coverage => {
+                    let table = last.table.get_or_insert_with(BlendTable::default);
+                    P::blend_run(run, last.paint, Some(table));
+                }
+                last => match paint.covering(flat.coverage) {
+                    Some(paint) => {
+                        P::blend_run(run, paint, None);
+                        *last = Some(FlatPaint {
+                            coverage,
+                            paint,
+                            table: None,
+                        });
+                    }
+                    None => {
+                        for (dst, place) in run.iter_mut().zip(flat.places.clone()) {
+                            paint.blend(dst, centre(place), flat.coverage, diagnostics);
                         }
                     }
-                }
+                },
             }
         }
     }

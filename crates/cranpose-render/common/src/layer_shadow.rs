@@ -3,8 +3,6 @@
 //! and hand the caster to Skia's `SkShadowUtils`, which draws an ambient and a
 //! spot shadow. The constants below are theirs.
 
-use std::ops::Range;
-
 use cranpose_ui_graphics::{
     Color, CornerRadii, GraphicsLayer, Point, Rect, RoundedCornerShape, float::is_finite_positive,
     transform::ProjectiveTransform,
@@ -12,8 +10,10 @@ use cranpose_ui_graphics::{
 
 use crate::layer_transform::layer_uniform_scale;
 
+mod flat_run;
 mod turn;
 
+pub use flat_run::{FlatRun, pixel_centre, places_held};
 pub use turn::{ShadowTurn, turned_layer_shadow};
 
 const MIN_LAYER_SHADOW_SCALE: f32 = 0.1;
@@ -301,40 +301,89 @@ impl ShadowRRect {
         ramp.falloff(self.ramp_at((along, from_left), (across, from_top)))
     }
 
-    /// How much of the shadow's color, ramped as `ramp` says, the centres of
-    /// the pixels `columns` of the row whose centres lie at `y` take, into
-    /// `out`: columns alike in what their x gives the coverage, as the
-    /// umbra's middle is, compute it once.
-    pub fn row_coverage(&self, columns: Range<i32>, y: f32, ramp: ShadowRamp, out: &mut [f32]) {
+    /// How much of the shadow's color, ramped as `ramp` says, a row of pixels
+    /// from the column `first` on takes, whose centres lie at `y`. The run it
+    /// returns holds the pixels of the hole or of the umbra's middle, which
+    /// take one coverage. `out` takes the coverage of the pixels beside it.
+    pub fn row_coverage(&self, first: i32, y: f32, ramp: ShadowRamp, out: &mut [f32]) -> FlatRun {
         if self.turn != ShadowTurn::NONE {
-            for (slot, column) in out.iter_mut().zip(columns) {
-                *slot = self.ramped_coverage(column as f32 + 0.5, y, ramp);
+            for (place, slot) in out.iter_mut().enumerate() {
+                *slot = self.ramped_coverage(pixel_centre(first, place), y, ramp);
             }
-            return;
+            return FlatRun::EMPTY;
         }
         let bounds = self.bounds;
         let right_edge = bounds.x + bounds.width;
         let bottom_edge = bounds.y + bounds.height;
-        let row_inside = !(y < bounds.y || y >= bottom_edge);
-        let across = self.across(y);
-        let mut last: Option<((u32, bool), f32)> = None;
-        for (slot, column) in out.iter_mut().zip(columns) {
-            let x = column as f32 + 0.5;
-            if !row_inside || x < bounds.x || x >= right_edge || self.hole_holds(x, y) {
-                *slot = 0.0;
-                continue;
-            }
-            let (along, from_left) = self.along(x);
-            let key = (along.to_bits(), from_left);
-            *slot = match last {
-                Some((seen, coverage)) if seen == key => coverage,
-                _ => {
-                    let coverage = ramp.falloff(self.ramp_at((along, from_left), across));
-                    last = Some((key, coverage));
-                    coverage
-                }
+        if y < bounds.y || y >= bottom_edge {
+            return FlatRun {
+                places: 0..out.len(),
+                coverage: 0.0,
             };
         }
+        let across = self.across(y);
+        let flat = self.flat_run(first, out.len(), (y, across), ramp);
+        let mut last: Option<((u32, bool), f32)> = None;
+        for side in flat.beside(out.len()) {
+            for place in side {
+                let x = pixel_centre(first, place);
+                if x < bounds.x || x >= right_edge {
+                    out[place] = 0.0;
+                    continue;
+                }
+                let (along, from_left) = self.along(x);
+                let key = (along.to_bits(), from_left);
+                out[place] = match last {
+                    Some((seen, coverage)) if seen == key => coverage,
+                    _ => {
+                        let coverage = ramp.falloff(self.ramp_at((along, from_left), across));
+                        last = Some((key, coverage));
+                        coverage
+                    }
+                };
+            }
+        }
+        flat
+    }
+
+    // The pixels of an upright shadow's row at `y` that its hole holds, or,
+    // where it holds none, those of the umbra's middle.
+    fn flat_run(
+        &self,
+        first: i32,
+        len: usize,
+        (y, across): (f32, (f32, bool)),
+        ramp: ShadowRamp,
+    ) -> FlatRun {
+        let middle = self.bounds.x + 0.5 * self.bounds.width;
+        if let (Some(hole), Some(rect)) = (self.hole, self.hole_rect()) {
+            let past = overhang(rect.y, rect.height, hole.radius, y).max(0.0);
+            let bend = (hole.radius * hole.radius - past * past).max(0.0).sqrt();
+            let reach = 0.5 * rect.width - hole.radius + bend;
+            let places = places_held(first, len, middle, reach, |x| {
+                rounded_rect_contains(rect, hole.radius, x, y)
+            });
+            if !places.is_empty() {
+                return FlatRun {
+                    places,
+                    coverage: 0.0,
+                };
+            }
+        }
+        let reach = 0.5 * self.bounds.width - self.umbra_inset;
+        let places = places_held(first, len, middle, reach, |x| self.along(x).0 <= 0.0);
+        if places.is_empty() {
+            return FlatRun::EMPTY;
+        }
+        let half = |from_left: bool| ramp.falloff(self.ramp_at((0.0, from_left), across));
+        let coverage = half(true);
+        // An umbra shallower than its corners bends the two halves apart.
+        if self.umbra_inset < self.radii.into_iter().fold(0.0, f32::max)
+            && coverage.to_bits() != half(false).to_bits()
+        {
+            return FlatRun::EMPTY;
+        }
+        FlatRun { places, coverage }
     }
 
     // Whether the hole holds the point `x`, `y`.

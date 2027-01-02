@@ -1,6 +1,8 @@
 //! A rect with round corners, in device pixels.
 
-use cranpose_render_common::shape_sdf;
+use std::ops::Range;
+
+use cranpose_render_common::{layer_shadow::places_held, shape_sdf};
 use cranpose_ui_graphics::{CornerRadii, Point, Rect};
 
 use crate::draw::{ClipBounds, rounded_holds};
@@ -30,6 +32,15 @@ impl RoundedBox {
             self.radii.bottom_right,
         ];
         shape_sdf::coverage_for_distance(shape_sdf::sdf_rounded_rect(from_center, half, radii))
+    }
+
+    // The places of the pixels that the box covers whole, among `len` pixels
+    // from the column `first` on whose centres lie at `y`.
+    pub(crate) fn whole_places(&self, first: i32, len: usize, y: f32) -> Range<usize> {
+        let half = self.rect.width * 0.5;
+        places_held(first, len, self.rect.x + half, half - 0.5, |x| {
+            self.coverage(x, y) >= 1.0
+        })
     }
 
     // What a row whose centres lie at `y` gives the coverage besides x: none

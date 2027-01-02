@@ -8,6 +8,7 @@ use super::{
     FillRows, GradientColors, NO_RUN, Pixel, Point, Rect, RenderDiagnostics, RowRuns, Target, UNIT,
     color_to_rgba, opaque_bytes, sample_brush_rgba, shape_sdf, unit_byte,
 };
+use crate::pixel::BlendTable;
 
 // A placed shape's rows to paint. Each kind of coverage paints them through
 // its own copy of the loop: the work a kind does once per shape, such as an
@@ -113,10 +114,10 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             return;
         }
         let paint = P::paint(color, self.draw.blend_mode, self.diagnostics);
-        let mut table = None;
+        let mut table = BlendTable::default();
         let ClipBounds { min_x, max_x, .. } = rows.bounds;
         for py in rows.whole.clone() {
-            P::blend_run(self.target.row(py, min_x, max_x), paint, &mut table);
+            P::blend_run(self.target.row(py, min_x, max_x), paint, Some(&mut table));
         }
         let Some(corners) = &rows.corners else {
             return;
@@ -126,7 +127,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             for py in band {
                 let row = corners.row(py);
                 let pixels = self.target.row(py, min_x, max_x);
-                P::blend_run(row.run(pixels), paint, &mut table);
+                P::blend_run(row.run(pixels), paint, Some(&mut table));
                 row.paint_cuts(pixels, |_, dst, share| edge.blend(dst, share));
             }
         }
@@ -518,6 +519,11 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
             Some(paint) => dst.blend_paint(paint, coverage),
             None => dst.blend_paint(&self.sampled(center, diagnostics), coverage),
         }
+    }
+
+    // The paint of a solid brush where it covers `coverage` of each pixel.
+    pub(super) fn covering(&self, coverage: f32) -> Option<P::Paint> {
+        self.solid.map(|paint| P::covering(paint, coverage))
     }
 
     // The brush's paint at the pixel centred at `center`.

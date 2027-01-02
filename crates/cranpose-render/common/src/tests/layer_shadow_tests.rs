@@ -327,11 +327,14 @@ fn rows_and_columns_alike_take_one_coverage() {
     // A circle has no straight band, so its rows share no key; the others
     // share most of theirs.
     let mut shared = 0;
+    let mut flats = 0;
     for (case, shadow) in cases.iter().enumerate() {
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
         for &y in &rows {
             let mut row = vec![0.0_f32; 143];
-            shadow.row_coverage(-3..140, y, ShadowRamp::Elevation, &mut row);
+            let flat = shadow.row_coverage(-3, y, ShadowRamp::Elevation, &mut row);
+            flats += flat.places.len();
+            row[flat.places].fill(flat.coverage);
             for (column, coverage) in (-3..140).zip(&row) {
                 assert_eq!(
                     coverage.to_bits(),
@@ -359,6 +362,7 @@ fn rows_and_columns_alike_take_one_coverage() {
         }
     }
     assert!(shared > 400, "only {shared} pairs of rows share a key");
+    assert!(flats > 10_000, "only {flats} pixels lie in a flat run");
 }
 
 #[test]

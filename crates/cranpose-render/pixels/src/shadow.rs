@@ -1,9 +1,9 @@
 //! Shadows of a raster scene: a blurred round rect, the part of it that
 //! shows and the brush that paints it.
 
-use std::ops::Range;
-
-use cranpose_render_common::layer_shadow::{ShadowRRect, ShadowRamp, ShadowRowKey};
+use cranpose_render_common::layer_shadow::{
+    FlatRun, ShadowRRect, ShadowRamp, ShadowRowKey, pixel_centre,
+};
 use cranpose_ui_graphics::{BlendMode, Brush, Color, Point, Rect};
 
 use crate::{rounded_box::RoundedBox, scene::shifted};
@@ -54,24 +54,41 @@ impl ShadowShape {
         (self.blurred.row_key(y), part)
     }
 
-    /// The coverage at the centres of the pixels `columns` of the row whose
-    /// centres lie at `y`, into `out`.
-    pub(crate) fn row_coverage(&self, columns: Range<i32>, y: f32, out: &mut [f32]) {
-        self.blurred
-            .row_coverage(columns.clone(), y, self.ramp, out);
-        let shape = match &self.part {
-            ShadowPart::Whole => return,
-            ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) => shape,
+    // The coverage of a row of pixels from the column `first` on, whose
+    // centres lie at `y`: one coverage for the run that it returns, and in
+    // `out` that of the pixels beside the run.
+    pub(crate) fn row_coverage(&self, first: i32, y: f32, out: &mut [f32]) -> FlatRun {
+        let blurred = self.blurred.row_coverage(first, y, self.ramp, out);
+        let (shape, inner) = match &self.part {
+            ShadowPart::Whole => return blurred,
+            ShadowPart::Outside(shape) => (shape, false),
+            ShadowPart::LeftOf(shape) => (shape, true),
         };
-        let inner = matches!(self.part, ShadowPart::LeftOf(_));
-        for (coverage, column) in out.iter_mut().zip(columns) {
-            let held = shape.coverage(column as f32 + 0.5, y);
-            *coverage = if inner {
-                held * (1.0 - *coverage)
-            } else {
-                *coverage * (1.0 - held)
-            };
+        let whole = shape.whole_places(first, out.len(), y);
+        let flat = if inner {
+            let start = whole.start.max(blurred.places.start);
+            FlatRun {
+                places: start..whole.end.min(blurred.places.end).max(start),
+                coverage: 1.0 - blurred.coverage,
+            }
+        } else {
+            FlatRun {
+                places: whole,
+                coverage: 0.0,
+            }
+        };
+        out[blurred.places].fill(blurred.coverage);
+        for side in flat.beside(out.len()) {
+            for (coverage, place) in out[side.clone()].iter_mut().zip(side) {
+                let held = shape.coverage(pixel_centre(first, place), y);
+                *coverage = if inner {
+                    held * (1.0 - *coverage)
+                } else {
+                    *coverage * (1.0 - held)
+                };
+            }
         }
+        flat
     }
 }
 
