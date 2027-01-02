@@ -8,8 +8,8 @@ use std::{
 };
 
 use cranpose_core::{
-    Composition, MemoryApplier, MutableState, State, derivedStateOf, location_key, mutableStateOf,
-    run_in_mutable_snapshot, snapshot_v2::take_mutable_snapshot,
+    Composition, MemoryApplier, MutableState, SnapshotStateObserver, State, derivedStateOf,
+    location_key, mutableStateOf, run_in_mutable_snapshot, snapshot_v2::take_mutable_snapshot,
 };
 
 fn composition() -> Composition<MemoryApplier> {
@@ -202,6 +202,35 @@ fn a_failed_handler_keeps_a_change_from_before_it() {
     source.set(3);
     fail(|| assert_eq!(doubled.get(), 6));
     assert_eq!(doubled.get(), 6);
+}
+
+#[test]
+fn a_pass_inside_a_handler_sees_the_writes_around_it() {
+    let _composition = composition();
+    let source = mutableStateOf(1u32);
+    let doubled = derivedStateOf(move || source.get() * 2);
+    let observer = SnapshotStateObserver::new(|change| change());
+    handle(|| {
+        source.set(5);
+        let read = observer.observe_reads((), |()| {}, || doubled.get());
+        assert_eq!(read, 10);
+    });
+}
+
+#[test]
+fn a_pass_after_one_that_wrote_derives_nothing_anew() {
+    let _composition = composition();
+    let (source, other) = (mutableStateOf(1u32), mutableStateOf(1u32));
+    let runs = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&runs);
+    let doubled = derivedStateOf(move || {
+        counted.set(counted.get() + 1);
+        source.get() * 2
+    });
+    let observer = SnapshotStateObserver::new(|change| change());
+    observer.observe_reads((), |()| {}, || other.set(2));
+    observer.observe_reads((), |()| {}, || doubled.get());
+    assert_eq!(runs.get(), 1);
 }
 
 #[test]
