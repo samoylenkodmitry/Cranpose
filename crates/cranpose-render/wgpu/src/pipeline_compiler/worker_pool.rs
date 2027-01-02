@@ -159,6 +159,7 @@ pub(super) struct Pool {
     has_later: AtomicBool,
     pub(super) max_warm_ups: usize,
     expanded_warm_ups: AtomicBool,
+    started_warm_ups: AtomicU32,
     pub(super) landing: Arc<Landing>,
     // The frames in a row that ended with no compile queued or running. The
     // render thread counts them; a worker that takes a job starts them over.
@@ -178,6 +179,7 @@ impl Pool {
             has_later: AtomicBool::new(false),
             max_warm_ups,
             expanded_warm_ups: AtomicBool::new(false),
+            started_warm_ups: AtomicU32::new(0),
             landing: Arc::default(),
             idle_frames: AtomicU32::new(0),
         }
@@ -645,7 +647,10 @@ impl Pool {
             log::error!("[gpu-pipeline] background compiler failed to spawn: {error}");
         }
         for index in 0..plan.warm_ups {
-            if let Err(error) = spawn_worker_thread("cranpose-warm-up", WorkerRole::WarmUp, self) {
+            // A name of its own tells its driver's threads from those of the others.
+            let number = self.started_warm_ups.fetch_add(1, Ordering::Relaxed) % 10;
+            let name = format!("cranpose-warm-{number}");
+            if let Err(error) = spawn_worker_thread(&name, WorkerRole::WarmUp, self) {
                 failed.warm_ups = plan.warm_ups - index;
                 log::error!("[gpu-pipeline] warm-up compiler failed to spawn: {error}");
                 break;
