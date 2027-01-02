@@ -195,10 +195,8 @@ pub(super) fn write_owned_leaf_items(
         #[cfg(feature = "window-damage")]
         {
             let draw_bounds = store.text(item).draw_bounds();
-            leaf_reach = leaf_reach.union(Reach::of(draw_bounds));
-            if contained {
-                contained = draw_bounds.is_some_and(|drawn| rect_within(drawn, bounds));
-            }
+            leaf_reach = leaf_reach.union(Reach::Finite(draw_bounds));
+            contained &= rect_within(draw_bounds, bounds);
         }
         list.push(item);
     }

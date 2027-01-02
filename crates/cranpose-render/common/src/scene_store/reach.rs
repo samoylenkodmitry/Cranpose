@@ -146,7 +146,7 @@ fn own_item_reach(store: &SceneStore, item: Item) -> Option<Reach> {
                 .shapes_coverage(item)
                 .map_or(Reach::Empty, Reach::Finite),
         ),
-        ItemKind::Text => Some(Reach::of(store.text(item).draw_bounds())),
+        ItemKind::Text => Some(Reach::Finite(store.text(item).draw_bounds())),
         ItemKind::Draw => Some(draw_reach(store.draw(item))),
         ItemKind::Run => Some(run_reach(store.run(item))),
         ItemKind::Child => None,
@@ -356,7 +356,7 @@ pub(super) fn holds(outer: Reach, inner: Reach) -> bool {
 pub(super) fn own_draw_reach(item: ItemRef<'_>) -> Option<Reach> {
     match item {
         ItemRef::Draw(draw) => Some(draw_reach(draw)),
-        ItemRef::Text(text) => Some(Reach::of(text.draw_bounds())),
+        ItemRef::Text(text) => Some(Reach::Finite(text.draw_bounds())),
         ItemRef::Run(run) => Some(run_reach(run)),
         ItemRef::Shape(shape) => Some(shape.coverage().map_or(Reach::Empty, Reach::Finite)),
         ItemRef::Layer(_) | ItemRef::Leaf(_) => None,

@@ -550,7 +550,7 @@ fn text_stays_clear(
     corners: &RoundedClipCorners,
     clear: impl Fn(Rect) -> bool,
 ) -> bool {
-    text.draw_bounds().is_some_and(&clear)
+    clear(text.draw_bounds())
         || text
             .ink_bounds()
             .is_some_and(|ink| clear(expand_rect(ink, corners.raster_scale.glyph_pad())))

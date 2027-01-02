@@ -26,19 +26,15 @@ pub struct TextPaint {
     /// The style's colour, or its solid brush, times its alpha; white when
     /// it names neither.
     pub color: Color,
-    /// How far the style's baseline shift moves the glyphs down.
-    pub baseline_shift: f32,
     /// The style's [`TextStyle::render_hash`], which keys the glyph caches
     /// a renderer draws the text from, so no frame hashes the style again.
     pub style_hash: u64,
     /// Whether the style's motion is static, so its glyphs stay on whole
     /// pixels.
     pub static_motion: bool,
-    /// Whether the style or a span casts a shadow, which spreads past the
-    /// glyphs.
-    pub casts_shadow: bool,
     /// How far past their outlines the glyphs put ink: a stroke's outer
-    /// half, and the bold or italic a face of the layout synthesizes.
+    /// half, and the bold or italic a face of the layout synthesizes; and
+    /// how far the shadows of the style and the spans reach past that ink.
     pub spread: InkSpread,
     /// Resolved font size in logical pixels used to compute this paint.
     pub font_size: f32,
@@ -74,17 +70,12 @@ impl TextPaint {
             glyphs_only,
             color,
             color_rgba8: srgb8_bytes(color),
-            baseline_shift: span_style
-                .baseline_shift
-                .filter(|shift| shift.is_specified())
-                .map_or(0.0, |shift| -(shift.0 * font_size)),
             style_hash: style.render_hash(),
             static_motion: style
                 .paragraph_style
                 .text_motion
                 .unwrap_or(TextMotion::Static)
                 == TextMotion::Static,
-            casts_shadow: span_style.shadow.is_some() || span_paint.shadow,
             // A plain text and its spans draw no stroke, and most cast no
             // shadow.
             spread: if plain && !span_paint.shadow {
@@ -278,11 +269,6 @@ pub fn spans_override_foreground(spans: &[RangeStyle<SpanStyle>]) -> bool {
     spans
         .iter()
         .any(|span| span_has_foreground_override(&span.item))
-}
-
-/// Whether a span casts a shadow of its own.
-pub fn spans_cast_shadow(spans: &[RangeStyle<SpanStyle>]) -> bool {
-    spans.iter().any(|span| span.item.shadow.is_some())
 }
 
 /// Whether a span gives its range a colour or a solid brush of its own.

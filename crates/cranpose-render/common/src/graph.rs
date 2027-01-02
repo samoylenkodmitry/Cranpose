@@ -584,21 +584,11 @@ impl TextPrimitiveNode {
     }
 
     /// Conservative bounds for the emitted glyphs and paint: the clip, or
-    /// the layout rectangle and wherever the ink of a glyph, a stroke's
-    /// included, reaches past it. Returns `None` when an unclipped layout or
-    /// style can draw beyond both: a visible overflow, a shadow of the style
-    /// or a span, or a baseline shift.
-    pub fn draw_bounds(&self) -> Option<Rect> {
-        if let Some(clip) = self.clip() {
-            return Some(clip);
-        }
-        if matches!(self.overflow(), TextOverflow::Visible) {
-            return None;
-        }
-        // The paint, kept in the node, tells this without loading the style.
-        let paint = self.paint();
-        (!paint.casts_shadow && paint.baseline_shift == 0.0)
-            .then(|| glyph_bounds(self.rect(), &self.layout, paint.spread))
+    /// the box of the laid-out text and wherever the ink of a glyph, a
+    /// stroke's included, or a shadow reaches past it.
+    pub fn draw_bounds(&self) -> Rect {
+        self.clip()
+            .unwrap_or_else(|| glyph_bounds(self.rect(), &self.layout, self.paint().spread))
     }
 
     /// Bounds for the glyphs of a text that draws nothing else, within
@@ -607,23 +597,20 @@ impl TextPrimitiveNode {
     /// ([`cranpose_text::TextLayout::outline_box`]). A glyph rounds its
     /// origin to a whole device pixel and covers the pixels its outline's
     /// edge crosses, so a renderer that tests pixels against these bounds
-    /// grows them by two device pixels. Returns `None` where
-    /// [`Self::draw_bounds`] does, for a text that draws a background or a
-    /// decoration, for a layout without an outline box, and for glyphs the
-    /// clip cuts whole.
+    /// grows them by two device pixels. Returns `None` for a text that draws
+    /// a background or a decoration, for a layout without an outline box, and
+    /// for glyphs the clip cuts whole.
     pub fn ink_bounds(&self) -> Option<Rect> {
-        let bounds = self.draw_bounds()?;
         let paint = self.paint();
         if !paint.glyphs_only {
             return None;
         }
-        outline_bounds(self.rect(), &self.layout, paint.spread)?.intersect(bounds)
+        outline_bounds(self.rect(), &self.layout, paint.spread)?.intersect(self.draw_bounds())
     }
 
     #[cfg(feature = "window-damage")]
     pub(crate) fn draws_within(&self, bounds: Rect) -> bool {
-        self.draw_bounds()
-            .is_some_and(|drawn| rect_within(drawn, bounds))
+        rect_within(self.draw_bounds(), bounds)
     }
 }
 

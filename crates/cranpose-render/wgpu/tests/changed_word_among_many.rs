@@ -1,6 +1,6 @@
 //! Many small texts and boxes share one parent, and a few of them change a
-//! frame: a word takes another colour or another length, moves, or leaves the
-//! area in which its parent drew before. The frame that draws the changed part
+//! frame: a word takes another colour or another length, glows, moves, or
+//! leaves the area in which its parent drew before. The frame that draws the changed part
 //! over the kept picture equals the frame drawn whole.
 
 use std::{cell::RefCell, rc::Rc};
@@ -11,9 +11,10 @@ use cranpose_render_wgpu::{FrameDamage, WgpuRenderer};
 use cranpose_ui::{
     BasicText, Box, BoxSpec, Color, GraphicsLayer, Modifier, Size, TextOverflow, TextStyle,
     composable,
-    text::{SpanStyle, TextUnit},
+    text::{Shadow, SpanStyle, TextUnit},
     widgets::{FlowRow, FlowSpec},
 };
+use cranpose_ui_graphics::Point;
 
 use crate::support::{
     self,
@@ -49,6 +50,8 @@ struct Look {
     letters: usize,
     // Whether the word draws on past its own narrow box.
     overflows: bool,
+    // Whether a blurred shadow lies behind the word.
+    glows: bool,
     offset: (f32, f32),
 }
 
@@ -56,6 +59,7 @@ const STILL: Look = Look {
     spoken: false,
     letters: 4,
     overflows: false,
+    glows: false,
     offset: (0.0, 0.0),
 };
 
@@ -93,6 +97,11 @@ fn Word(index: usize, look: MutableState<Look>) {
             span_style: SpanStyle {
                 color: Some(color),
                 font_size: TextUnit::Sp(9.0),
+                shadow: look.glows.then_some(Shadow {
+                    color: SPOKEN,
+                    offset: Point::new(1.0, 2.0),
+                    blur_radius: 4.0,
+                }),
                 ..SpanStyle::default()
             },
             ..TextStyle::default()
@@ -170,15 +179,27 @@ fn changes(step: usize) -> Vec<(usize, Look)> {
             (changed(1), STILL),
             (changed(2), STILL),
         ],
-        1 => vec![(changed(1), STILL), (first, spoken)],
+        1 => vec![
+            (changed(1), STILL),
+            (
+                first,
+                Look {
+                    glows: true,
+                    ..spoken
+                },
+            ),
+        ],
         // A longer word pushes the words after it.
-        2 => vec![(
-            first,
-            Look {
-                letters: 7,
-                ..STILL
-            },
-        )],
+        2 => vec![
+            (changed(1), STILL),
+            (
+                first,
+                Look {
+                    letters: 7,
+                    ..STILL
+                },
+            ),
+        ],
         // Words leave the area in which their parent drew before, on two sides.
         3 => vec![(first, moved(30.0, 150.0)), (second, moved(-35.0, -32.0))],
         // One of them comes back while another moves over the edge of the
@@ -191,6 +212,7 @@ fn changes(step: usize) -> Vec<(usize, Look)> {
                 first,
                 Look {
                     spoken: true,
+                    glows: true,
                     ..overflowing
                 },
             ),
@@ -242,22 +264,17 @@ impl Harness {
         }
     }
 
-    // Changes the words of `step`. Returns whether one of them drew or draws
-    // past its own box, by how much no one knows.
-    fn change(&mut self, step: usize) -> bool {
+    fn change(&mut self, step: usize) {
         let page = self.page;
         self.shell.debug_enter_app_context(|| {
             // The padding moves every word at some steps.
             if step % 14 == 8 {
                 page.inset.set(6.0 + step as f32 / 4.0);
             }
-            let mut overflows = false;
             for (word, look) in changes(step) {
-                overflows |= look.overflows || page.words[word].get().overflows;
                 page.words[word].set(look);
             }
-            overflows
-        })
+        });
     }
 
     fn draw(&mut self, label: &str, mode: KeptFrameMode) -> FrameDamage {
@@ -282,12 +299,11 @@ fn assert_kept_frames_equal_whole_ones(holder: Holder) {
             KeptFrameMode::Fresh,
         );
         for step in 0..STEPS {
-            let overflows = harness.change(step);
+            harness.change(step);
             let label = format!("{holder:?} at {} step {step}", size.0);
             let damage = harness.draw(&label, KeptFrameMode::Kept);
-            let any = overflows && holder != Holder::Clipped;
             assert!(
-                any || matches!(damage, FrameDamage::Part(_)),
+                matches!(damage, FrameDamage::Part(_)),
                 "{label}: a few words change a part of the window, not {damage:?}"
             );
         }
