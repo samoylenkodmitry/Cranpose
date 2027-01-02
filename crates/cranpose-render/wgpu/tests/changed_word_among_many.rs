@@ -97,7 +97,11 @@ fn Word(index: usize, look: MutableState<Look>) {
             },
             ..TextStyle::default()
         },
-        TextOverflow::Visible,
+        if look.overflows {
+            TextOverflow::Visible
+        } else {
+            TextOverflow::Clip
+        },
         false,
         1,
         1,
@@ -254,17 +258,22 @@ impl Harness {
         }
     }
 
-    fn change(&mut self, step: usize) {
+    // Changes the words of `step`. Returns whether one of them drew or draws
+    // past its own box, by how much no one knows.
+    fn change(&mut self, step: usize) -> bool {
         let page = self.page;
         self.shell.debug_enter_app_context(|| {
-            for (word, look) in changes(step) {
-                page.words[word].set(look);
-            }
             // The padding alone moves the words at some steps.
             if step % 9 == 8 {
                 page.inset.set(6.0 + step as f32 / 4.0);
             }
-        });
+            let mut overflows = false;
+            for (word, look) in changes(step) {
+                overflows |= look.overflows || page.words[word].get().overflows;
+                page.words[word].set(look);
+            }
+            overflows
+        })
     }
 
     fn draw(&mut self, label: &str, mode: KeptFrameMode) -> FrameDamage {
@@ -289,11 +298,12 @@ fn assert_kept_frames_equal_whole_ones(holder: Holder) {
             KeptFrameMode::Fresh,
         );
         for step in 0..STEPS {
-            harness.change(step);
+            let overflows = harness.change(step);
             let label = format!("{holder:?} at {} step {step}", size.0);
             let damage = harness.draw(&label, KeptFrameMode::Kept);
+            let any = overflows && holder != Holder::Clipped;
             assert!(
-                matches!(damage, FrameDamage::Part(_)),
+                any || matches!(damage, FrameDamage::Part(_)),
                 "{label}: a few words change a part of the window, not {damage:?}"
             );
         }
