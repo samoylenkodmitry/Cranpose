@@ -20,7 +20,7 @@
 
 use std::ops::Range;
 
-use cranpose_render_common::layer_shadow::{ShadowRRect, ShadowTurn};
+use cranpose_render_common::layer_shadow::{ShadowCoverage, ShadowRRect, ShadowRamp, ShadowTurn};
 use cranpose_ui_graphics::BlendMode;
 
 use crate::{
@@ -686,9 +686,10 @@ impl InstantTriangles {
                 even_lines(ys, (rect[1], rect[3]));
             }
             let first = index(vertices.len());
+            let coverage = ShadowCoverage::new(shadow, ShadowRamp::Elevation);
             for &y in ys.iter() {
                 for &x in xs.iter() {
-                    let coverage = shadow.coverage(x, y);
+                    let coverage = coverage.at(x, y);
                     vertices.push(Vertex {
                         position: [x, y],
                         color: [color[0], color[1], color[2], color[3] * coverage],

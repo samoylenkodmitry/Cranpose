@@ -25,36 +25,64 @@ pub(crate) enum GradientColors {
     Plain,
 }
 
-// Puts over each pixel of `$pixels` what `$blend`, one paint, leaves over
-// the pixel it names `$pixel`. The paint leaves one pixel over each pixel it
-// meets, and a fill mostly meets runs of one pixel: a pixel equal to the one
-// before takes what the paint left over that one, with one compare. A macro:
-// a function that takes the blend as a closure compiles the closure as a
-// call for each pixel on the ESP32, which costs the classic board's busier
-// screen 2K instructions a frame.
-macro_rules! blend_runs_of_one_pixel {
-    ($pixels:expr, |$pixel:ident| $blend:expr) => {
-        if let Some((first, rest)) = $pixels.split_first_mut() {
-            let mut under = *first;
-            {
-                let $pixel = &mut *first;
-                $blend;
-            }
-            let mut over = *first;
-            for $pixel in rest {
-                if *$pixel == under {
-                    *$pixel = over;
-                } else {
-                    under = *$pixel;
-                    $blend;
-                    over = *$pixel;
-                }
-            }
-        }
-    };
+// Puts over each pixel of `pixels` what `blend`, one paint, leaves over it.
+// The paint leaves one pixel over each pixel it meets, and a fill mostly meets
+// runs of one pixel: the rest of a run takes what the paint left over its
+// first.
+fn blend_runs<P: Pixel>(mut pixels: &mut [P], mut blend: impl FnMut(&mut P)) {
+    while let Some((first, rest)) = pixels.split_first_mut() {
+        let under = *first;
+        blend(first);
+        let alike = P::replace_run(rest, under, *first);
+        pixels = rest.get_mut(alike..).unwrap_or_default();
+    }
 }
 
-pub(crate) trait Pixel: GlyphPixel + bytemuck::Pod {
+// Puts `over` on each of the first `cells` that hold `under` and returns how
+// many they are.
+fn replace_run<T: Copy + PartialEq>(cells: &mut [T], under: T, over: T) -> usize {
+    let mut alike = 0;
+    for cell in cells {
+        if *cell != under {
+            break;
+        }
+        *cell = over;
+        alike += 1;
+    }
+    alike
+}
+
+// As `replace_run`, and past the first pixels two 16-bit ones at a time. It may
+// end one pixel before the run does.
+#[inline]
+fn replace_run_565(pixels: &mut [u16], under: u16, over: u16) -> usize {
+    let (near, far) = pixels.split_at_mut(pixels.len().min(WORTH_WORDS));
+    let alike = replace_run(near, under, over);
+    if alike == near.len() && !far.is_empty() {
+        alike + replace_long_run_565(far, under, over)
+    } else {
+        alike
+    }
+}
+
+#[inline(never)]
+fn replace_long_run_565(pixels: &mut [u16], under: u16, over: u16) -> usize {
+    let (head, words, tail) = bytemuck::pod_align_to_mut::<u16, u32>(pixels);
+    let first = replace_run(head, under, over);
+    if first < head.len() {
+        return first;
+    }
+    let pair = |pixel: u16| u32::from(pixel) * 0x0001_0001;
+    let alike = replace_run(words, pair(under), pair(over));
+    let last = if alike == words.len() {
+        replace_run(tail, under, over)
+    } else {
+        0
+    };
+    first + 2 * alike + last
+}
+
+pub(crate) trait Pixel: GlyphPixel + bytemuck::Pod + PartialEq {
     const GRADIENT: GradientColors;
 
     // A color worked out once to blend over many pixels of the format.
@@ -79,11 +107,14 @@ pub(crate) trait Pixel: GlyphPixel + bytemuck::Pod {
     // `share` parts of 255 of the pixel and the rest of `other`.
     fn mix(self, other: Self, share: u8) -> Self;
 
-    // `paint` over every pixel of `pixels`, which it covers whole. `table`
-    // keeps what the paint left over the bytes it met before, for a format
-    // that blends in floats; every call with the same table takes the same
-    // paint.
-    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>);
+    // `paint` over every pixel of `pixels`, which it covers whole. A `table`
+    // keeps what the paint left over the bytes it met before; every call with
+    // the same table takes the same paint.
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: Option<&mut BlendTable>);
+
+    // Puts `over` on the first pixels of `pixels`, which hold `under`, and
+    // returns how many took it: all of the run but one pixel at most.
+    fn replace_run(pixels: &mut [Self], under: Self, over: Self) -> usize;
 
     // Paints every pixel of `pixels` with `value`.
     fn fill(pixels: &mut [Self], value: Self);
@@ -138,9 +169,15 @@ impl Pixel for [u8; 4] {
     // Out of line: inline, the table grew the loop of a fill's rows past
     // where the compiler inlines the arrays of each row's paints.
     #[inline(never)]
-    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>) {
-        let table = table.get_or_insert_with(BlendTable::default);
-        blend_runs_of_one_pixel!(pixels, |pixel| table.blend(pixel, &paint));
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: Option<&mut BlendTable>) {
+        match table {
+            Some(table) => blend_runs(pixels, |pixel| table.blend(pixel, &paint)),
+            None => blend_runs(pixels, |pixel| paint.blend(pixel, 1.0)),
+        }
+    }
+
+    fn replace_run(pixels: &mut [Self], under: Self, over: Self) -> usize {
+        replace_run(pixels, under, over)
     }
 
     // As whole 32-bit words where the pixels are aligned for them, a store a
@@ -289,11 +326,13 @@ fn blend_paint_565<P: Rgb565 + GlyphPixel>(pixel: &mut P, paint: &Paint565, cove
     }
 }
 
+// Finding the words of fewer 16-bit pixels costs more than the words save.
+const WORTH_WORDS: usize = 16;
+
 // Two 16-bit pixels a 32-bit store: the first pixel alone when it starts
 // between words, and the last when one is left over.
 fn fill_565(pixels: &mut [u16], value: u16) {
-    // Finding the words costs more than they save in so few pixels.
-    if pixels.len() < 16 {
+    if pixels.len() < WORTH_WORDS {
         let (quads, rest) = pixels.as_chunks_mut::<4>();
         for quad in quads {
             *quad = [value; 4];
@@ -387,7 +426,7 @@ impl<P: Pixel565> Pixel for P {
 
     // Out of line, as the bytes' run is.
     #[inline(never)]
-    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>) {
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: Option<&mut BlendTable>) {
         let Paint565::Over {
             bytes: [red, green, blue],
             alpha,
@@ -399,8 +438,18 @@ impl<P: Pixel565> Pixel for P {
             return;
         };
         let src = [red, green, blue, unit_byte(alpha)];
-        let table = table.get_or_insert_with(BlendTable::default);
-        blend_runs_of_one_pixel!(pixels, |pixel| table.blend_565(pixel, src));
+        match table {
+            Some(table) => blend_runs(pixels, |pixel| table.blend_565(pixel, src)),
+            None => blend_runs(pixels, |pixel| pixel.blend_bytes(src)),
+        }
+    }
+
+    fn replace_run(pixels: &mut [Self], under: Self, over: Self) -> usize {
+        replace_run_565(
+            bytemuck::cast_slice_mut(pixels),
+            bytemuck::cast(under),
+            bytemuck::cast(over),
+        )
     }
 
     fn fill(pixels: &mut [Self], value: Self) {

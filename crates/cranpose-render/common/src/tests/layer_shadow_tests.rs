@@ -9,6 +9,11 @@ fn assert_close(actual: f32, expected: f32, what: &str) {
     );
 }
 
+// What the point `x`, `y` takes of the shadow of an elevated layer.
+fn coverage_of(shadow: ShadowRRect, x: f32, y: f32) -> f32 {
+    ShadowCoverage::new(shadow, ShadowRamp::Elevation).at(x, y)
+}
+
 fn assert_rect(actual: Rect, expected: [f32; 4], what: &str) {
     assert_close(actual.x, expected[0], &format!("{what} x"));
     assert_close(actual.y, expected[1], &format!("{what} y"));
@@ -153,7 +158,7 @@ fn a_round_caster_casts_a_round_shadow() {
     let blur = 2.0 * (1.0 + 4.0 / 128.0);
     let at = 12.0 - 11.0 * std::f32::consts::FRAC_1_SQRT_2;
     assert_close(
-        ambient.coverage(at - 2.0, at - 2.0),
+        coverage_of(ambient, at - 2.0, at - 2.0),
         shadow_falloff(1.0 / blur),
         "one in from the edge on the diagonal",
     );
@@ -181,13 +186,13 @@ fn a_straight_edge_ramps_over_the_blur() {
     let shadow = shadow(5.0, 8.0, 100.0);
     for depth in [0.5, 2.0, 4.0, 7.5] {
         assert_close(
-            shadow.coverage(50.0, depth),
+            coverage_of(shadow, 50.0, depth),
             shadow_falloff(depth / 8.0),
             &format!("{depth} in from the top"),
         );
     }
     assert_close(
-        shadow.coverage(50.0, 30.0),
+        coverage_of(shadow, 50.0, 30.0),
         shadow_falloff(1.0),
         "the middle",
     );
@@ -198,10 +203,10 @@ fn a_shadow_draws_nothing_outside_its_bounds_or_in_its_hole() {
     let shadow = shadow(5.0, 8.0, 6.0);
     let hole = shadow.hole.expect("a hole");
     assert_close(hole.inset, 8.0, "the hole starts at the umbra");
-    assert_eq!(shadow.coverage(50.0, 30.0), 0.0, "in the hole");
-    assert!(shadow.coverage(50.0, 7.5) > 0.0, "just above the hole");
-    assert_eq!(shadow.coverage(-0.5, 30.0), 0.0, "left of the bounds");
-    assert_eq!(shadow.coverage(50.0, 60.5), 0.0, "below the bounds");
+    assert_eq!(coverage_of(shadow, 50.0, 30.0), 0.0, "in the hole");
+    assert!(coverage_of(shadow, 50.0, 7.5) > 0.0, "just above the hole");
+    assert_eq!(coverage_of(shadow, -0.5, 30.0), 0.0, "left of the bounds");
+    assert_eq!(coverage_of(shadow, 50.0, 60.5), 0.0, "below the bounds");
 }
 
 #[test]
@@ -211,7 +216,7 @@ fn a_corner_as_deep_as_its_radius_is_a_quarter_circle() {
         let x = 10.0 - radius * angle.cos();
         let y = 10.0 - radius * angle.sin();
         assert_close(
-            shadow.coverage(x, y),
+            coverage_of(shadow, x, y),
             shadow_falloff(2.5 * (1.0 - radius / 10.0)),
             &format!("{radius} from the corner's centre"),
         );
@@ -221,21 +226,25 @@ fn a_corner_as_deep_as_its_radius_is_a_quarter_circle() {
 #[test]
 fn a_corner_deeper_than_its_radius_starts_its_ramp_at_skias_mesh_edge() {
     let (umbra, radius) = (12.0, 3.0);
-    assert_close(fan_offset(umbra, 0.0, umbra, radius), 1.0, "on the edge");
     assert_close(
-        fan_offset(umbra, umbra - radius, umbra, radius),
+        CornerFan::new(umbra, radius).offset(umbra, 0.0),
+        1.0,
+        "on the edge",
+    );
+    assert_close(
+        CornerFan::new(umbra, radius).offset(umbra, umbra - radius),
         1.0,
         "where the curve starts",
     );
-    let at_corner = fan_offset(umbra, umbra, umbra, radius);
+    let at_corner = CornerFan::new(umbra, radius).offset(umbra, umbra);
     assert!(
         at_corner > 1.0,
         "the outer corner lies beyond the curve: {at_corner}"
     );
     for (along, across) in [(7.0, 2.0), (5.0, 5.0)] {
         assert_close(
-            fan_offset(along, across, umbra, radius),
-            fan_offset(across, along, umbra, radius),
+            CornerFan::new(umbra, radius).offset(along, across),
+            CornerFan::new(umbra, radius).offset(across, along),
             "both edges of the corner",
         );
     }
@@ -311,6 +320,16 @@ fn rows_and_columns_alike_take_one_coverage() {
                 radius: 16.0,
             }),
         ),
+        // A round hole that is no circle.
+        round_shadow(
+            [0.0, 0.0, 120.0, 56.0],
+            [6.0; 4],
+            6.0,
+            Some(ShadowHole {
+                inset: 6.0,
+                radius: 22.0,
+            }),
+        ),
         // Corners of four radii, no hole.
         round_shadow([0.0, 0.0, 90.0, 33.0], [2.0, 12.0, 4.0, 20.0], 6.0, None),
         // An umbra shallower than its corners.
@@ -327,27 +346,40 @@ fn rows_and_columns_alike_take_one_coverage() {
     // A circle has no straight band, so its rows share no key; the others
     // share most of theirs.
     let mut shared = 0;
+    let mut flats = 0;
     for (case, shadow) in cases.iter().enumerate() {
+        let covering = ShadowCoverage::new(*shadow, ShadowRamp::Elevation);
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
+        let first = shadow.bounds.x.floor() as i32;
+        let end = (shadow.bounds.x + shadow.bounds.width).ceil() as i32;
+        let len = end.abs_diff(first) as usize;
         for &y in &rows {
+            if let Some(most) = covering.most_beside() {
+                // Panics where more pixels than announced lie beside the run.
+                covering.row(first, len, y, &mut vec![0.0; most]);
+            }
             let mut row = vec![0.0_f32; 143];
-            shadow.row_coverage(-3..140, y, ShadowRamp::Elevation, &mut row);
+            let flat = covering.row(-3, 143, y, &mut row);
+            flats += flat.places.len();
+            let right = flat.places.start..flat.places.start + 143 - flat.places.end;
+            row.copy_within(right, flat.places.end);
+            row[flat.places].fill(flat.coverage);
             for (column, coverage) in (-3..140).zip(&row) {
                 assert_eq!(
                     coverage.to_bits(),
-                    shadow.coverage(column as f32 + 0.5, y).to_bits(),
+                    covering.at(column as f32 + 0.5, y).to_bits(),
                     "case {case}: the row at {y} differs at column {column}"
                 );
             }
         }
         let coverage_of = |y: f32| -> Vec<u32> {
             (-3..140)
-                .map(|column| shadow.coverage(column as f32 + 0.5, y).to_bits())
+                .map(|column| covering.at(column as f32 + 0.5, y).to_bits())
                 .collect()
         };
         for (index, &first) in rows.iter().enumerate() {
             for &second in &rows[index + 1..] {
-                if shadow.row_key(first) == shadow.row_key(second) {
+                if covering.key(first) == covering.key(second) {
                     shared += 1;
                     assert_eq!(
                         coverage_of(first),
@@ -359,6 +391,7 @@ fn rows_and_columns_alike_take_one_coverage() {
         }
     }
     assert!(shared > 400, "only {shared} pairs of rows share a key");
+    assert!(flats > 10_000, "only {flats} pixels lie in a flat run");
 }
 
 #[test]
@@ -383,11 +416,11 @@ fn drop_shadow_outsets_caster_and_leaves_interior_unpunched() {
         "drop shadow without cutout fills interior"
     );
     assert_close(
-        shadow.coverage(470.0, 380.0),
+        coverage_of(shadow, 470.0, 380.0),
         shadow_falloff(1.0),
         "deep interior full coverage",
     );
-    assert_close(shadow.coverage(63.5, 380.0), 0.0, "outside outer bound");
+    assert_close(coverage_of(shadow, 63.5, 380.0), 0.0, "outside outer bound");
 
     assert!(ShadowRRect::drop_shadow(caster, [0.0; 4], 0.0).is_none());
     assert!(ShadowRRect::drop_shadow(caster, [0.0; 4], f32::NAN).is_none());

@@ -1,9 +1,9 @@
 //! Shadows of a raster scene: a blurred round rect, the part of it that
 //! shows and the brush that paints it.
 
-use std::ops::Range;
-
-use cranpose_render_common::layer_shadow::{ShadowRRect, ShadowRamp, ShadowRowKey};
+use cranpose_render_common::layer_shadow::{
+    FlatRun, ShadowCoverage, ShadowRRect, ShadowRamp, ShadowRowKey, pixel_centre,
+};
 use cranpose_ui_graphics::{BlendMode, Brush, Color, Point, Rect};
 
 use crate::{rounded_box::RoundedBox, scene::shifted};
@@ -45,33 +45,75 @@ impl ShadowShape {
         }
     }
 
+    pub(crate) fn rows(&self) -> ShadowShapeRows {
+        ShadowShapeRows {
+            blurred: ShadowCoverage::new(self.blurred, self.ramp),
+            part: self.part,
+        }
+    }
+}
+
+// The coverage of a shadow row by row.
+pub(crate) struct ShadowShapeRows {
+    blurred: ShadowCoverage,
+    part: ShadowPart,
+}
+
+impl ShadowShapeRows {
     // Rows with equal keys take equal coverage at every x.
-    pub(crate) fn row_key(&self, y: f32) -> (ShadowRowKey, Option<u32>) {
+    pub(crate) fn key(&self, y: f32) -> (ShadowRowKey, Option<u32>) {
         let part = match &self.part {
             ShadowPart::Whole => None,
             ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) => shape.row_key(y),
         };
-        (self.blurred.row_key(y), part)
+        (self.blurred.key(y), part)
     }
 
-    /// The coverage at the centres of the pixels `columns` of the row whose
-    /// centres lie at `y`, into `out`.
-    pub(crate) fn row_coverage(&self, columns: Range<i32>, y: f32, out: &mut [f32]) {
-        self.blurred
-            .row_coverage(columns.clone(), y, self.ramp, out);
-        let shape = match &self.part {
-            ShadowPart::Whole => return,
-            ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) => shape,
+    // The most pixels of a row that lie beside its flat run, or `None` where
+    // a row can go without such a run.
+    pub(crate) fn most_beside(&self) -> Option<usize> {
+        match self.part {
+            ShadowPart::Whole => self.blurred.most_beside(),
+            ShadowPart::Outside(_) | ShadowPart::LeftOf(_) => None,
+        }
+    }
+
+    // The coverage of the `len` pixels from the column `first` on, in the row
+    // whose centres lie at `y`: one coverage for the run that it returns, and
+    // in `out` that of the pixels beside the run, without a gap.
+    pub(crate) fn row(&self, first: i32, len: usize, y: f32, out: &mut [f32]) -> FlatRun {
+        let blurred = self.blurred.row(first, len, y, out);
+        let (shape, inner) = match &self.part {
+            ShadowPart::Whole => return blurred,
+            ShadowPart::Outside(shape) if shape.misses_row(y) => return blurred,
+            ShadowPart::Outside(shape) => (shape, false),
+            ShadowPart::LeftOf(shape) => (shape, true),
         };
-        let inner = matches!(self.part, ShadowPart::LeftOf(_));
-        for (coverage, column) in out.iter_mut().zip(columns) {
-            let held = shape.coverage(column as f32 + 0.5, y);
-            *coverage = if inner {
-                held * (1.0 - *coverage)
+        let FlatRun { places, coverage } = blurred;
+        out.copy_within(places.start..places.start + len - places.end, places.end);
+        out[places.clone()].fill(coverage);
+        let whole = shape.whole_places(first, len, y);
+        let flat = if inner {
+            let start = whole.start.max(places.start);
+            FlatRun {
+                places: start..whole.end.min(places.end).max(start),
+                coverage: 1.0 - coverage,
+            }
+        } else {
+            FlatRun {
+                places: whole,
+                coverage: 0.0,
+            }
+        };
+        for (slot, place) in flat.beside(len).into_iter().flatten().enumerate() {
+            let held = shape.coverage(pixel_centre(first, place), y);
+            out[slot] = if inner {
+                held * (1.0 - out[place])
             } else {
-                *coverage * (1.0 - held)
+                out[place] * (1.0 - held)
             };
         }
+        flat
     }
 }
 
