@@ -1,13 +1,15 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
     hash::{Hash, Hasher},
     rc::Rc,
 };
 
 use cranpose_core::{MutableState, RuntimeCell};
 
-use super::{InputTransformation, TextFieldBuffer, TextRange};
+use super::{
+    InputTransformation, TextFieldBuffer, TextRange,
+    edit_history::{EditHistory, HistoryStep, HistorySteps, TextChange},
+};
 
 /// Immutable snapshot of text field content.
 ///
@@ -48,59 +50,15 @@ impl TextFieldValue {
 
 type ChangeListener = Box<dyn Fn(&TextFieldValue)>;
 
-const UNDO_CAPACITY: usize = 100;
-
-const UNDO_COALESCE_MS: u128 = 1000;
-
 /// Spare room in an edit's copy of the text, so a typed character does not
 /// grow the copy and move the whole text a second time.
 const EDIT_HEADROOM_BYTES: usize = 64;
 
-/// What an edit changed, against the value before it.
-struct EditChange {
-    text_changed: bool,
-    /// A one-byte insert right after the cursor that does not end in
-    /// whitespace: typing that joins the pending undo group.
-    continues_typing: bool,
-}
-
-impl EditChange {
-    fn between(before: &TextFieldValue, after: &TextFieldBuffer) -> Option<Self> {
-        let selection = after.selection();
-        let text_changed = after.text() != before.text;
-        if !text_changed
-            && selection == before.selection
-            && after.composition() == before.composition
-        {
-            return None;
-        }
-        let single_byte_insert = after.len() == before.text.len() + 1;
-        let cursor_followed = selection.start == before.selection.start + 1
-            || selection.start == before.selection.end + 1;
-        Some(Self {
-            text_changed,
-            continues_typing: single_byte_insert
-                && cursor_followed
-                && !after.text().ends_with(char::is_whitespace),
-        })
-    }
-}
-
 pub struct TextFieldStateInner {
     is_editing: bool,
     listeners: Vec<ChangeListener>,
-    undo_stack: VecDeque<TextFieldValue>,
-    redo_stack: VecDeque<TextFieldValue>,
+    history: EditHistory,
     desired_x: Cell<Option<f32>>,
-    last_edit_time: Cell<Option<web_time::Instant>>,
-    pending_undo_snapshot: RefCell<Option<TextFieldValue>>,
-}
-
-// Which way the edit history can go now.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct HistorySteps {
-    undo: bool,
-    redo: bool,
 }
 
 struct EditGuard<'a> {
@@ -192,11 +150,8 @@ impl TextFieldState {
                 RefCell::new(TextFieldStateInner {
                     is_editing: false,
                     listeners: Vec::new(),
-                    undo_stack: VecDeque::new(),
-                    redo_stack: VecDeque::new(),
+                    history: EditHistory::default(),
                     desired_x: Cell::new(None),
-                    last_edit_time: Cell::new(None),
-                    pending_undo_snapshot: RefCell::new(None),
                 }),
                 runtime.clone(),
             ),
@@ -242,15 +197,11 @@ impl TextFieldState {
     fn note_text_change(&self) {
         self.text_revision
             .set(self.text_revision.get_non_reactive().wrapping_add(1));
-        let inner = self.inner();
-        let steps = {
-            let inner = inner.borrow();
-            HistorySteps {
-                undo: !inner.undo_stack.is_empty()
-                    || inner.pending_undo_snapshot.borrow().is_some(),
-                redo: !inner.redo_stack.is_empty(),
-            }
-        };
+        self.note_history_change();
+    }
+
+    fn note_history_change(&self) {
+        let steps = self.inner().borrow().history.steps();
         if self.history.get_non_reactive() != steps {
             self.history.set(steps);
         }
@@ -337,38 +288,30 @@ impl TextFieldState {
     /// Undoes the last edit.
     /// Returns true if undo was performed.
     pub fn undo(&self) -> bool {
-        self.flush_undo_group();
-
-        let inner_state = self.inner();
-        let mut inner = inner_state.borrow_mut();
-        if let Some(previous_state) = inner.undo_stack.pop_back() {
-            let current = self.value.read(Clone::clone);
-            inner.redo_stack.push_back(current);
-            inner.last_edit_time.set(None);
-            drop(inner);
-            self.value.set(previous_state);
-            self.note_text_change();
-            true
-        } else {
-            false
-        }
+        self.step_history(HistoryStep::Undo)
     }
 
     /// Redoes the last undone edit.
     /// Returns true if redo was performed.
     pub fn redo(&self) -> bool {
-        let inner_state = self.inner();
-        let mut inner = inner_state.borrow_mut();
-        if let Some(redo_state) = inner.redo_stack.pop_back() {
-            let current = self.value.read(Clone::clone);
-            inner.undo_stack.push_back(current);
-            drop(inner);
-            self.value.set(redo_state);
-            self.note_text_change();
-            true
-        } else {
-            false
-        }
+        self.step_history(HistoryStep::Redo)
+    }
+
+    fn step_history(&self, step: HistoryStep) -> bool {
+        let inner = self.inner();
+        let Some(change) = inner.borrow_mut().history.take(step) else {
+            return false;
+        };
+        let Some(value) = self.value.read(|current| change.stepped(step, current)) else {
+            // A snapshot that was dropped took back edits that the history holds.
+            inner.borrow_mut().history.clear();
+            self.note_history_change();
+            return false;
+        };
+        inner.borrow_mut().history.went(step, change);
+        self.value.set(value);
+        self.note_text_change();
+        true
     }
 
     /// Edits the text field content.
@@ -377,14 +320,13 @@ impl TextFieldState {
     /// modify the text and selection. After the closure returns, the changes
     /// are committed and listeners are notified.
     ///
-    /// # Undo Coalescing
+    /// # Undo groups
     ///
-    /// Consecutive character insertions within the coalescing timeout are grouped
-    /// into a single undo entry. The group breaks when:
-    /// - Timeout expires (1 second between edits)
-    /// - Whitespace or newline is typed
-    /// - Cursor position jumps (non-consecutive insert)
-    /// - A non-insert operation occurs (delete, paste multi-char, etc.)
+    /// One undo takes back one group of edits, as in Compose. An edit joins
+    /// the group before it within 5 seconds of the group's first edit when
+    /// both insert text one after the other, or both delete in the same
+    /// direction. A new line, a replacement and a deleted selection stand
+    /// alone.
     ///
     /// Returns `false` if another edit is already in progress.
     pub fn edit<F>(&self, f: F) -> bool
@@ -433,49 +375,30 @@ impl TextFieldState {
         let inner = guard.inner;
         if let Some(transformation) = transformation {
             self.value.read(|current| {
-                if buffer.text() != current.text {
+                if buffer.changed_run(&current.text).is_some() {
                     transformation.transform(current, &mut buffer);
                 }
             });
         }
 
-        let Some(change) = self
-            .value
-            .read(|current| EditChange::between(current, &buffer))
-        else {
+        let (change, same_selection, same_composition) = self.value.read(|current| {
+            (
+                TextChange::between(current, &buffer),
+                buffer.selection() == current.selection,
+                buffer.composition() == current.composition,
+            )
+        });
+        let text_changed = change.is_some();
+        if let Some(change) = change {
+            inner.borrow_mut().history.record(change);
+        } else if !same_composition {
+            inner.borrow_mut().history.end_composition();
+        } else if same_selection {
             return;
-        };
-
-        // Undo history records text changes, as Compose's does. A move of the
-        // cursor or selection only ends the typing group before it.
-        if !change.text_changed {
-            inner.borrow().last_edit_time.set(None);
-        } else {
-            let now = web_time::Instant::now();
-            let mut inner = inner.borrow_mut();
-            let timeout_expired = inner
-                .last_edit_time
-                .get()
-                .is_none_or(|last| now.duration_since(last).as_millis() > UNDO_COALESCE_MS);
-            // The value before this edit, while the state still holds it.
-            let snapshot = || Some(self.value.read(Clone::clone));
-            if timeout_expired || !change.continues_typing {
-                if let Some(pending) = inner.pending_undo_snapshot.take() {
-                    if inner.undo_stack.len() >= UNDO_CAPACITY {
-                        inner.undo_stack.pop_front();
-                    }
-                    inner.undo_stack.push_back(pending);
-                }
-                inner.pending_undo_snapshot.replace(snapshot());
-            } else if inner.pending_undo_snapshot.borrow().is_none() {
-                inner.pending_undo_snapshot.replace(snapshot());
-            }
-            inner.redo_stack.clear();
-            inner.last_edit_time.set(Some(now));
         }
 
         self.value.set(buffer.into_value());
-        if change.text_changed {
+        if text_changed {
             self.note_text_change();
         }
 
@@ -493,20 +416,10 @@ impl TextFieldState {
         }
     }
 
-    /// Flushes any pending undo snapshot to the undo stack.
-    /// Call this when a coalescing break is desired (e.g., focus lost).
+    /// Ends the undo group of the edits so far: one undo takes back the next
+    /// edit alone.
     pub fn flush_undo_group(&self) {
-        let inner_state = self.inner();
-        let inner = inner_state.borrow();
-        if let Some(snapshot) = inner.pending_undo_snapshot.take() {
-            drop(inner);
-            let inner_state = self.inner();
-            let mut inner = inner_state.borrow_mut();
-            if inner.undo_stack.len() >= UNDO_CAPACITY {
-                inner.undo_stack.pop_front();
-            }
-            inner.undo_stack.push_back(snapshot);
-        }
+        self.inner().borrow_mut().history.end_group();
     }
 
     /// Sets the text and places cursor at end.

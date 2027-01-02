@@ -5,7 +5,7 @@ use std::{
 
 use cranpose_core::MutableState;
 use cranpose_foundation::text::{
-    InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState,
+    InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState, TextRange,
 };
 use cranpose_ui_graphics::{Point, Rect, WindowCoordinates};
 
@@ -160,7 +160,7 @@ impl TextFieldHandler {
             .edit_as_user(self.input.transformation.borrow().as_ref(), f);
     }
 
-    fn selected_text(&self) -> Option<(cranpose_foundation::text::TextRange, String)> {
+    fn selected_text(&self) -> Option<(TextRange, String)> {
         let selection = self.state.selection();
         if selection.collapsed() || self.input.secure {
             return None;
@@ -251,7 +251,26 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
     }
 
     fn insert_text(&self, text: &str) {
+        self.state.flush_undo_group();
         self.edit_as_user(|buffer| buffer.insert(text));
+        self.state.flush_undo_group();
+        self.on_text_mutated();
+    }
+
+    fn commit_text(&self, replaced: Option<TextRange>, text: &str) {
+        self.edit_as_user(|buffer| {
+            let content = buffer.text();
+            let target = replaced
+                .map(|range| {
+                    TextRange::new(
+                        content.floor_char_boundary(range.min()),
+                        content.floor_char_boundary(range.max()),
+                    )
+                })
+                .or_else(|| buffer.composition())
+                .unwrap_or_else(|| buffer.selection());
+            buffer.replace(target, text);
+        });
         self.on_text_mutated();
     }
 
@@ -340,7 +359,7 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
 
                 buffer.replace(target, text);
 
-                let comp_range = cranpose_foundation::text::TextRange::new(insert_pos, comp_end);
+                let comp_range = TextRange::new(insert_pos, comp_end);
                 buffer.set_composition(Some(comp_range));
 
                 if let Some((cursor_start, _cursor_end)) = cursor {
@@ -371,7 +390,7 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             if start == end {
                 buffer.set_composition(None);
             } else {
-                buffer.set_composition(Some(cranpose_foundation::text::TextRange::new(start, end)));
+                buffer.set_composition(Some(TextRange::new(start, end)));
             }
         });
         crate::request_render_invalidation();
@@ -389,7 +408,7 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
                 text.floor_char_boundary(start_bytes.max(end_bytes)),
             )
         });
-        let selection = cranpose_foundation::text::TextRange::new(start, end);
+        let selection = TextRange::new(start, end);
         if selection != self.state.selection() {
             dismiss_text_menu();
         }

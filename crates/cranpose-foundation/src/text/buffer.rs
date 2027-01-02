@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use super::{TextFieldValue, TextRange, next_grapheme_boundary, previous_grapheme_boundary};
@@ -35,7 +37,22 @@ pub struct TextFieldBuffer {
     text: String,
     selection: TextRange,
     composition: Option<TextRange>,
-    has_changes: bool,
+    kept: Option<KeptEnds>,
+}
+
+// The bytes at the start and at the end of a text that no edit of its buffer
+// reached.
+#[derive(Clone, Copy, Debug)]
+struct KeptEnds {
+    head: usize,
+    tail: usize,
+}
+
+/// The stretch of a text that a buffer's edits replaced.
+pub(super) struct ChangedRun<'a> {
+    pub(super) start: usize,
+    pub(super) removed: &'a str,
+    pub(super) inserted: &'a str,
 }
 
 impl TextFieldBuffer {
@@ -48,7 +65,7 @@ impl TextFieldBuffer {
             text,
             selection: TextRange::cursor(len),
             composition: None,
-            has_changes: false,
+            kept: None,
         }
     }
 
@@ -60,7 +77,7 @@ impl TextFieldBuffer {
             text,
             selection,
             composition: None,
-            has_changes: false,
+            kept: None,
         }
     }
 
@@ -96,7 +113,7 @@ impl TextFieldBuffer {
 
     /// Returns true if any changes have been made.
     pub fn has_changes(&self) -> bool {
-        self.has_changes
+        self.kept.is_some()
     }
 
     /// Replaces text in the given range with new text.
@@ -108,13 +125,56 @@ impl TextFieldBuffer {
         let min = range.min().min(self.text.len());
         let max = range.max().min(self.text.len());
 
-        self.text.replace_range(min..max, replacement);
+        self.splice(min..max, replacement);
 
         let new_end = min + replacement.len();
         self.selection = TextRange::cursor(new_end);
 
         self.composition = None;
-        self.has_changes = true;
+    }
+
+    // Every change of the text goes through here.
+    fn splice(&mut self, range: Range<usize>, replacement: &str) {
+        let tail = self.text.len() - range.end;
+        let kept = self.kept.get_or_insert(KeptEnds {
+            head: range.start,
+            tail,
+        });
+        kept.head = kept.head.min(range.start);
+        kept.tail = kept.tail.min(tail);
+        self.text.replace_range(range, replacement);
+    }
+
+    /// The stretch by which the text differs from `before`, the text that
+    /// this buffer held when it was made, or `None` when the two are equal.
+    pub(super) fn changed_run<'a>(&'a self, before: &'a str) -> Option<ChangedRun<'a>> {
+        let KeptEnds { head, tail } = self.kept?;
+        let removed = before.get(head..before.len() - tail)?;
+        let inserted = self.text.get(head..self.text.len() - tail)?;
+        // An edit may put back a part of what it took out, as a keyboard does
+        // that replaces a word by the word and one letter more.
+        let equal = |(a, b): &(u8, u8)| a == b;
+        let same = removed
+            .bytes()
+            .zip(inserted.bytes())
+            .take_while(equal)
+            .count();
+        let same = removed.floor_char_boundary(same);
+        let (removed, inserted) = (removed.get(same..)?, inserted.get(same..)?);
+        let end = removed
+            .bytes()
+            .rev()
+            .zip(inserted.bytes().rev())
+            .take_while(equal)
+            .count();
+        let end = removed.len() - removed.ceil_char_boundary(removed.len() - end);
+        let removed = removed.get(..removed.len() - end)?;
+        let inserted = inserted.get(..inserted.len() - end)?;
+        (!removed.is_empty() || !inserted.is_empty()).then_some(ChangedRun {
+            start: head + same,
+            removed,
+            inserted,
+        })
     }
 
     /// Inserts text at the current cursor position (or replaces selection).
@@ -123,17 +183,16 @@ impl TextFieldBuffer {
             self.replace(self.selection, text);
         } else {
             let pos = self.selection.start.min(self.text.len());
-            self.text.insert_str(pos, text);
+            self.splice(pos..pos, text);
             self.selection = TextRange::cursor(pos + text.len());
             self.composition = None;
-            self.has_changes = true;
         }
     }
 
     /// Appends text at the end of the buffer.
     pub fn append(&mut self, text: &str) {
-        self.text.push_str(text);
-        self.has_changes = true;
+        let end = self.text.len();
+        self.splice(end..end, text);
     }
 
     /// Deletes text in the given range.
@@ -211,7 +270,7 @@ impl TextFieldBuffer {
         }
 
         for &(range_start, range_end) in ranges.iter().rev() {
-            self.text.replace_range(range_start..range_end, "");
+            self.splice(range_start..range_end, "");
         }
 
         let removed_before = |pos: usize| -> usize {
@@ -239,24 +298,21 @@ impl TextFieldBuffer {
             let comp_end = comp.max().saturating_sub(removed_before(comp.max()));
             TextRange::new(comp_start, comp_end).coerce_in(self.text.len())
         });
-        self.has_changes = true;
     }
 
     /// Replaces the buffer's text, selection and composition with `value`'s:
     /// how an input transformation rejects an edit.
     pub fn reset_to(&mut self, value: &TextFieldValue) {
-        self.text.clear();
-        self.text.push_str(&value.text);
+        self.splice(0..self.text.len(), &value.text);
         self.selection = value.selection;
         self.composition = value.composition;
     }
 
     /// Clears all text.
     pub fn clear(&mut self) {
-        self.text.clear();
+        self.splice(0..self.text.len(), "");
         self.selection = TextRange::zero();
         self.composition = None;
-        self.has_changes = true;
     }
 
     /// Places the cursor at the end of the text.
@@ -367,7 +423,6 @@ impl TextFieldBuffer {
         let copied = self.copy_selection();
         if copied.is_some() {
             self.delete(self.selection);
-            self.has_changes = true;
         }
         copied
     }

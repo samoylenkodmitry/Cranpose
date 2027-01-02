@@ -12,6 +12,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use cranpose_foundation::text::TextRange;
+
 use crate::{ime_caret_geometry::ImeCaretGeometry, key_event::KeyEvent};
 
 /// Snapshot of the focused text field's editable state for platform IMEs.
@@ -45,7 +47,7 @@ pub struct FieldTextStamp {
     /// Grows with each change of the field's text.
     pub text_revision: u64,
     /// The selected bytes of the text, or the caret.
-    pub selection: cranpose_foundation::text::TextRange,
+    pub selection: TextRange,
 }
 
 /// Handler trait for focused text field operations.
@@ -73,6 +75,16 @@ pub trait FocusedTextFieldHandler {
     fn handle_key(&self, event: &KeyEvent) -> bool;
     /// Insert pasted text.
     fn insert_text(&self, text: &str);
+    /// Insert typed text in one edit: in place of `replaced`, or without it in
+    /// place of the composition or else of the selection. The composition ends.
+    /// Offsets are UTF-8 bytes; implementations clamp them to valid character
+    /// boundaries.
+    fn commit_text(&self, replaced: Option<TextRange>, text: &str) {
+        if let Some(range) = replaced {
+            self.set_selection(range.min(), range.max());
+        }
+        self.insert_text(text);
+    }
     /// Delete text surrounding the cursor or selection.
     fn delete_surrounding(&self, before_bytes: usize, after_bytes: usize);
     /// Copy current selection. Returns None if nothing selected.
@@ -289,6 +301,14 @@ impl TextFieldFocusState {
         } else {
             false
         }
+    }
+
+    fn dispatch_commit(&self, replaced: Option<TextRange>, text: &str) -> bool {
+        let handler = self.editing_handler();
+        if let Some(handler) = &handler {
+            handler.commit_text(replaced, text);
+        }
+        handler.is_some()
     }
 
     fn dispatch_delete_surrounding(&self, before_bytes: usize, after_bytes: usize) -> bool {
@@ -603,6 +623,21 @@ pub fn focused_can_redo() -> bool {
 /// Returns true if a text field was focused and received the event.
 pub fn dispatch_ime_preedit(text: &str, cursor: Option<(usize, usize)>) -> bool {
     crate::render_state::with_text_field_focus(|state| state.dispatch_ime_preedit(text, cursor))
+}
+
+/// Inserts text that an input method typed into the focused text field, in
+/// place of its composition or else of its selection.
+/// Returns true if a text field was focused and received the text.
+pub fn dispatch_ime_commit(text: &str) -> bool {
+    crate::render_state::with_text_field_focus(|state| state.dispatch_commit(None, text))
+}
+
+/// Puts text that an input method typed in place of the bytes
+/// `start_bytes..end_bytes` of the focused text field's text.
+/// Returns true if a text field was focused and received the text.
+pub fn dispatch_ime_replace(start_bytes: usize, end_bytes: usize, text: &str) -> bool {
+    let replaced = TextRange::new(start_bytes, end_bytes);
+    crate::render_state::with_text_field_focus(|state| state.dispatch_commit(Some(replaced), text))
 }
 
 /// Finishes the active composition in the focused text field, keeping the

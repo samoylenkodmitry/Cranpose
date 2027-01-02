@@ -320,8 +320,7 @@ pub(super) fn dispatch_ime_event(
             let _: bool = surface.on_ime_preedit(&text, cursor);
         }
         Ime::Commit(text) => {
-            let _: bool = surface.on_ime_preedit("", None);
-            let _: bool = surface.on_paste(&text);
+            let _: bool = surface.on_ime_commit(&text);
         }
         Ime::Enabled => {}
         Ime::Disabled => {

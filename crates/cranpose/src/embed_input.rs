@@ -77,7 +77,7 @@ impl EmbedInput {
                     event_type,
                 ))
             }
-            SurfaceEvent::Text(ref text) => surface.on_paste(text),
+            SurfaceEvent::Text(ref text) => surface.on_ime_commit(text),
             SurfaceEvent::Resize { .. }
             | SurfaceEvent::FrameAck(_)
             | SurfaceEvent::Visibility(_)
