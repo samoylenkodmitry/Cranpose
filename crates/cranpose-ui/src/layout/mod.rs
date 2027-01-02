@@ -3,7 +3,9 @@ mod apparent_size;
 mod borrowed_tree;
 mod bottom_up;
 mod cache_query;
+mod chain_measure_trace;
 mod chain_state;
+mod content_moves;
 mod coordinator_chain;
 mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
@@ -16,6 +18,7 @@ mod frame_layout_arena;
 pub(crate) mod grid;
 mod intrinsic_pass;
 mod keep_measurement;
+mod kept_policy;
 mod layout_child_measurable;
 mod layout_child_measure_state;
 mod layout_node_data;
@@ -26,6 +29,7 @@ mod measure_telemetry;
 mod measured_node;
 pub(crate) mod modifier_chain_measure;
 mod node_semantics;
+mod pending_repasses;
 mod placed_children;
 mod placed_root_measurements;
 /// Measure policies behind the built-in layout widgets such as `Box`, `Row` and `Column`.
@@ -44,6 +48,7 @@ use alignment_line_reads::ReadPass;
 pub(crate) use apparent_size::AnsweredSizes;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
+pub(crate) use content_moves::{CONTENT_MOVER, ContentMover};
 use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,
@@ -58,6 +63,7 @@ pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
 use live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node};
 pub(crate) use measured_node::{MeasuredNode, OwnSize};
+use pending_repasses::process_pending_layout_repasses;
 use placed_children::{PlacedChildren, with_own_size};
 pub use semantics_tree::{
     SemanticsNode, SemanticsPlacement, SemanticsRole, SemanticsText, SemanticsTree,
@@ -696,27 +702,6 @@ fn finish_layout_outputs(
         None
     };
     Ok((layout_tree, semantics))
-}
-
-fn process_pending_layout_repasses(
-    context: &AppContext,
-    applier: &mut MemoryApplier,
-    root: NodeId,
-) -> Result<(), NodeError> {
-    context.mark_slice_repasses_stale(applier);
-    let measure_repass_nodes = context.take_measure_repass_nodes();
-    let repass_nodes = context.take_layout_repass_nodes();
-    if measure_repass_nodes.is_empty() && repass_nodes.is_empty() {
-        return Ok(());
-    }
-    for node_id in measure_repass_nodes {
-        cranpose_core::bubble_measure_dirty(applier as &mut dyn Applier, node_id);
-    }
-    for node_id in repass_nodes {
-        cranpose_core::bubble_layout_dirty(applier as &mut dyn Applier, node_id);
-    }
-    applier.get_mut(root)?.mark_descendant_needs_layout(false);
-    Ok(())
 }
 
 /// A layout pass's builder, with the frame arena it took from `context` and

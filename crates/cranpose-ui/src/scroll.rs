@@ -371,6 +371,10 @@ impl ScrollState {
         if let Some(inner) = self.inner.try_get() {
             inner.held_scroll.clear();
         }
+        let held = self.value.try_get_non_reactive();
+        if held.is_some_and(|held| held.to_bits() == clamped.to_bits()) {
+            return;
+        }
         self.value.set(clamped);
 
         self.invalidate();
@@ -818,10 +822,10 @@ impl ModifierNode for ScrollNode {
         if let Some(node_id) = node_id {
             self.invalidation_callback_id =
                 self.state.add_invalidate_callback(Box::new(move || {
-                    crate::schedule_layout_repass(node_id);
+                    crate::render_state::schedule_content_placement(node_id);
                 }));
             let callback_id = self.overscroll.add_invalidate_callback(Box::new(move || {
-                crate::schedule_layout_repass(node_id);
+                crate::render_state::schedule_content_placement(node_id);
             }));
             self.overscroll_callback_id = Some(callback_id);
         } else {

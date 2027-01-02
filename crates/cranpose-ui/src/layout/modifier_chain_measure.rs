@@ -4,10 +4,12 @@
 use std::{rc::Rc, sync::OnceLock};
 
 use cranpose_core::{Applier, NodeError, NodeId};
-use cranpose_ui_layout::{AlignmentLines, Constraints, MeasurableList, Measurables, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, Placement};
 
 #[path = "direct_flex_measure.rs"]
 mod direct_flex_measure;
+#[path = "general_chain_measure.rs"]
+mod general_chain_measure;
 #[path = "leaf_measure.rs"]
 mod leaf_measure;
 pub(crate) use leaf_measure::{LeafHoldRequest, LeafMeasure, register_one_leaf_measure};
@@ -16,7 +18,6 @@ use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeVisit, LayoutRuntimeState,
     MeasuredNode, ModifierChainInputs, OwnSize,
     apparent_size::{AnsweredSizes, Centered},
-    coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     direct_chain::{AskHold, DirectIntrinsicLeaf, DirectMeasure, HeldLinks},
     frame_layout_arena::VecPools,
     layout_child_measurable::ChildMeasurableList,
@@ -236,7 +237,7 @@ impl LayoutBuilderState {
                 LayoutNodeVisit::Cached(measured) => return Ok(Some(measured)),
                 LayoutNodeVisit::Keep(kept_node) => {
                     drop(applier);
-                    if let Some(kept) = self.keep_measurement(constraints, kept_node)? {
+                    if let Some(kept) = self.keep_measurement(node_id, constraints, kept_node)? {
                         return Ok(Some(kept));
                     }
                     query = CacheQuery::Reuse;
@@ -383,7 +384,7 @@ impl LayoutBuilderState {
     // Measures a node that is neither a fast-path leaf nor a direct flex with
     // one borrow of its state and stores the measurement in `parts`.
     #[inline(never)]
-    fn run_layout_parts_measure(
+    pub(super) fn run_layout_parts_measure(
         self: &Rc<Self>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
         runtime_state: std::cell::Ref<'_, LayoutRuntimeState>,
@@ -518,7 +519,29 @@ impl LayoutBuilderState {
         measurement: &ModifierChainMeasurement,
         hold: &MeasuredHold,
     ) -> Size {
-        let (layout_state, cache) = (parts.layout_state(), parts.cache());
+        self.commit_geometry((node_id, parts), prev_geometry, geometry, measurement);
+        let mut measured = measurement.measured_node();
+        self.complete_lines(node_id, parts, &mut measured);
+        parts.cache().store_held_measurement(
+            constraints,
+            &measured,
+            hold,
+            measurement.ignores_child_sizes,
+        );
+        self.mark_invalidations(node_id, measurement.invalidations);
+        measured.size
+    }
+
+    // Writes the size and the content offset that a measure gave a node.
+    #[inline]
+    fn commit_geometry(
+        &self,
+        (node_id, parts): (NodeId, &LayoutParts),
+        prev_geometry: (Size, Point),
+        geometry: super::coordinator_chain::MeasuredGeometry,
+        measurement: &ModifierChainMeasurement,
+    ) {
+        let layout_state = parts.layout_state();
         let prev_offset = prev_geometry.1;
         let next_offset = measurement.content_offset;
         if (prev_offset.x.to_bits()
@@ -541,16 +564,6 @@ impl LayoutBuilderState {
             },
             &self.context,
         );
-        let mut measured = measurement.measured_node();
-        self.complete_lines(node_id, parts, &mut measured);
-        cache.store_held_measurement(
-            constraints,
-            &measured,
-            hold,
-            measurement.ignores_child_sizes,
-        );
-        self.mark_invalidations(node_id, measurement.invalidations);
-        measured.size
     }
 
     fn measure_through_modifier_chain(
@@ -608,55 +621,12 @@ impl LayoutBuilderState {
 
         self.measure_through_non_direct_chain(
             parent,
-            children,
-            &scope,
+            None,
+            (children, &scope),
             prev_geometry,
             (chain, constraints, hold_demand),
             (placements, out_hold),
         )
-    }
-
-    // Out of line so `Direct` and `Bypass` nodes in `measure_changed_layout_parts`
-    // keep their exact register layout while general chains stay out of the hot frame.
-    #[inline(never)]
-    fn measure_through_non_direct_chain(
-        self: &Rc<Self>,
-        parent: MeasuredParent<'_>,
-        children: Measurables<'_>,
-        scope: &crate::density::DensityMeasureScope,
-        prev_geometry: (Size, Point),
-        (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
-        (placements, out_hold): (&mut Vec<Placement>, &mut MeasuredHold),
-    ) -> ModifierChainMeasurement {
-        let mut measurement = measure_through_general_chain(
-            (self, parent),
-            children,
-            scope,
-            (chain, constraints, hold_demand),
-            prev_geometry,
-            &mut *placements,
-            out_hold,
-        );
-        // The window root node is a layout modifier that no direct chain
-        // holds, so a window root measures here.
-        if chain.window_root {
-            let child_list =
-                ChildMeasurableList::new(parent.child_states, self, ChildPass::Measure);
-            place_popup_layer(&child_list, &measurement, placements);
-            measurement.seen_size = Size::default();
-            measurement.own_size = OwnSize::InLayoutState;
-            measurement.alignment_lines = AlignmentLines::default();
-        } else if let Some(centered) = self.center_node(
-            parent.node_id,
-            measurement.size,
-            constraints,
-            chain.density.density(),
-        ) {
-            measurement.center(centered, out_hold);
-        }
-        let placements = ChildPlacements::new(placements);
-        measurement.outcome = self.settle_children(parent, placements, ReadIntrinsicsCarry::Fresh);
-        measurement
     }
 
     // Places the children where the measure put them, once a measure. One
@@ -893,107 +863,5 @@ impl LayoutBuilderState {
             Ok(())
         })
         .ok();
-    }
-}
-
-// Measures a window root's popup layer at the window root's own size and
-// places it over the whole node: the measure policy laid out the other
-// children only.
-#[cold]
-#[inline(never)]
-fn place_popup_layer(
-    child_list: &ChildMeasurableList<'_>,
-    measurement: &ModifierChainMeasurement,
-    placements: &mut Vec<Placement>,
-) {
-    let Some(layer) = child_list.popup_layer() else {
-        return;
-    };
-    // Through the list as a trait object, as a measure policy measures a
-    // child: a direct call gives the child measure a caller that changes its
-    // inlining on every node's path (+0.07% instructions on a shrinking
-    // layout).
-    let list: &dyn MeasurableList = child_list;
-    let placeable = list.measure(
-        layer,
-        Constraints::tight(measurement.size.width, measurement.size.height),
-    );
-    placements.push(Placement::new(
-        placeable.node_id(),
-        -measurement.content_offset.x,
-        -measurement.content_offset.y,
-        0.0,
-    ));
-}
-
-fn measure_through_general_chain(
-    (pass, parent): (&LayoutBuilderState, MeasuredParent<'_>),
-    children: Measurables<'_>,
-    scope: &crate::density::DensityMeasureScope,
-    (chain, constraints, hold_demand): (ModifierChainInputs, Constraints, HoldDemand),
-    prev_geometry: (Size, Point),
-    placements: &mut Vec<Placement>,
-    out_hold: &mut MeasuredHold,
-) -> ModifierChainMeasurement {
-    let coordinators = &parent.runtime_state.coordinator_chain;
-    let policy = parent.runtime_state.measure_policy();
-    let trace = ChainMeasureTrace::default();
-    let local_leaf = !chain.window_root
-        && children.is_empty()
-        && parent.runtime_state.has_empty_measure_policy()
-        && coordinators.single_leaf().is_some();
-    let mut frame = if local_leaf {
-        CoordinatorFrame::new_local(policy, scope, children)
-    } else {
-        CoordinatorFrame::new(pass, policy, scope, children)
-    };
-    frame.trace_to(&trace);
-    let (measured, alignment_lines) = if local_leaf {
-        let measured = coordinators.measure(&frame, constraints);
-        (measured, frame.take_local_lines())
-    } else {
-        pass.with_open_chain(parent.node_id, placements, || {
-            coordinators.measure(&frame, constraints)
-        })
-    };
-    let invalidations = frame.take_invalidations();
-    let size = measured.size;
-    let density = cranpose_ui_layout::MeasureScope::density(scope);
-    *out_hold = if chain.window_root || hold_demand == HoldDemand::Skip {
-        MeasuredHold::default()
-    } else {
-        // A changed text answers the first question with no hold, to
-        // save the work. The second answer is its hold.
-        let mut first = true;
-        loop {
-            let held = coordinators.measured_hold(
-                density,
-                policy,
-                children,
-                (constraints, &trace),
-                size,
-                prev_geometry,
-            );
-            if held.is_some() || !std::mem::take(&mut first) || hold_demand != HoldDemand::Retry {
-                break held;
-            }
-        }
-    };
-    ModifierChainMeasurement {
-        size,
-        seen_size: size,
-        inner_size: trace.inner_size(),
-        alignment_lines,
-        content_offset: Point {
-            x: measured.content_offset.x - chain.offset.x,
-            y: measured.content_offset.y - chain.offset.y,
-        },
-        offset: chain.offset,
-        own_size: OwnSize::AsSeen,
-        ignores_child_sizes: !chain.window_root
-            && !children.is_empty()
-            && coordinators.ignores_child_sizes(parent.runtime_state, policy, children, &trace),
-        invalidations,
-        outcome: Outcome::Stands,
     }
 }

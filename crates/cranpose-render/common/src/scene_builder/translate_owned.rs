@@ -6,6 +6,7 @@
 use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
+use cranpose_ui_graphics::Point;
 
 use super::{
     LowerContext, TranslateAncestorContext, TranslateGeometry,
@@ -17,6 +18,7 @@ use super::{
         ChildSink, LeafOwnership, OwnedLeafUpdate, can_demote_leaf, lower_child_into,
         move_kept_owned_leaf, retext_kept_owned_leaf, update_owned_leaf_slot,
     },
+    translate_geometry::translate_retained_child,
     translate_layer::{
         ItemParts, SlicesWrite, TranslateInputs, TranslateScratch, TranslatedContainer,
         apply_translated_container_placement, finish_kept_children_layer, finish_translated_layer,
@@ -123,6 +125,23 @@ fn try_update_kept_owned_in_place(
     (all_ok, mutated)
 }
 
+// Brings the children of `container`, which lie where they lay in its content,
+// along with that content. Only the transform of a child with a graphics layer
+// holds the offset of the content.
+fn place_left_layers(store: &mut SceneStore, container: RecordId, content_offset: Point) {
+    let mut left = HeldChildren::of(store, container).range();
+    while let Some((step, child)) = store.items(container)[left.clone()]
+        .iter()
+        .enumerate()
+        .filter_map(|(step, item)| item.as_child().map(|child| (step, child)))
+        .find(|(_, child)| store.graphics_layer(*child).is_some())
+    {
+        left.start += step + 1;
+        let position = store.origin_in_parent(child);
+        translate_retained_child(store, child, position, content_offset);
+    }
+}
+
 fn move_kept_children_in_place(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
@@ -131,6 +150,11 @@ fn move_kept_children_in_place(
     dirty_nodes: &mut DirtyNodes,
     scratch: &TranslateChildrenScratch,
 ) -> bool {
+    if scratch.left {
+        let content_offset = children.inherited.parent_content_offset;
+        place_left_layers(store, container, content_offset);
+        return false;
+    }
     let mut owned_moved = false;
     for placed in &scratch.placed_fresh {
         match placed.old {
@@ -481,7 +505,7 @@ fn lower_and_track_child(
             owned: new_owned,
             remaining: 1,
             #[cfg(feature = "window-damage")]
-            content_offset: cranpose_ui::Point::default(),
+            content_offset: Point::default(),
             #[cfg(feature = "window-damage")]
             own_reach: None,
         }),

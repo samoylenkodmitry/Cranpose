@@ -13,6 +13,7 @@ pub(crate) mod node_pool_limit;
 
 #[cfg(target_pointer_width = "64")]
 pub(crate) use cold_measurement::ColdMeasurements;
+pub(crate) use cold_measurement::PolicyAnswer;
 pub use cranpose_ui_layout::IntrinsicKind;
 pub(crate) use layout_cells::LayoutCells;
 pub(crate) use layout_dirt::LayoutDirt;

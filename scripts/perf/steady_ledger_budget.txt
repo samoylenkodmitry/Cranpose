@@ -955,6 +955,15 @@ reversed-children  live                      0.00       0.00
 reversed-children  copied               134545672          0
 reversed-children  realloc_bytes            48768          0
 reversed-children  instructions       78455391.00       3.78
+# scrolled-column: three runs on samarch-1 at 7e96da5db, the scroll that
+# measures nothing again; the instructions from GitHub's machine at
+# 602d68cdd.
+scrolled-column  malloc                       4.00       0.00
+scrolled-column  realloc                      0.00       0.00
+scrolled-column  live                         0.00       0.00
+scrolled-column  copied                        256          0
+scrolled-column  realloc_bytes                   0          0
+scrolled-column  instructions             88333.00       0.00
 reversed-rows    malloc                     257.00       0.00
 reversed-rows    realloc                      0.00       0.00
 reversed-rows    live                         0.00       0.00

@@ -155,6 +155,17 @@ impl NodeReads {
         }
     }
 
+    /// Makes `node` the reader until the guard drops, as [`Self::reading`]
+    /// does. The reads add to those of its earlier run, for a run that leaves
+    /// out a part of the node's work.
+    #[inline]
+    pub fn reading_more(&self, node: NodeId) -> ReaderGuard<'_> {
+        ReaderGuard {
+            reads: self,
+            previous: self.reader.replace(Some(node)),
+        }
+    }
+
     /// Drops the reads of `node` at the end of the running pass, or of the
     /// next one outside a pass, as when it leaves or runs work that cannot
     /// read snapshot state.

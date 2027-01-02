@@ -243,12 +243,14 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<MeasuredNode, NodeError> {
         // Each measure's state reads are kept for its node.
-        self.context.measure_reads.observe(|| {
+        let measured = self.context.measure_reads.observe(|| {
             match self.measure_dirty_nodes_first(root, constraints)? {
                 Some(measured) => Ok(measured),
                 None => self.measure_node(root, constraints, CacheQuery::Ask),
             }
-        })
+        });
+        self.leave_moves();
+        measured
     }
 
     // Takes the nodes the dirty bubbles started from and measures from
@@ -392,9 +394,14 @@ impl LayoutBuilderState {
             Some(dirty) if !dirty.window_root && dirty.node != root => dirty,
             _ => return Plan::WalkDown,
         };
+        let moves = self.content_moves();
         let mut walk = PlanWalk::new(&dirty);
         let mut next = dirty.parent;
         while let Some(id) = next {
+            // The modifiers of a node whose content moves run in a walk down.
+            if moves && self.places_content_again(id) {
+                return Plan::WalkDown;
+            }
             let step =
                 live_layout_node(&applier, id).map(|ancestor| walk.visit(id, &ancestor, cleared));
             next = match step {
