@@ -13,17 +13,19 @@ use crate::{
     widgets::nodes::{LayoutNode, LayoutParts, NodeCache, PolicyAnswer},
 };
 
+type PlaceContent = fn(
+    &Rc<LayoutBuilderState>,
+    NodeId,
+    &Rc<LayoutParts>,
+) -> Result<Option<MeasuredNode>, NodeError>;
+
 // What moves the content of nodes in a pass.
 pub(crate) struct ContentMover {
     // Marks the nodes that asked for it, before the pass.
     pub(super) mark: fn(&mut MemoryApplier, &ContentMoves),
     // Runs the modifiers of a node whose content moves, at the constraints that
     // it measured with. `None` when it has to measure.
-    pub(super) place: fn(
-        &Rc<LayoutBuilderState>,
-        NodeId,
-        &Rc<LayoutParts>,
-    ) -> Result<Option<MeasuredNode>, NodeError>,
+    pub(super) place: PlaceContent,
     // Ends the moves of the pass.
     pub(super) end: fn(&LayoutBuilderState),
 }
