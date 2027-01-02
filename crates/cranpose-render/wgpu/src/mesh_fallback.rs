@@ -13,6 +13,7 @@
 
 mod builder;
 mod clip;
+mod laid_shapes;
 mod pass_meshes;
 mod pipeline;
 mod placement;

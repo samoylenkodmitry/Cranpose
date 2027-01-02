@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{ShapeRecordBody, slices_of};
 
 use super::{
+    laid_shapes::LaidShapes,
     placement::{MeshPlacement, MeshRecords, MeshTarget, record_edges},
     record::Record,
     record_vertices::RecordVertices,
@@ -89,6 +90,7 @@ pub(crate) struct MeshBuilder {
     mesh: Mesh,
     // The record being laid out.
     strips: Strips,
+    shapes: LaidShapes,
 }
 
 // The triangles of one draw's records.
@@ -131,7 +133,11 @@ impl MeshBuilder {
         placement: impl Fn(&ShapeRecordBody) -> Option<MeshPlacement>,
         target: MeshTarget,
     ) -> LaidDraw {
-        let Self { mesh, strips } = self;
+        let Self {
+            mesh,
+            strips,
+            shapes,
+        } = self;
         let start = mesh.indices.len() as u32;
         mesh.translucent = false;
         let first = records.start as usize;
@@ -144,12 +150,11 @@ impl MeshBuilder {
         for run in bodies.chunk_by(|body, next| body.placement == next.placement) {
             let curves = &tables.curves[index..index + run.len()];
             if let Some(placement) = placement(&run[0]) {
+                let mut vertices = RecordVertices::new(&placement, target);
                 for (record, (body, curve)) in (index..).zip(run.iter().zip(curves)) {
                     let edges = record_edges(body, &placement);
-                    let shade = Shade::of(body, &placement, tables);
-                    let mut vertices = RecordVertices::new(shade, &placement, target);
+                    vertices.start(Shade::of(body, &placement, tables));
                     let depth = target.depth(record);
-                    strips.clear();
                     if !body.is_path() {
                         let record = Record {
                             body,
@@ -158,10 +163,21 @@ impl MeshBuilder {
                             edges,
                             depth,
                         };
-                        record.lay(strips);
-                        vertices.lay(&strips.corners, &strips.indices, mesh);
+                        match record.shape() {
+                            Some(shape) if vertices.holds(record.bounds()) => {
+                                let laid = shapes.of(shape, &record, strips);
+                                vertices.move_to([edges[0], edges[1], depth]);
+                                vertices.lay_whole(&laid.corners, &laid.indices, mesh);
+                            }
+                            _ => {
+                                strips.clear();
+                                record.lay(strips);
+                                vertices.lay(&strips.corners, &strips.indices, mesh);
+                            }
+                        }
                         continue;
                     }
+                    strips.clear();
                     let sides = tables.sides.get(body.path_sides()).unwrap_or_default();
                     for slice in slices_of(sides) {
                         let corners = slice_corners(&slice, &placement, depth);
