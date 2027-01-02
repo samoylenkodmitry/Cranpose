@@ -12,6 +12,7 @@ impl AppContext {
         let state = &self.state;
         for set in [
             &state.layout_repasses,
+            &state.content_moves.asked,
             &state.measure_repasses,
             &state.draw_repasses,
             &state.layer_property_repasses,

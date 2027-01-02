@@ -13,7 +13,7 @@ pub(super) fn process_pending_layout_repasses(
     let measure_repass_nodes = context.take_measure_repass_nodes();
     let repass_nodes = context.take_measured_layout_repasses();
     let moves = context.content_moves();
-    let asked = !moves.asked.borrow().is_empty();
+    let asked = moves.has_asked();
     if measure_repass_nodes.is_empty() && repass_nodes.is_empty() && !asked {
         return Ok(());
     }

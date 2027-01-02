@@ -39,9 +39,8 @@ fn mark_moves(applier: &mut MemoryApplier, moves: &ContentMoves) {
     let mut moving = moves.moving.take();
     // Those of a pass that did not come to its end.
     forget_moves(applier, &mut moving);
-    moving.append(&mut moves.asked.borrow_mut());
+    moves.append_asked(&mut moving);
     moving.sort_unstable();
-    moving.dedup();
     moving.retain(|&node_id| mark_moved(applier, node_id));
     moves.moving.replace(moving);
 }

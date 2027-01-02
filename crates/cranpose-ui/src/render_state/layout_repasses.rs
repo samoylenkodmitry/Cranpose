@@ -14,7 +14,7 @@ impl AppContext {
     /// says in the current context.
     pub fn has_pending_layout_repasses(&self) -> bool {
         self.state.layout_repasses.borrow().has_pending_repass()
-            || !self.state.content_moves.asked.borrow().is_empty()
+            || self.state.content_moves.has_asked()
     }
 
     /// Appends the nodes waiting for a layout repass, sorted, to `nodes`. A
@@ -44,8 +44,13 @@ pub fn has_pending_layout_repasses() -> bool {
 /// Returns a stable snapshot of pending layout repass node IDs without consuming them.
 pub fn pending_layout_repass_nodes_snapshot() -> Vec<NodeId> {
     let context = require_current_app_context("render state access");
-    let mut nodes = context.content_moves().asked.borrow().clone();
+    let mut nodes = Vec::new();
     context.pending_layout_repass_nodes_into(&mut nodes);
+    context
+        .content_moves()
+        .asked
+        .borrow()
+        .append_sorted(&mut nodes);
     nodes.sort_unstable();
     nodes.dedup();
     nodes
@@ -57,10 +62,8 @@ pub fn pending_layout_repass_nodes_snapshot() -> Vec<NodeId> {
 pub fn take_layout_repass_nodes() -> Vec<NodeId> {
     let context = require_current_app_context("render state access");
     let mut nodes = context.take_measured_layout_repasses();
-    for node in context.content_moves().asked.take() {
-        if !nodes.contains(&node) {
-            nodes.push(node);
-        }
-    }
+    context.content_moves().append_asked(&mut nodes);
+    nodes.sort_unstable();
+    nodes.dedup();
     nodes
 }
