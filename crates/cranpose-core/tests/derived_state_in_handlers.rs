@@ -155,8 +155,10 @@ fn a_nested_handler_sees_the_writes_around_it_and_hands_its_own_over() {
             assert_eq!(sum.get(), 22);
         });
         assert_eq!(sum.get(), 22);
+        handle(|| right.set(30));
+        assert_eq!(sum.get(), 32, "a nested write that no one read through yet");
     });
-    assert_eq!(sum.get(), 22);
+    assert_eq!(sum.get(), 32);
 }
 
 #[test]
