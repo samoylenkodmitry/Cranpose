@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The verdicts of steady_ledger.sh's comparison: the nightly fails only when a
 # value rises past its budget plus its spread (and 2% of the budget for
-# copied bytes), or a row and its budget do not match up. Also the sums of
+# copied bytes, half a call for a row that presents), or a row and its budget
+# do not match up. Also the sums of
 # valgrind's allocator trace, which give the bytes that `realloc` copies.
 set -euo pipefail
 
@@ -20,6 +21,8 @@ wall-t20-start held:node 264 0
 dashboard malloc 33.90 0.50
 wall-t20 live 0.00 0.00
 feed live 8.83 0.00
+feed-present malloc 20.00 0.10
+feed-present peak_malloc 30.00 0.00
 BUDGET
 cat > "$work_dir/groups.txt" <<'GROUPS'
 node 1.0 new_with_virtual.* @ crates/cranpose-ui/
@@ -53,7 +56,9 @@ wall-t20-start held 629.62
 wall-t20-start held:node 264.31
 dashboard malloc 33.90
 wall-t20 live 0.00
-feed live 8.83"
+feed live 8.83
+feed-present malloc 20.00
+feed-present peak_malloc 30.00"
 
 expect "values at their budgets pass" 0 "wall-t20 .* ok" "$at_budget"
 expect "a rise inside the spread passes" 0 "dashboard .* ok" "${at_budget/33.90/34.30}"
@@ -61,6 +66,14 @@ expect "a rise past the spread fails" 1 "dashboard .* ROSE malloc" "${at_budget/
 # Copied bytes have 2% of their budget on top of their spread: 31556 + 10 + 631.
 expect "copied bytes inside 2% past the spread pass" 0 "wall-t20 .* ok" "${at_budget/31556/32197}"
 expect "copied bytes past 2% beyond the spread fail" 1 "wall-t20 .* ROSE copied" "${at_budget/31556/32198}"
+# The GPU times the buffers that a presenting row makes anew: 20 + 0.1 + 0.5
+# calls a frame and 30 + 2 in the busiest one.
+expect "a few buffers that a presenting row makes anew pass" 0 "feed-present .* ok" \
+    "$(sed 's/20.00$/20.60/; s/30.00$/32.00/' <<< "$at_budget")"
+expect "a call more in every frame of a presenting row fails" 1 "feed-present .* ROSE malloc$" \
+    "$(sed 's/20.00$/21.00/; s/30.00$/31.00/' <<< "$at_budget")"
+expect "a burst in one frame of a presenting row fails" 1 "feed-present .* ROSE peak_malloc$" \
+    "$(sed 's/30.00$/33.00/' <<< "$at_budget")"
 expect "a group that rises fails" 1 "wall-t20-start .* ROSE group:node" "${at_budget/4.00/4.10}"
 expect "the start row prints its groups with their targets" 0 "node 4.00 \[1\]" "$at_budget"
 expect "a byte more that a node keeps fails" 1 "wall-t20-start .* ROSE held$" "${at_budget/629.62/630.62}"
