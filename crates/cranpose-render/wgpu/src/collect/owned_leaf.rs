@@ -22,129 +22,19 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LeafSnap {
+pub(super) enum LeafSnap {
     Allow,
     TranslatedOnly,
 }
 
 impl LeafSnap {
     #[inline]
-    fn for_layer(layer: LayerRef<'_>, motion: ContentMotion) -> Self {
+    pub(super) fn for_layer(layer: LayerRef<'_>, motion: ContentMotion) -> Self {
         if motion == ContentMotion::Translated || !layer.motion_context_animated() {
             Self::Allow
         } else {
             Self::TranslatedOnly
         }
-    }
-}
-
-// From how many leaves on a walk tests each against the changed region. The
-// test first looks up the region's parts near the record, which a few leaves
-// do not pay for.
-const MANY_LEAVES: usize = 4;
-
-// The leaves that one record draws itself and a walk has still to take, in the
-// order of their items.
-pub(super) struct LeavesLeft<'l, 'c> {
-    layer: LayerRef<'l>,
-    leaves: &'l [OwnedLeaf],
-    items: &'l [Item],
-    content_offset: Point,
-    snap: LeafSnap,
-    cull: Option<LeafCull<'c>>,
-}
-
-impl<'l, 'c> LeavesLeft<'l, 'c> {
-    // The leaves of `layer` under `context`, when it has some.
-    #[inline]
-    pub(super) fn of(layer: LayerRef<'l>, context: &WalkContext<'c>) -> Option<Self> {
-        let leaves = layer.owned_leaves();
-        (!leaves.is_empty()).then(|| Self::of_leaves(layer, leaves, context))
-    }
-
-    fn of_leaves(layer: LayerRef<'l>, leaves: &'l [OwnedLeaf], context: &WalkContext<'c>) -> Self {
-        let content_offset = layer.content_offset();
-        let cull = context
-            .cull
-            .filter(|_| leaves.len() >= MANY_LEAVES)
-            .map(|cull| {
-                let place = Point::new(
-                    context.offset.x + content_offset.x,
-                    context.offset.y + content_offset.y,
-                );
-                cull.leaf_cull(layer.store(), layer.id(), place)
-            });
-        Self {
-            layer,
-            leaves,
-            items: layer.store().items(layer.id()),
-            content_offset,
-            snap: LeafSnap::for_layer(layer, ContentMotion::from(context.translated)),
-            cull,
-        }
-    }
-
-    // The item at which the next leaf starts.
-    #[inline]
-    pub(super) fn next_start(&self) -> Option<usize> {
-        self.leaves.first().map(|leaf| leaf.item_start())
-    }
-
-    // Collects the leaves whose items follow one another from `position` on.
-    // Returns the position after them and whether one of them is
-    // pixel-sensitive, when the walk wants to know.
-    #[inline]
-    pub(super) fn collect_run(
-        &mut self,
-        mut position: usize,
-        context: &WalkContext<'_>,
-        out: &mut SceneWriter<'_, '_>,
-    ) -> (usize, bool) {
-        let mut pixel_sensitive = false;
-        let mut leaves = self.leaves;
-        while let Some((leaf, left)) = leaves.split_first()
-            && leaf.item_start() == position
-        {
-            leaves = left;
-            position += leaf.item_len();
-            pixel_sensitive |= leaf.pixel_sensitive();
-            if !self.cull.as_ref().is_some_and(|cull| cull.leaves_out(leaf)) {
-                self.collect(*leaf, context, out);
-            }
-        }
-        self.leaves = leaves;
-        let wanted = context.settings.wants_pixel_sensitive;
-        (position, wanted && pixel_sensitive)
-    }
-
-    #[inline(never)]
-    pub(super) fn collect(
-        &self,
-        leaf: OwnedLeaf,
-        context: &WalkContext<'_>,
-        out: &mut SceneWriter<'_, '_>,
-    ) {
-        let (origin, size) = (leaf.origin(), leaf.size());
-        let bounds = Rect {
-            x: context.offset.x + origin.x + self.content_offset.x,
-            y: context.offset.y + origin.y + self.content_offset.y,
-            width: size.width,
-            height: size.height,
-        };
-        if context
-            .visual_clip
-            .is_some_and(|clip| outside_clip(bounds, clip) && leaf.draws_within_bounds())
-        {
-            return;
-        }
-        let Some(items) = self.items.get(leaf.item_range()) else {
-            return;
-        };
-        let anchor = context.snap_anchor.or_else(|| {
-            (context.translated || (self.snap == LeafSnap::Allow && leaf.pixel_sensitive()))
-                .then(|| rigid_snap_anchor(bounds))
-        });
-        push_leaf_items(out.bank(), self.layer, items, bounds, context, anchor);
     }
 }
 
@@ -245,6 +135,95 @@ fn push_leaf_items(
             }
         }
     }
+}
+
+// From how many leaves on a walk tests each against the changed region. The
+// test first looks up the region's parts near the record, which a few leaves
+// do not pay for.
+const MANY_LEAVES: usize = 4;
+
+// What the walk of `context` leaves out of `owned`, the leaves of `layer`. A
+// walk that asks for pixel-sensitive content takes them all.
+#[inline]
+pub(super) fn leaf_cull<'c>(
+    layer: LayerRef<'_>,
+    owned: &[OwnedLeaf],
+    context: &WalkContext<'c>,
+) -> Option<LeafCull<'c>> {
+    if owned.len() < MANY_LEAVES || context.settings.wants_pixel_sensitive {
+        return None;
+    }
+    let content_offset = layer.content_offset();
+    let place = Point::new(
+        context.offset.x + content_offset.x,
+        context.offset.y + content_offset.y,
+    );
+    let cull = context.cull?;
+    Some(cull.leaf_cull(layer.store(), layer.id(), place))
+}
+
+#[inline(never)]
+pub(super) fn collect_owned_leaf(
+    layer: LayerRef<'_>,
+    leaf: OwnedLeaf,
+    (content_offset, raw_items): (Point, &[Item]),
+    (child_context, snap): (&WalkContext<'_>, LeafSnap),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let range = leaf.item_range();
+    let pixel_sensitive = leaf.pixel_sensitive();
+    let wants_pixel_sensitive = child_context.settings.wants_pixel_sensitive && pixel_sensitive;
+    if range.is_empty() {
+        return wants_pixel_sensitive;
+    }
+    let origin = leaf.origin();
+    let size = leaf.size();
+    let leaf_bounds = Rect {
+        x: child_context.offset.x + origin.x + content_offset.x,
+        y: child_context.offset.y + origin.y + content_offset.y,
+        width: size.width,
+        height: size.height,
+    };
+    if child_context
+        .visual_clip
+        .is_some_and(|clip| outside_clip(leaf_bounds, clip) && leaf.draws_within_bounds())
+    {
+        return wants_pixel_sensitive;
+    }
+    let Some(slice) = raw_items.get(range) else {
+        return wants_pixel_sensitive;
+    };
+    let translated = child_context.translated;
+    let anchor = child_context.snap_anchor.or_else(|| {
+        (translated || (snap == LeafSnap::Allow && pixel_sensitive))
+            .then(|| rigid_snap_anchor(leaf_bounds))
+    });
+    push_leaf_items(out.bank(), layer, slice, leaf_bounds, child_context, anchor);
+    wants_pixel_sensitive
+}
+
+// Collects the leaves of `owned` from `leaf_cursor` on, whose items follow all
+// other items of `layer`.
+#[inline(never)]
+pub(super) fn collect_trailing_leaves(
+    layer: LayerRef<'_>,
+    owned: &[OwnedLeaf],
+    raw_items: &[Item],
+    content_offset: Point,
+    (child_context, snap, leaf_cursor): (&WalkContext<'_>, LeafSnap, usize),
+    out: &mut SceneWriter<'_, '_>,
+) -> bool {
+    let mut pixel_sensitive = false;
+    for &leaf in &owned[leaf_cursor..] {
+        pixel_sensitive |= collect_owned_leaf(
+            layer,
+            leaf,
+            (content_offset, raw_items),
+            (child_context, snap),
+            out,
+        );
+    }
+    pixel_sensitive
 }
 
 // Collects `inline`, a node drawn in its parent's layer, under `context`,

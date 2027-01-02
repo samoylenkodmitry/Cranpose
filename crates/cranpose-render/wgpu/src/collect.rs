@@ -52,7 +52,9 @@ pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 pub(crate) use layer_motion::LayerMotion;
 use layer_motion::{HeldRaster, content_key, surface_cache_policy};
-use owned_leaf::{LeavesLeft, collect_inline};
+use owned_leaf::{
+    LeafSnap, collect_inline, collect_owned_leaf, collect_trailing_leaves, leaf_cull,
+};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
@@ -659,29 +661,54 @@ fn collect_layer_entries<'s>(
         child_context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
     let mut content: Option<ContentContext<'s>> = None;
     let raw_items = layer.store().items(layer.id());
+    let owned = layer.owned_leaves();
+    let leaf_cull = leaf_cull(layer, owned, child_context);
+    let (snap, mut next_leaf) = if let Some(first) = owned.first() {
+        (
+            LeafSnap::for_layer(layer, ContentMotion::from(child_context.translated)),
+            first.item_start(),
+        )
+    } else {
+        (LeafSnap::TranslatedOnly, usize::MAX)
+    };
     let total = raw_items.len();
-    let mut leaves = LeavesLeft::of(layer, child_context);
     let mut pos = 0usize;
-    let mut next_leaf = leaves.as_ref().and_then(LeavesLeft::next_start);
-    loop {
-        if next_leaf == Some(pos)
-            && let Some(leaves) = &mut leaves
-        {
-            let (end, pixel_sensitive) = leaves.collect_run(pos, child_context, out);
-            has_pixel_sensitive_subtree |= pixel_sensitive;
-            pos = end;
-            next_leaf = leaves.next_start();
+    let mut leaf_cursor = 0usize;
+    while pos < total {
+        if pos == next_leaf {
+            let mut end_pos = pos;
+            while let Some(&leaf) = owned.get(leaf_cursor)
+                && leaf.item_start() == end_pos
+            {
+                leaf_cursor += 1;
+                end_pos += leaf.item_len();
+                if leaf_cull
+                    .as_ref()
+                    .is_some_and(|cull| cull.leaves_out(&leaf))
+                {
+                    continue;
+                }
+                has_pixel_sensitive_subtree |= collect_owned_leaf(
+                    layer,
+                    leaf,
+                    (content_offset, raw_items),
+                    (child_context, snap),
+                    out,
+                );
+            }
+            pos = end_pos;
+            next_leaf = owned
+                .get(leaf_cursor)
+                .copied()
+                .map_or(usize::MAX, OwnedLeaf::item_start);
             continue;
-        }
-        if pos >= total {
-            break;
         }
         let mut cull = None;
         // The walk leaves out children alone, so an own item asks nothing.
         if let Some(walk) = child_context.cull
             && raw_items[pos].as_child().is_some()
         {
-            let ahead = &raw_items[pos..next_leaf.unwrap_or(total)];
+            let ahead = &raw_items[pos..next_leaf.min(total)];
             let (left_out, step) = walk.pass_over(layer.store(), layer.id(), ahead);
             pos += left_out;
             let Some(step) = step else { continue };
@@ -699,6 +726,16 @@ fn collect_layer_entries<'s>(
                 false
             }
         };
+    }
+    if leaf_cursor < owned.len() {
+        has_pixel_sensitive_subtree |= collect_trailing_leaves(
+            layer,
+            owned,
+            raw_items,
+            content_offset,
+            (child_context, snap, leaf_cursor),
+            out,
+        );
     }
     has_pixel_sensitive_subtree
 }
