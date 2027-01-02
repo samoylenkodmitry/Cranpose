@@ -242,8 +242,8 @@ impl Harness {
     fn change(&mut self, step: usize) -> bool {
         let page = self.page;
         self.shell.debug_enter_app_context(|| {
-            // The padding alone moves the words at some steps.
-            if step % 9 == 8 {
+            // The padding moves every word at some steps.
+            if step % 14 == 8 {
                 page.inset.set(6.0 + step as f32 / 4.0);
             }
             let mut overflows = false;
