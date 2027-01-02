@@ -2,11 +2,14 @@
 // last drew its records in.
 
 use cranpose_core::RecordId;
-use cranpose_render_common::scene_store::{Item, SceneStore};
-use cranpose_ui_graphics::Rect;
+use cranpose_render_common::{
+    graph::CONTAINED_DRAW_SLACK,
+    scene_store::{Item, OwnedLeaf, SceneStore},
+};
+use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
-    pixel_box::{NearParts, PixelBox, PixelGrid, PixelRegion, marked},
+    pixel_box::{Edges, NearParts, PixelBox, PixelGrid, PixelRegion, marked},
     shown::Shown,
 };
 
@@ -36,13 +39,22 @@ pub(crate) struct Cull<'a> {
 }
 
 // What a walk leaves out of the leaves that one record draws itself.
-#[derive(Clone, Copy)]
 pub(crate) struct LeafCull<'a> {
     near: NearParts<'a>,
     grid: PixelGrid,
+    // No leaf whose bounds lie outside of it, in the space that holds the
+    // leaves, meets a part.
+    around: Edges,
 }
 
 impl LeafCull<'_> {
+    // Whether `leaf` lies far from every part. It reads the leaf alone, as
+    // most leaves of a large record do.
+    #[inline]
+    pub(crate) fn is_far(&self, leaf: &OwnedLeaf) -> bool {
+        leaf.draws_within_bounds() && self.around.leave_out(leaf.origin(), leaf.size())
+    }
+
     // Whether what a leaf draws within `bounds`, in the root's space, lies
     // outside the region. A record's area on the screen has the same margin.
     #[inline]
@@ -52,24 +64,29 @@ impl LeafCull<'_> {
 }
 
 impl Cull<'_> {
-    // What to leave out of the `leaves` leaves that `parent` draws itself.
+    // What to leave out of the `count` leaves that `parent` draws itself, which
+    // lie in a space whose origin is at `place` in the root's space.
     pub(crate) fn leaf_cull(
         &self,
         store: &SceneStore,
-        parent: RecordId,
-        leaves: usize,
+        (parent, count): (RecordId, usize),
+        place: Point,
     ) -> LeafCull<'_> {
         // A changed record may draw a leaf where it drew nothing before.
         let changed = self
             .marks
             .get(parent.index())
             .is_some_and(|&packed| marked(packed, self.stamp).is_some());
+        let near = if changed {
+            self.region.all()
+        } else {
+            self.near(store, parent, count)
+        };
         LeafCull {
-            near: if changed {
-                self.region.all()
-            } else {
-                self.near(store, parent, leaves)
-            },
+            around: self
+                .grid
+                .edges_around(near.union(), CONTAINED_DRAW_SLACK, place),
+            near,
             grid: self.grid,
         }
     }

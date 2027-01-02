@@ -7,15 +7,13 @@
 use cranpose_core::RecordRef;
 use cranpose_render_common::{
     primitive_emit::resolve_clip,
-    scene_store::{ItemRef, LayerRef, OwnedLeaf, Reach},
+    scene_store::{ItemRef, LayerRef, Reach},
 };
 use cranpose_ui_graphics::{Point, Rect, float::is_finite_positive};
 
 use super::{
     LayerMotion, Visit, WalkContext, WalkSettings, collect_child, collect_inline,
-    content_context_for,
-    owned_leaf::{LeafWalk, collect_owned_leaf},
-    push_content::push_content,
+    content_context_for, owned_leaf::LeavesLeft, push_content::push_content,
 };
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
@@ -238,27 +236,6 @@ fn emit_retained_span(
     }
 }
 
-fn consume_owned_leaves(
-    layer: LayerRef<'_>,
-    owned: &[OwnedLeaf],
-    (leaf_cursor, index): (&mut usize, &mut usize),
-    (child_context, walk): (&WalkContext<'_>, LeafWalk<'_>),
-    out: &mut SceneWriter<'_, '_>,
-) {
-    while *leaf_cursor < owned.len() && owned[*leaf_cursor].item_start() == *index {
-        let leaf = owned[*leaf_cursor];
-        *leaf_cursor += 1;
-        collect_owned_leaf(
-            layer,
-            leaf,
-            (layer.content_offset(), layer.store().items(layer.id())),
-            (child_context, walk),
-            out,
-        );
-        *index += leaf.item_len();
-    }
-}
-
 fn collect_ineligible_item(
     item: ItemRef<'_>,
     content_offset: Point,
@@ -307,19 +284,11 @@ fn collect_retained_items(
         settings: &plain_settings,
         ..*child_context
     };
-    let owned = layer.owned_leaves();
-    let walk = LeafWalk::of(layer, owned.len(), child_context);
-    let mut leaf_cursor = 0usize;
+    let mut leaves = LeavesLeft::of(layer, child_context);
     let mut index = 0;
     let mut emitted_chunk = false;
     while index < total {
-        consume_owned_leaves(
-            layer,
-            owned,
-            (&mut leaf_cursor, &mut index),
-            (child_context, walk),
-            out,
-        );
+        (index, _) = leaves.collect_run(index, child_context, out);
         let Some(item) = layer.item(index) else {
             break;
         };

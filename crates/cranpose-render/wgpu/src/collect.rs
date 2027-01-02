@@ -52,7 +52,7 @@ pub(crate) use in_place::in_place_content_scale;
 use isolated_rounding::{isolated_rounding, rounded_content_key};
 pub(crate) use layer_motion::LayerMotion;
 use layer_motion::{HeldRaster, content_key, surface_cache_policy};
-use owned_leaf::{LeafWalk, collect_inline, collect_owned_leaf};
+use owned_leaf::{LeavesLeft, collect_inline};
 use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
@@ -647,28 +647,6 @@ fn push_own_item<'s>(
     push_content(out.bank(), item, content);
 }
 
-#[inline(never)]
-fn collect_trailing_leaves(
-    layer: LayerRef<'_>,
-    owned: &[OwnedLeaf],
-    raw_items: &[Item],
-    content_offset: Point,
-    (child_context, walk, leaf_cursor): (&WalkContext<'_>, LeafWalk<'_>, usize),
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    let mut pixel_sensitive = false;
-    for &leaf in &owned[leaf_cursor..] {
-        pixel_sensitive |= collect_owned_leaf(
-            layer,
-            leaf,
-            (content_offset, raw_items),
-            (child_context, walk),
-            out,
-        );
-    }
-    pixel_sensitive
-}
-
 fn collect_layer_entries<'s>(
     visit: &Visit<'_>,
     content_offset: Point,
@@ -681,47 +659,26 @@ fn collect_layer_entries<'s>(
         child_context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
     let mut content: Option<ContentContext<'s>> = None;
     let raw_items = layer.store().items(layer.id());
-    let owned = layer.owned_leaves();
-    let (leaf_walk, mut next_leaf) = if let Some(first) = owned.first() {
-        (
-            LeafWalk::of(layer, owned.len(), child_context),
-            first.item_start(),
-        )
-    } else {
-        (LeafWalk::EMPTY, usize::MAX)
-    };
     let total = raw_items.len();
+    let mut leaves = LeavesLeft::of(layer, child_context);
     let mut pos = 0usize;
-    let mut leaf_cursor = 0usize;
-    while pos < total {
-        if pos == next_leaf {
-            let mut end_pos = pos;
-            while let Some(&leaf) = owned.get(leaf_cursor)
-                && leaf.item_start() == end_pos
-            {
-                leaf_cursor += 1;
-                end_pos += leaf.item_len();
-                has_pixel_sensitive_subtree |= collect_owned_leaf(
-                    layer,
-                    leaf,
-                    (content_offset, raw_items),
-                    (child_context, leaf_walk),
-                    out,
-                );
-            }
-            pos = end_pos;
-            next_leaf = owned
-                .get(leaf_cursor)
-                .copied()
-                .map_or(usize::MAX, OwnedLeaf::item_start);
+    loop {
+        let next_leaf = leaves.next_start();
+        if next_leaf == Some(pos) {
+            let (end, pixel_sensitive) = leaves.collect_run(pos, child_context, out);
+            has_pixel_sensitive_subtree |= pixel_sensitive;
+            pos = end;
             continue;
+        }
+        if pos >= total {
+            break;
         }
         let mut cull = None;
         // The walk leaves out children alone, so an own item asks nothing.
         if let Some(walk) = child_context.cull
             && raw_items[pos].as_child().is_some()
         {
-            let ahead = &raw_items[pos..next_leaf.min(total)];
+            let ahead = &raw_items[pos..next_leaf.unwrap_or(total)];
             let (left_out, step) = walk.pass_over(layer.store(), layer.id(), ahead);
             pos += left_out;
             let Some(step) = step else { continue };
@@ -739,16 +696,6 @@ fn collect_layer_entries<'s>(
                 false
             }
         };
-    }
-    if leaf_cursor < owned.len() {
-        has_pixel_sensitive_subtree |= collect_trailing_leaves(
-            layer,
-            owned,
-            raw_items,
-            content_offset,
-            (child_context, leaf_walk, leaf_cursor),
-            out,
-        );
     }
     has_pixel_sensitive_subtree
 }

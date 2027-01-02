@@ -38,28 +38,106 @@ impl LeafSnap {
     }
 }
 
-// How a walk takes the leaves that one record draws itself.
-#[derive(Clone, Copy)]
-pub(super) struct LeafWalk<'a> {
+// The leaves that one record draws itself and a walk has still to take, in the
+// order of their items.
+pub(super) struct LeavesLeft<'l, 'c> {
+    layer: LayerRef<'l>,
+    leaves: &'l [OwnedLeaf],
+    items: &'l [Item],
+    content_offset: Point,
     snap: LeafSnap,
-    cull: Option<LeafCull<'a>>,
+    cull: Option<LeafCull<'c>>,
 }
 
-impl<'a> LeafWalk<'a> {
-    // The walk of no leaves.
-    pub(super) const EMPTY: Self = Self {
-        snap: LeafSnap::TranslatedOnly,
-        cull: None,
-    };
-
-    // The walk of the `leaves` leaves of `layer` under `context`.
-    pub(super) fn of(layer: LayerRef<'_>, leaves: usize, context: &WalkContext<'a>) -> Self {
+impl<'l, 'c> LeavesLeft<'l, 'c> {
+    // The leaves of `layer` under `context`.
+    pub(super) fn of(layer: LayerRef<'l>, context: &WalkContext<'c>) -> Self {
+        let leaves = layer.owned_leaves();
+        let content_offset = layer.content_offset();
+        let cull = match context.cull {
+            Some(cull) if !leaves.is_empty() => {
+                let place = Point::new(
+                    context.offset.x + content_offset.x,
+                    context.offset.y + content_offset.y,
+                );
+                Some(cull.leaf_cull(layer.store(), (layer.id(), leaves.len()), place))
+            }
+            _ => None,
+        };
         Self {
+            layer,
+            leaves,
+            items: layer.store().items(layer.id()),
+            content_offset,
             snap: LeafSnap::for_layer(layer, ContentMotion::from(context.translated)),
-            cull: context
-                .cull
-                .map(|cull| cull.leaf_cull(layer.store(), layer.id(), leaves)),
+            cull,
         }
+    }
+
+    // The item at which the next leaf starts.
+    #[inline]
+    pub(super) fn next_start(&self) -> Option<usize> {
+        self.leaves.first().map(|leaf| leaf.item_start())
+    }
+
+    // Collects the leaves whose items follow one another from `position` on.
+    // Returns the position after them and whether one of them is
+    // pixel-sensitive, when the walk wants to know.
+    #[inline(never)]
+    pub(super) fn collect_run(
+        &mut self,
+        mut position: usize,
+        context: &WalkContext<'_>,
+        out: &mut SceneWriter<'_, '_>,
+    ) -> (usize, bool) {
+        let mut pixel_sensitive = false;
+        while let Some((leaf, left)) = self.leaves.split_first()
+            && leaf.item_start() == position
+        {
+            self.leaves = left;
+            position += leaf.item_len();
+            pixel_sensitive |= leaf.pixel_sensitive();
+            if !self.cull.as_ref().is_some_and(|cull| cull.is_far(leaf)) {
+                self.collect(*leaf, context, out);
+            }
+        }
+        let wanted = context.settings.wants_pixel_sensitive;
+        (position, wanted && pixel_sensitive)
+    }
+
+    #[inline(never)]
+    pub(super) fn collect(
+        &self,
+        leaf: OwnedLeaf,
+        context: &WalkContext<'_>,
+        out: &mut SceneWriter<'_, '_>,
+    ) {
+        let (origin, size) = (leaf.origin(), leaf.size());
+        let bounds = Rect {
+            x: context.offset.x + origin.x + self.content_offset.x,
+            y: context.offset.y + origin.y + self.content_offset.y,
+            width: size.width,
+            height: size.height,
+        };
+        let left_out = leaf.draws_within_bounds()
+            && (context
+                .visual_clip
+                .is_some_and(|clip| outside_clip(bounds, clip))
+                || self
+                    .cull
+                    .as_ref()
+                    .is_some_and(|cull| cull.leaves_out(with_draw_slack(bounds))));
+        if left_out {
+            return;
+        }
+        let Some(items) = self.items.get(leaf.item_range()) else {
+            return;
+        };
+        let anchor = context.snap_anchor.or_else(|| {
+            (context.translated || (self.snap == LeafSnap::Allow && leaf.pixel_sensitive()))
+                .then(|| rigid_snap_anchor(bounds))
+        });
+        push_leaf_items(out.bank(), self.layer, items, bounds, context, anchor);
     }
 }
 
@@ -160,51 +238,6 @@ fn push_leaf_items(
             }
         }
     }
-}
-
-#[inline(never)]
-pub(super) fn collect_owned_leaf(
-    layer: LayerRef<'_>,
-    leaf: OwnedLeaf,
-    (content_offset, raw_items): (Point, &[Item]),
-    (child_context, walk): (&WalkContext<'_>, LeafWalk<'_>),
-    out: &mut SceneWriter<'_, '_>,
-) -> bool {
-    let range = leaf.item_range();
-    let pixel_sensitive = leaf.pixel_sensitive();
-    let wants_pixel_sensitive = child_context.settings.wants_pixel_sensitive && pixel_sensitive;
-    if range.is_empty() {
-        return wants_pixel_sensitive;
-    }
-    let origin = leaf.origin();
-    let size = leaf.size();
-    let leaf_bounds = Rect {
-        x: child_context.offset.x + origin.x + content_offset.x,
-        y: child_context.offset.y + origin.y + content_offset.y,
-        width: size.width,
-        height: size.height,
-    };
-    if child_context
-        .visual_clip
-        .is_some_and(|clip| outside_clip(leaf_bounds, clip) && leaf.draws_within_bounds())
-    {
-        return wants_pixel_sensitive;
-    }
-    if walk.cull.is_some_and(|cull| {
-        leaf.draws_within_bounds() && cull.leaves_out(with_draw_slack(leaf_bounds))
-    }) {
-        return wants_pixel_sensitive;
-    }
-    let Some(slice) = raw_items.get(range) else {
-        return wants_pixel_sensitive;
-    };
-    let translated = child_context.translated;
-    let anchor = child_context.snap_anchor.or_else(|| {
-        (translated || (walk.snap == LeafSnap::Allow && pixel_sensitive))
-            .then(|| rigid_snap_anchor(leaf_bounds))
-    });
-    push_leaf_items(out.bank(), layer, slice, leaf_bounds, child_context, anchor);
-    wants_pixel_sensitive
 }
 
 // Collects `inline`, a node drawn in its parent's layer, under `context`,
