@@ -143,10 +143,10 @@ impl StateRecord {
         }
     }
 
-    /// Marks the record dead and retires its value, for an operation that
-    /// holds a [`RetiredValuesScope`].
-    pub(crate) fn tombstone_retiring_value(&self) {
-        self.set_tombstone(true);
+    /// Frees the record, for an operation that holds a [`RetiredValuesScope`].
+    /// Without its id it cannot pass for the newest one in a cleanup.
+    pub(crate) fn free_retiring_value(&self) {
+        self.set_snapshot_id(INVALID_SNAPSHOT_ID);
         if let Some(value) = self.clear_value() {
             retire_record_value(value);
         }

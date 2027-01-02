@@ -50,7 +50,7 @@ pub use mutable::MutableSnapshot;
 pub use nested::{NestedMutableSnapshot, NestedReadonlySnapshot};
 pub(crate) use read_pass::ReadPasses;
 pub use readonly::ReadonlySnapshot;
-pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshot, with_runtime};
+pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshots_of, with_runtime};
 #[cfg(test)]
 pub(crate) use runtime::{TestRuntimeGuard, reset_runtime_for_tests};
 pub(crate) use snapshot_state::{Pinning, RuntimeTracking, SnapshotState};
@@ -846,22 +846,27 @@ pub(crate) trait NestedMutableHost {
     fn nested_count(&self) -> &Cell<usize>;
 }
 
+/// A mutable snapshot that takes in the writes of the ones nested in it.
+pub(crate) trait NestedMutableParent: NestedMutableHost {
+    fn root(self: Rc<Self>) -> Rc<MutableSnapshot>;
+}
+
 pub(crate) fn clear_nested_child_on_dispose<P>(
     parent: &Rc<P>,
     child_id: SnapshotId,
-) -> impl FnOnce() + 'static
+) -> impl FnOnce(&SnapshotState) + 'static
 where
     P: NestedMutableHost + 'static,
 {
     let weak = Rc::downgrade(parent);
-    move || {
+    move |child| {
         if let Some(parent) = weak.upgrade() {
             let nested_count = parent.nested_count();
             if nested_count.get() > 0 {
                 nested_count.set(nested_count.get().saturating_sub(1));
             }
             let state = parent.snapshot_state();
-            let new_invalid = state.invalid.borrow().clone().clear(child_id);
+            let new_invalid = child.without_own_ids(&state.invalid.borrow());
             state.invalid.replace(new_invalid);
             state.remove_pending_child(child_id);
         }
@@ -870,12 +875,11 @@ where
 
 pub(crate) fn allocate_nested_mutable_snapshot<P>(
     parent: &Rc<P>,
-    root: Weak<MutableSnapshot>,
     read_observer: Option<ReadObserver>,
     write_observer: Option<WriteObserver>,
 ) -> Rc<NestedMutableSnapshot>
 where
-    P: NestedMutableHost + 'static,
+    P: NestedMutableParent + 'static,
 {
     let state = parent.snapshot_state();
     let merged_read = merge_read_observers(read_observer, state.read_observer.borrow().clone());
@@ -896,9 +900,10 @@ where
         invalid,
         merged_read,
         merged_write,
-        root,
-        state.id.get(),
+        Rc::clone(parent) as Rc<dyn NestedMutableParent>,
+        parent_id,
     );
+    state.advance();
 
     let nested_count = parent.nested_count();
     nested_count.set(nested_count.get() + 1);

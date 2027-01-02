@@ -185,6 +185,16 @@ impl RecordChain {
             .cloned()
     }
 
+    // Frees the records that the snapshots `ids` wrote, for an operation that
+    // holds a `RetiredValuesScope`.
+    pub(crate) fn free_written(&self, ids: &SnapshotIdSet) {
+        for record in self.records.borrow().iter() {
+            if ids.get(record.snapshot_id()) {
+                record.free_retiring_value();
+            }
+        }
+    }
+
     // The newest live record at or below `base_snapshot_id` outside
     // `invalid`, or else the first live record; and whether the newest
     // exists.

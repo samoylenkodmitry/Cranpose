@@ -5,23 +5,24 @@ use crate::tests::state_mock::MockState;
 
 // A root mutable snapshot with id 1 and no invalid ids.
 fn root_snapshot() -> Rc<MutableSnapshot> {
-    MutableSnapshot::new(
+    MutableSnapshot::from_parts(
         SnapshotId(1),
         SnapshotIdSet::new(),
         None,
         None,
         SnapshotId(0),
+        RuntimeTracking::Untracked,
     )
 }
 
 // A nested mutable snapshot with id 2 under `parent`, which has id 1.
-fn nested_snapshot(parent: Weak<MutableSnapshot>) -> Rc<NestedMutableSnapshot> {
+fn nested_snapshot(parent: &Rc<MutableSnapshot>) -> Rc<NestedMutableSnapshot> {
     NestedMutableSnapshot::new(
         SnapshotId(2),
         SnapshotIdSet::new().set(SnapshotId(1)),
         None,
         None,
-        parent,
+        Rc::clone(parent) as Rc<dyn NestedMutableParent>,
         SnapshotId(1),
     )
 }
@@ -73,9 +74,8 @@ fn test_nested_readonly_dispose() {
 fn test_nested_mutable_snapshot() {
     let _guard = reset_runtime_for_tests();
     let parent = root_snapshot();
-    let parent_weak = Rc::downgrade(&parent);
 
-    let nested = nested_snapshot(parent_weak);
+    let nested = nested_snapshot(&parent);
 
     assert_eq!(nested.snapshot_id(), SnapshotId(2));
     assert!(!nested.read_only());
@@ -86,9 +86,8 @@ fn test_nested_mutable_snapshot() {
 fn test_nested_mutable_apply() {
     let _guard = reset_runtime_for_tests();
     let parent = root_snapshot();
-    let parent_weak = Rc::downgrade(&parent);
 
-    let nested = nested_snapshot(parent_weak);
+    let nested = nested_snapshot(&parent);
 
     let result = nested.apply();
     assert!(result.is_success());
@@ -126,9 +125,8 @@ fn test_nested_conflict_with_parent_same_object() {
 fn test_nested_mutable_apply_twice_fails() {
     let _guard = reset_runtime_for_tests();
     let parent = root_snapshot();
-    let parent_weak = Rc::downgrade(&parent);
 
-    let nested = nested_snapshot(parent_weak);
+    let nested = nested_snapshot(&parent);
 
     nested.apply().check();
     let result = nested.apply();
@@ -139,9 +137,8 @@ fn test_nested_mutable_apply_twice_fails() {
 fn test_nested_mutable_dispose() {
     let _guard = reset_runtime_for_tests();
     let parent = root_snapshot();
-    let parent_weak = Rc::downgrade(&parent);
 
-    let nested = nested_snapshot(parent_weak);
+    let nested = nested_snapshot(&parent);
 
     nested.dispose();
     assert!(nested.is_disposed());

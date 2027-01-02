@@ -43,8 +43,10 @@ pub(crate) fn allocate_snapshot() -> (SnapshotId, SnapshotIdSet) {
     with_runtime(SnapshotRuntime::allocate_snapshot)
 }
 
-pub(crate) fn close_snapshot(id: SnapshotId) {
-    with_runtime(|runtime| runtime.close_snapshot(id));
+pub(crate) fn close_snapshots_of(snapshot: &SnapshotState) {
+    with_runtime(|runtime| {
+        runtime.open_snapshots = snapshot.without_own_ids(&runtime.open_snapshots);
+    });
 }
 
 pub(crate) fn allocate_record_id() -> SnapshotId {
@@ -123,10 +125,6 @@ impl SnapshotRuntime {
         self.next_snapshot_id = self.next_snapshot_id.next();
         self.open_snapshots = self.open_snapshots.set(id);
         (id, invalid)
-    }
-
-    pub(crate) fn close_snapshot(&mut self, id: SnapshotId) {
-        self.open_snapshots = self.open_snapshots.clear(id);
     }
 
     pub(crate) fn allocate_record_id(&mut self) -> SnapshotId {

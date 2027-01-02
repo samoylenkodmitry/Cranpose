@@ -3,16 +3,22 @@ use std::{
     rc::Rc,
 };
 
-use super::{ReadObserver, WriteObserver, close_snapshot};
+use super::{ReadObserver, WriteObserver, allocate_snapshot, close_snapshots_of};
 use crate::{
     collections::map::{HashMap, HashSet},
     snapshot_id_set::{SnapshotId, SnapshotIdSet},
     snapshot_pinning::{self, PinHandle},
-    state::{ObjectId, StateObject},
+    state::{ObjectId, RetiredValuesScope, StateObject},
 };
+
+// Called once with the state of the snapshot that is being disposed.
+type OnDispose = Box<dyn FnOnce(&SnapshotState)>;
 
 pub(crate) struct SnapshotState {
     pub(crate) id: Cell<SnapshotId>,
+    // The ids under which this snapshot wrote before its present one, and
+    // those of the nested snapshots applied to it.
+    previous_ids: RefCell<SnapshotIdSet>,
     pub(crate) invalid: RefCell<SnapshotIdSet>,
     pub(crate) pin_handle: Cell<PinHandle>,
     pub(crate) disposed: Cell<bool>,
@@ -20,7 +26,7 @@ pub(crate) struct SnapshotState {
     pub(crate) write_observer: RefCell<Option<WriteObserver>>,
     #[expect(clippy::type_complexity, reason = "modified states by id")]
     pub(crate) modified: RefCell<HashMap<ObjectId, (Rc<dyn StateObject>, SnapshotId)>>,
-    on_dispose: Cell<Option<Box<dyn FnOnce()>>>,
+    on_dispose: Cell<Option<OnDispose>>,
     runtime_tracking: RuntimeTracking,
     pending_children: RefCell<HashSet<SnapshotId>>,
 }
@@ -73,6 +79,7 @@ impl SnapshotState {
         };
         Self {
             id: Cell::new(id),
+            previous_ids: RefCell::new(SnapshotIdSet::new()),
             invalid: RefCell::new(invalid),
             pin_handle: Cell::new(pin_handle),
             disposed: Cell::new(false),
@@ -96,6 +103,7 @@ impl SnapshotState {
     ) {
         let Self {
             id: own_id,
+            previous_ids,
             invalid: own_invalid,
             pin_handle,
             disposed,
@@ -107,6 +115,7 @@ impl SnapshotState {
             pending_children,
         } = self;
         own_id.set(id);
+        *previous_ids.get_mut() = SnapshotIdSet::new();
         *own_invalid.get_mut() = invalid;
         pin_handle.set(PinHandle::INVALID);
         disposed.set(false);
@@ -150,16 +159,68 @@ impl SnapshotState {
     }
 
     pub(crate) fn dispose(&self) {
-        if !self.disposed.replace(true) {
-            let pin_handle = self.pin_handle.get();
-            snapshot_pinning::release_pinning(pin_handle);
-            if let Some(cb) = self.on_dispose.take() {
-                cb();
-            }
-            if self.runtime_tracking == RuntimeTracking::Tracked {
-                close_snapshot(self.id.get());
-            }
+        if self.release() && self.runtime_tracking == RuntimeTracking::Tracked {
+            close_snapshots_of(self);
         }
+    }
+
+    // Lets go of what the snapshot holds. Returns false once it is disposed.
+    fn release(&self) -> bool {
+        if self.disposed.replace(true) {
+            return false;
+        }
+        snapshot_pinning::release_pinning(self.pin_handle.get());
+        if let Some(on_dispose) = self.on_dispose.take() {
+            on_dispose(self);
+        }
+        true
+    }
+
+    /// Retires what the snapshot and the nested ones applied to it wrote, so
+    /// that nobody reads it once their ids are closed.
+    pub(crate) fn abandon_writes(&self) {
+        let _retiring = RetiredValuesScope::enter();
+        let ids = self.own_ids();
+        for (state, _) in self.modified.take().into_values() {
+            state.records().free_written(&ids);
+        }
+    }
+
+    fn own_ids(&self) -> SnapshotIdSet {
+        self.previous_ids.borrow().set(self.id.get())
+    }
+
+    pub(crate) fn without_own_ids(&self, ids: &SnapshotIdSet) -> SnapshotIdSet {
+        let ids = ids.clear(self.id.get());
+        let previous = self.previous_ids.borrow();
+        if previous.is_empty() {
+            ids
+        } else {
+            ids.and_not(&previous)
+        }
+    }
+
+    /// Goes on under a new id, the highest one: what the snapshot wrote so far
+    /// stays as it is for a nested snapshot taken just before.
+    pub(crate) fn advance(&self) {
+        let before = self.id.get();
+        let (id, _) = allocate_snapshot();
+        let previous = self.previous_ids.borrow().set(before);
+        self.previous_ids.replace(previous);
+        let invalid = self.invalid.borrow().add_range(before.next(), id);
+        self.invalid.replace(invalid);
+        self.id.set(id);
+    }
+
+    /// Disposes the snapshot and leaves its writes to `parent`, the snapshot
+    /// it was taken from. Its ids stay open until `parent` closes.
+    pub(crate) fn hand_over(&self, parent: &Self) {
+        let ids = parent.previous_ids.borrow().or(&self.own_ids());
+        parent.previous_ids.replace(ids);
+        if parent.id.get() < self.id.get() {
+            parent.advance();
+        }
+        self.release();
     }
 
     pub(crate) fn add_pending_child(&self, id: SnapshotId) {
@@ -180,7 +241,7 @@ impl SnapshotState {
 
     pub(crate) fn set_on_dispose<F>(&self, f: F)
     where
-        F: FnOnce() + 'static,
+        F: FnOnce(&Self) + 'static,
     {
         self.on_dispose.set(Some(Box::new(f)));
     }
