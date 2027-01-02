@@ -181,16 +181,21 @@ fn changes(step: usize) -> Vec<(usize, Look)> {
         )],
         // Words leave the area in which their parent drew before, on two sides.
         3 => vec![(first, moved(30.0, 150.0)), (second, moved(-35.0, -32.0))],
-        // One of them comes back while another moves by a part of a pixel.
-        4 => vec![(changed(1), STILL), (second, moved(0.4, 0.6))],
+        // One of them comes back while another moves over the edge of the
+        // word after it.
+        4 => vec![(changed(1), STILL), (second, moved(6.0, 0.6))],
         5 => vec![(first, overflowing)],
-        _ => vec![(
-            first,
-            Look {
-                spoken: true,
-                ..overflowing
-            },
-        )],
+        // A word changes under the letters of the one before it.
+        _ => vec![
+            (
+                first,
+                Look {
+                    spoken: true,
+                    ..overflowing
+                },
+            ),
+            ((changed(1) + 1) % WORDS, spoken),
+        ],
     }
 }
 

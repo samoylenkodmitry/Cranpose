@@ -173,7 +173,9 @@ fn a_column_reports_the_boxes_that_changed_alone() {
         ..STILL
     };
     // The boxes that an update changes, and the padding it sets.
-    let updates: [(&[(usize, Look)], f32); 9] = [
+    let updates: [(&[(usize, Look)], f32); 11] = [
+        (&[], 9.0),
+        (&[], 6.0),
         (&[(1, blue), (10, blue)], 6.0),
         (&[(1, STILL), (5, blue)], 6.0),
         (&[(10, aside)], 6.0),
