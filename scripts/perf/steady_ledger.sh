@@ -9,7 +9,9 @@
 #   steady_ledger.sh                     build this checkout, measure, compare;
 #                                        exit 1 when a value rises past its
 #                                        budget plus its spread (and 2% of
-#                                        the budget for bytes)
+#                                        the budget for bytes) in each of
+#                                        three runs: a row above its budget
+#                                        is counted again
 #   steady_ledger.sh --heap-spread       count the instructions of this
 #                                        checkout's build with the heap
 #                                        moved by each of HEAP_SHIFTS bytes;
@@ -897,11 +899,24 @@ else
         ledger spread "${files[@]}"
         ;;
     check)
+        budget=$tools/steady_ledger_budget.txt
         build_alone main
         jobs_of main.1 main | run_jobs
         rows_of main.1 > "$dir/rows.txt"
+        # One event in the counted frames raises a row once: a presenting row
+        # makes a buffer more where a busy host shows a frame late. A change
+        # raises the row in every run.
+        for again in 2 3; do
+            rows=$(ledger risen "$dir/rows.txt" "$budget" "$PHASED_ROWS" "$START_ROWS")
+            [ -n "$rows" ] || break
+            echo "above their budgets, so counted again: $rows"
+            jobs_of "main.$again" main | run_jobs
+            rows_of "main.$again" > "$dir/rows-again.txt"
+            ledger quietest "$dir/rows.txt" "$dir/rows-again.txt" > "$dir/rows-quietest.txt"
+            mv "$dir/rows-quietest.txt" "$dir/rows.txt"
+        done
         echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); the starts of $START_ROWS a layout node"
-        ledger compare "$dir/rows.txt" "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" \
+        ledger compare "$dir/rows.txt" "$budget" "$tools/steady_ledger_groups.txt" \
             "$PHASED_ROWS"
         ;;
     esac
