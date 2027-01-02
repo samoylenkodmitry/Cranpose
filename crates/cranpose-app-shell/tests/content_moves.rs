@@ -105,9 +105,11 @@ enum Shape {
     // A modifier narrows the content by the offset, in a box that is four
     // heights wide.
     Narrowed,
+    // The modifier measures the content whole before and after that.
+    NarrowedBetween,
 }
 
-const SHAPES: [Shape; 17] = [
+const SHAPES: [Shape; 18] = [
     Shape::Column,
     Shape::Reversed,
     Shape::PaddedOutside,
@@ -125,6 +127,7 @@ const SHAPES: [Shape; 17] = [
     Shape::LabelBaseline,
     Shape::OwnBaseline,
     Shape::Narrowed,
+    Shape::NarrowedBetween,
 ];
 
 // How a layout of the test measures.
@@ -286,9 +289,13 @@ impl ModifierNodeElement for BaselineAt40 {
 }
 
 // Gives the content a width that the scroll's offset takes from, and asks for
-// nothing when the offset changes.
-#[derive(Clone, PartialEq)]
-struct NarrowedBy(ScrollState);
+// nothing when the offset changes. It may measure the content whole before and
+// after that.
+#[derive(Clone, Copy, PartialEq)]
+struct NarrowedBy {
+    scroll: ScrollState,
+    between: bool,
+}
 
 impl std::hash::Hash for NarrowedBy {
     fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
@@ -300,7 +307,7 @@ impl std::fmt::Debug for NarrowedBy {
     }
 }
 
-struct NarrowedByNode(ScrollState, NodeState);
+struct NarrowedByNode(NarrowedBy, NodeState);
 
 impl DelegatableNode for NarrowedByNode {
     fn node_state(&self) -> &NodeState {
@@ -325,12 +332,22 @@ impl LayoutModifierNode for NarrowedByNode {
         measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> LayoutModifierMeasureResult {
-        let width = (constraints.max_width - self.0.value_non_reactive()).max(10.0);
-        let content = measurable.measure(Constraints {
-            min_width: 0.0,
-            max_width: width,
-            ..constraints
-        });
+        let NarrowedBy { scroll, between } = self.0;
+        let measure = |max_width| {
+            measurable.measure(Constraints {
+                min_width: 0.0,
+                max_width,
+                ..constraints
+            })
+        };
+        let narrow = (constraints.max_width - scroll.value_non_reactive()).max(10.0);
+        let content = if between {
+            measure(constraints.max_width);
+            measure(narrow);
+            measure(constraints.max_width)
+        } else {
+            measure(narrow)
+        };
         let size = Size {
             width: constraints.max_width,
             height: content.height(),
@@ -343,11 +360,11 @@ impl ModifierNodeElement for NarrowedBy {
     type Node = NarrowedByNode;
 
     fn create(&self) -> NarrowedByNode {
-        NarrowedByNode(self.0, NodeState::default())
+        NarrowedByNode(*self, NodeState::default())
     }
 
     fn update(&self, node: &mut NarrowedByNode) {
-        node.0 = self.0;
+        node.0 = *self;
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -536,7 +553,7 @@ fn ScrollInside(shape: Shape, states: States) -> NodeId {
         Shape::Hidden => Layout(whole(), Lays(ShownOver25(height)), move || {
             Scrolled(scroll);
         }),
-        Shape::Narrowed => {
+        Shape::Narrowed | Shape::NarrowedBetween => {
             let size = Size {
                 width: height.get() * 4.0,
                 height: 100.0,
@@ -544,7 +561,7 @@ fn ScrollInside(shape: Shape, states: States) -> NodeId {
             Box(
                 Modifier::empty().size(size),
                 BoxSpec::default(),
-                move || Narrowed(scroll),
+                move || Narrowed(scroll, shape == Shape::NarrowedBetween),
             )
         }
         _ => {
@@ -563,11 +580,11 @@ fn ScrollInside(shape: Shape, states: States) -> NodeId {
 
 // Scrolls labels and a bar as wide as `NarrowedBy` lets it be.
 #[composable]
-fn Narrowed(scroll: ScrollState) {
+fn Narrowed(scroll: ScrollState, between: bool) {
     let narrowed = Modifier::empty()
         .fill_max_size()
         .vertical_scroll(scroll, false)
-        .then(Modifier::with_element(NarrowedBy(scroll)));
+        .then(Modifier::with_element(NarrowedBy { scroll, between }));
     Column(narrowed, ColumnSpec::default(), || {
         let bar = Modifier::empty().fill_max_width().height(20.0);
         Labels(7, 60.0, 30.0);
