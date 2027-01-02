@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use std::collections::HashSet;
 
 use objc2_core_foundation::CGSize;
 use objc2_metal::{MTLCommandBuffer as _, MTLCommandQueue as _, MTLPurgeableState, MTLResource as _};
@@ -7,7 +6,7 @@ use objc2_quartz_core::CAMetalLayer;
 
 use crate::metal::{Device, Fence, Instance, Queue, Surface};
 use crate::{
-    Adapter as _, CommandEncoder as _, Device as _, DynSurfaceTexture as _, Instance as _,
+    Adapter as _, Device as _, DynSurfaceTexture as _, Instance as _,
     InstanceDescriptor, Queue as _, Surface as _,
 };
 
@@ -61,13 +60,21 @@ fn metal_surface_fixture() -> (Device, Queue, Fence, Surface) {
     (open.device, open.queue, fence, surface)
 }
 
+// Present commits asynchronously. Finish it before asking the layer for the
+// next drawable so the previous slot can return to the pool.
+fn wait_for_present(queue: &Queue) {
+    objc2::rc::autoreleasepool(|_| {
+        let fence = queue.shared.raw.commandBuffer().expect("command buffer");
+        fence.commit();
+        fence.waitUntilCompleted();
+    });
+}
+
 #[test]
 fn reclaimed_back_buffers_get_fresh_image_ids() {
     let (device, queue, fence, surface) = metal_surface_fixture();
 
-    let mut before_reclaim = HashSet::new();
-    let mut saw_reuse = false;
-    for _ in 0..6 {
+    let before_reclaim: [_; 6] = core::array::from_fn(|_| {
         objc2::rc::autoreleasepool(|_| {
             let acquired = unsafe { surface.acquire_texture(None, &fence) }
                 .expect("initial drawable acquisition should succeed");
@@ -75,42 +82,17 @@ fn reclaimed_back_buffers_get_fresh_image_ids() {
                 .texture
                 .image_id()
                 .expect("Metal drawable should carry an image_id");
-            if !before_reclaim.insert(id) {
-                saw_reuse = true;
-            }
             unsafe { queue.present(&surface, acquired.texture, &[]) }.expect("present should succeed");
-        });
-    }
+            wait_for_present(&queue);
+            id
+        })
+    });
     assert!(
-        saw_reuse,
+        before_reclaim.iter().enumerate().any(|(i, id)| before_reclaim[..i].contains(id)),
         "cycling a CAMetalLayer pool should reuse a live non-volatile drawable ID"
     );
 
-    // Wait for presented drawables to finish so CoreAnimation can drop every
-    // slot, then acquire all 3 slots at a different drawableSize and restore
-    // 64x64 without reconfiguring the wgpu surface so CAMetalLayer deallocates
-    // and recreates every IOSurface-backed drawable in the pool.
-    let mut encoder = unsafe {
-        device.create_command_encoder(&crate::CommandEncoderDescriptor {
-            label: Some("reclaim-drain"),
-            queue: &queue,
-        })
-    }
-    .expect("Metal encoder should create");
-    unsafe {
-        encoder
-            .begin_encoding(Some("reclaim-drain"))
-            .expect("begin encoding");
-        let cmd = encoder.end_encoding().expect("end encoding");
-        queue
-            .submit(&[&cmd], &[], (&fence, 1))
-            .expect("submit drain");
-        device
-            .wait(&fence, 1, Some(std::time::Duration::from_secs(5)))
-            .expect("wait drain");
-    }
-    drop(encoder);
-
+    // Rotate the full pool at another size before restoring the original size.
     {
         let layer = surface.render_layer().lock();
         layer.setDrawableSize(CGSize::new(66.0, 64.0));
@@ -146,6 +128,7 @@ fn reclaimed_back_buffers_get_fresh_image_ids() {
                 "recreated back-buffer must not alias a pre-reclaim image_id ({id})"
             );
             unsafe { queue.present(&surface, acquired.texture, &[]) }.expect("present should succeed");
+            wait_for_present(&queue);
         });
     }
 
@@ -174,6 +157,7 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
         .raw
         .setPurgeableState(MTLPurgeableState::Empty);
     unsafe { queue.present(&surface, first.texture, &[]) }.expect("present should succeed");
+    wait_for_present(&queue);
 
     let mut saw_empty = false;
     for _ in 0..4 {
@@ -202,6 +186,7 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
                 .raw
                 .setPurgeableState(MTLPurgeableState::NonVolatile);
             unsafe { queue.present(&surface, next.texture, &[]) }.expect("present should succeed");
+            wait_for_present(&queue);
 
             for _ in 0..4 {
                 let again = unsafe { surface.acquire_texture(None, &fence) }
@@ -216,10 +201,12 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
                     "restored drawable must not alias the Empty acquisition's image_id"
                 );
                 unsafe { queue.present(&surface, again.texture, &[]) }.expect("present should succeed");
+                wait_for_present(&queue);
             }
             break;
         }
         unsafe { queue.present(&surface, next.texture, &[]) }.expect("present should succeed");
+        wait_for_present(&queue);
     }
     assert!(saw_empty, "test should re-acquire the drawable marked Empty");
 
